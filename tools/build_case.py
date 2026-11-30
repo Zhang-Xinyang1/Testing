@@ -95,7 +95,7 @@ def write_workbook(path, sheets):
         archive.writestr('xl/_rels/workbook.xml.rels', workbook_rels)
         for index, (_name, rows) in enumerate(sheets, 1):
             archive.writestr('xl/worksheets/sheet%d.xml' % index, sheet_xml(rows))
-def build_rows():
+def build_rows(summary_scale=False):
     seed = 20261106
 
     def random():
@@ -103,7 +103,17 @@ def build_rows():
         seed = (1664525 * seed + 1013904223) & 0xFFFFFFFF
         return seed / 4294967296
 
-    types = ['CP-A', 'CP-B', 'CP-C']
+    if summary_scale:
+        groups = [('CTT3700', 2), ('T5830', 11), ('K8000M', 3), ('K8000L', 15), ('JH6800', 1)]
+        machine_types = [name for name, count in groups for _ in range(count)]
+        # Stripe the much smaller equipment groups across the synthetic PPNs.
+        type_cycle = [name for slot in range(max(count for _, count in groups))
+                      for name, count in groups if slot < count]
+        target_wafers = 10959
+    else:
+        type_cycle = ['CP-A', 'CP-B', 'CP-C']
+        machine_types = [name for name in type_cycle for _ in range(9)]
+        target_wafers = 11000
 
     def recipe(index):
         return 'CP-R%02d' % (index + 1)
@@ -113,7 +123,7 @@ def build_rows():
 
     quantities = [2] * 72
     quantities[0] = 800
-    remaining = 11000 - sum(quantities)
+    remaining = target_wafers - sum(quantities)
     while remaining:
         index = 2 + math.floor(random() * 70)
         if quantities[index] < 800:
@@ -126,7 +136,10 @@ def build_rows():
     mps, flows = [], []
     for index in range(72):
         product = 'PPN%02d' % (index + 1)
-        first, second = types[index % 3], types[(index + 1) % 3]
+        first, second = (type_cycle[index % len(type_cycle)],
+                         type_cycle[(index + 1) % len(type_cycle)])
+        if summary_scale and index == 0:
+            first = 'K8000L'
         mps.append([first if index % 3 == 0 else first + ';' + second,
                     product + '-1', quantities[index], 'wafer'])
         bake_index = 0
@@ -149,19 +162,25 @@ def build_rows():
             values.extend([card((index * 2 + 2) % 62), card((index * 2 + 3) % 62)])
         cards.append([recipe(index), ';'.join(values)])
 
-    eqp = [[types[math.floor(index / 9)], 'CP-%02d' % (index + 1),
-            card((index * 2) % 62), recipe(index % 31), 'RUN'] for index in range(27)]
+    cp_count = len(machine_types)
+    eqp = [[name, 'CP-%02d' % (index + 1),
+            card((index * 2) % 62), recipe(index % 31), 'RUN']
+           for index, name in enumerate(machine_types)]
     for index in range(1, 8):
         eqp.append(['OVEN', 'OVEN-%02d' % index, '', '', 'RUN'])
 
     borrow = [['2026-09-%02d' % (1 + math.floor(index * 30 / 119)),
-               eqp[(index * 7) % 27][1],
+               eqp[(index * 7) % cp_count][1],
                math.floor((.6 + random() * 23.4) * 10 + .5) / 10]
               for index in range(119)]
-    pm = [[eqp[(index * 3) % 27][1],
+    pm = [[eqp[(index * 3) % cp_count][1],
            '2026-09-%02d' % (1 + index * 2),
            '2026-09-%02d' % (3 + index * 2),
            '2026-09-%02d' % (5 + index * 2), 4 + index % 3] for index in range(9)]
+    if summary_scale:
+        pm.extend([eqp[9 + i][1], '2026-09-%02d' % (8 + i),
+                   '2026-09-%02d' % (9 + i), '2026-09-%02d' % (10 + i), 4 + i % 3]
+                  for i in range(11))
     pm.extend([['OVEN-01', '2026-09-08', '2026-09-12', '2026-09-17', 6],
                ['OVEN-02', '2026-09-15', '2026-09-19', '2026-09-24', 6]])
 
@@ -173,8 +192,8 @@ def build_rows():
         ('借机计划', [['DATE', 'EQPID', '借机时数']] + borrow),
         ('PM计划', [['EQP ID', 'Early Due', 'Due Date', 'Over Due', 'Estimated Hours']] + pm),
         ('约束条件', [['TYPE', 'EQPID', 'Constraint Recipe'],
-                     ['CP-A', 'CP-01', recipe(0)],
-                     ['CP-B', 'CP-10', recipe(3)]]),
+                     [eqp[0][0], eqp[0][1], recipe(0)],
+                     [eqp[9][0], eqp[9][1], recipe(3)]]),
     ]
     manifest = {
         'synthetic': True, 'seed': 20261106, 'patterns': patterns,
@@ -184,7 +203,7 @@ def build_rows():
                    for name, rows in sheets],
         'mps': sum(row[2] for row in mps), 'unit': 'wafer',
         'lotSizing': 'default-25-tail',
-        'assumptions': '27 CP / 9 per group; seven confirmed route patterns assigned '
+        'assumptions': '%d CP; seven confirmed route patterns assigned ' % cp_count +
                        'cyclically across 72 synthetic products; MPS PPN uses a -1 vendor '
                        'suffix while flow PROD uses the prefix; synthetic CP Time is minutes '
                        'per wafer, other times and plans are placeholders',
@@ -196,10 +215,11 @@ def main():
     parser = argparse.ArgumentParser(description='生成合成验证 XLSX')
     parser.add_argument('--output', default=str(OUTPUT))
     parser.add_argument('--manifest', default=str(MANIFEST))
+    parser.add_argument('--summary-scale', action='store_true')
     args = parser.parse_args()
     output = Path(args.output)
     manifest_path = Path(args.manifest)
-    sheets, manifest = build_rows()
+    sheets, manifest = build_rows(args.summary_scale)
     write_workbook(output, sheets)
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2),

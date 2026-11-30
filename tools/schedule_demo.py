@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Import, diagnose or solve the demo workbook without a browser."""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'backend'))
+from diagnostics import inspect_run
+from scheduler import run
+from server_core import DEFAULT_CONFIG, build_payload, load_config
+
+
+def main():
+    parser = argparse.ArgumentParser(description='独立导入、诊断或求解排程数据')
+    parser.add_argument('command', choices=('import', 'diagnose', 'solve'))
+    parser.add_argument('--config', type=Path, default=Path(DEFAULT_CONFIG))
+    parser.add_argument('--workbook', type=Path)
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--strict', action='store_true')
+    parser.add_argument('--algorithm', choices=('greedy', 'search'), default='search')
+    args = parser.parse_args()
+
+    try:
+        config = load_config(args.config)
+        if args.workbook:
+            config['dataSource']['path'] = str(args.workbook.resolve())
+            config['dataSource'].pop('displayName', None)
+        data = build_payload(args.config, config=config, allow_partial=not args.strict)
+        if args.command == 'import':
+            output = data
+        else:
+            output = {'source': data['meta']['source'],
+                      'totalMps': sum(row['mps'] for row in data['mps']),
+                      'importDiagnostics': data.get('importDiagnostics'),
+                      'planIssues': data['planIssues']}
+            if args.command == 'solve':
+                result = run(data, {'algorithm': args.algorithm})
+                body = {'input': data, 'result': result}
+                output.update(result=result, findings=inspect_run(body)[0])
+        encoded = json.dumps(output, ensure_ascii=False, allow_nan=False, indent=2)
+        if args.output:
+            args.output.write_text(encoded + '\n', encoding='utf-8')
+        else:
+            print(encoded)
+    except (OSError, ValueError) as error:
+        parser.exit(1, str(error) + '\n')
+
+
+if __name__ == '__main__':
+    main()

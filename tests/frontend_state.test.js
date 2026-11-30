@@ -141,3 +141,30 @@ test('an uploaded workbook survives view rerenders and failed saves until commit
   assert.equal(app.state.config.dataSource.path, 'uploads/new.xlsx');
   assert.doesNotMatch(app.configurationHTML(), /新文件已上传，等待保存/);
 });
+
+test('the Gantt machine search shows only the matched monthly recipe changes', () => {
+  const env = environment(), app = env.app;
+  const view = {};
+  app.$ = selector => selector === '#view-gantt' ? view : null;
+  app.SCHED.parseDate = () => 1788192000000;
+  app.SCHED.dayKey = () => '2026-09-01';
+  app.SCHED.fmt = () => '12:00';
+  app.state.data.platformType = {A: 'A'};
+  app.state.result = {
+    start: 1788192000000, monthEnd: 1790784000000, chambers: [],
+    machines: [
+      {id: 'CP-01', type: 'A', utilization: 0.25, recipeChanges: [
+        {start: 1788192000000, fromRecipe: 'R1', toRecipe: 'R2', lotId: '<LOT>'}
+      ]},
+      {id: 'CP-02', type: 'A', utilization: 0, recipeChanges: []}
+    ]
+  };
+  vm.runInContext(env.read('gantt.js'), env.context);
+  app.searchGanttMachine('ｃｐ-01');
+  assert.equal(app.state.gantt.mode, 'cp');
+  assert.match(view.innerHTML, /CP-01 · 月内 Recipe 换线 1 次 · 加工利用率 25.0%/);
+  assert.match(view.innerHTML, /R1 → R2 · &lt;LOT&gt;/);
+  assert.doesNotMatch(view.innerHTML, /CP-02 · 月内/);
+  app.searchGanttMachine('missing');
+  assert.match(view.innerHTML, /未找到匹配的 CP 机台/);
+});

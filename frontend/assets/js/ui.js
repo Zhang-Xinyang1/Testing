@@ -38,7 +38,7 @@
         '<div class="detail-stat"><span>完工</span><b>' + fmtDateTime(lot.complete) + '</b></div></div></div>';
     html += '<div class="timeline"><div class="timeline-title">实际工序顺序</div>';
     (lot.routeTasks||[]).forEach(function(t){
-      html += '<div class="timeline-item"><div class="timeline-dot">'+esc(t.step)+'</div><div class="timeline-main"><b>'+esc(t.recipe)+'</b><span>'+esc(t.machine||t.chamber||'不占资源等待')+(t.card?' · 针卡类型 '+esc(t.card):'')+(t.setup?' · 换卡 5 min':'')+'</span><div class="timeline-time">'+fmtDateTime(t.start)+' → '+fmtDateTime(t.end)+(t.resourceEnd?' · 腔体释放 '+fmtDateTime(t.resourceEnd):'')+'</div></div></div>';
+      html += '<div class="timeline-item"><div class="timeline-dot">'+esc(t.step)+'</div><div class="timeline-main"><b>'+esc(t.recipe)+'</b><span>'+esc(t.machine||t.chamber||'不占资源等待')+(t.card?' · 针卡类型 '+esc(t.card):'')+(t.setupChanged?' · 拆 '+(t.unloadMs/60000)+' / 装 '+(t.loadMs/60000)+' 分钟':'')+'</span><div class="timeline-time">'+fmtDateTime(t.start)+' → '+fmtDateTime(t.end)+(t.resourceEnd?' · 腔体释放 '+fmtDateTime(t.resourceEnd):'')+'</div></div></div>';
     });
     html += '</div>';
     openDrawer('LOT DETAIL', lot.id, html);
@@ -87,7 +87,7 @@
 
   function openSettings() {
     A.state.draft = JSON.parse(JSON.stringify(A.state.options));
-    var html = '<p>目标：各 PPN 月末 MPS 达成率均衡。换卡固定 5 分钟。</p><p>系统比较多种派工顺序，并针对低达成率产品和延期 Lot 重新排程，保留综合目标最好的方案。可跨组产品按每道 CP 的资源可用情况选机。</p><p>BAKE 每腔最多 4 Lot，升温 2h、Recipe 加工 24h、降温/换 Lot 2h，共占腔 28h，Lot 在第 26h 放行。算法比较立即开批与等待 4h、8h 的方案。</p><p>借机固定机台，指定日期内开始，允许跨日。</p>';
+    var html = '<p>优先保障各 PPN 月内达成率，再比较月内 Recipe 换线。针卡拆、装默认各 120 分钟，可按卡号配置。</p><p>系统比较多种派工顺序，并针对低达成率产品和延期 Lot 重新排程，保留综合目标最好的方案。可跨组产品按每道 CP 的资源可用情况选机。</p><p>BAKE 每腔最多 4 Lot，升温 2h、Recipe 加工 24h、降温/换 Lot 2h，共占腔 28h，Lot 在第 26h 放行。算法比较立即开批与等待 4h、8h 的方案。</p><p>可调整的借机与 PM 每日 08:00–15:00 开始。指定时刻沿用原输入。</p>';
     $('#modal-body').innerHTML = html;
     $('#modal').classList.add('open');
     $('#modal').setAttribute('aria-hidden', 'false');
@@ -97,7 +97,7 @@
     $('#modal').setAttribute('aria-hidden', 'true');
   }
   function applySettings() {
-    A.state.options = {strategy:'attainment',borrowMode:'reserve',bakeWindowHours:null,setupMinutes:5};
+    A.state.options = {strategy:'attainment',borrowMode:'reserve',bakeWindowHours:null};
     closeModal();
     A.runSchedule();
   }
@@ -129,6 +129,7 @@
         Math.min(A.state.result.monthEnd - DAY, A.state.gantt.anchor + Number(gnav.getAttribute('data-gantt-nav')) * days * DAY));
       A.renderGantt(); return;
     }
+    if (e.target.closest('[data-gantt-machine-search]')) { A.searchGanttMachine($('#gantt-machine-q').value); return; }
     if (e.target.closest('[data-gantt-month]')) { A.state.gantt.anchor = A.state.result.start; A.renderGantt(); return; }
     var sheet = e.target.closest('[data-inputs-sheet]');
     if (sheet) { A.state.inputs.sheet = sheet.getAttribute('data-inputs-sheet'); A.state.inputs.q = ''; A.renderInputs(); return; }
@@ -209,6 +210,7 @@
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') { closeModal(); closeDrawer(); }
     if (e.key === 'Enter' && e.target.id === 'gantt-lot-q') A.locateLot(e.target.value);
+    if (e.key === 'Enter' && e.target.id === 'gantt-machine-q') A.searchGanttMachine(e.target.value);
   });
   var resizeTimer = null;
   window.addEventListener('resize', function () {

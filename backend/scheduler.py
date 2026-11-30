@@ -12,7 +12,9 @@ import time
 from datetime import datetime, timedelta, timezone
 from functools import cmp_to_key, lru_cache
 from platforms import normalize_platforms, split_platforms
-from input_rules import base_ppn, flow_product, ordered_plans, parse_datetime, resolve_wip, row_key
+from input_rules import (
+    base_ppn, card_change_minutes, flow_product, ordered_plans, parse_datetime, resolve_wip, row_key,
+)
 
 MIN = 60000
 HOUR = 3600000
@@ -177,7 +179,7 @@ def _assign_preferred_types(ctx):
         lot['prodWorkShare'] = (lot.get('prodWork') or 0) / max_prod_work
         lot['cpLoadMs'] = sum(
             op[2] * MIN * lot['wafer'] for op in lot['ops']
-            if str(op[0]).startswith('CP')) + lot.get('cpCount', 0) * 5 * MIN
+            if str(op[0]).startswith('CP'))
 
     def choose(lot):
         choices = [group for group in lot.get('usableTypes') or []
@@ -200,6 +202,40 @@ def _assign_preferred_types(ctx):
             continue
         lot['preferredType'] = group
         remaining[group] = remaining.get(group, 0) - lot['cpLoadMs']
+
+
+def _recipe_homes(ctx, forbidden):
+    """Spread high-volume recipes across compatible machines by monthly load."""
+    loads, choices = {}, {}
+    for lot in ctx['lots']:
+        if lot.get('unscheduledReason'):
+            continue
+        for step, recipe, minutes in lot['ops']:
+            if step.startswith('CP'):
+                key = (tuple(lot['allowedTypes']), recipe)
+                loads[key] = loads.get(key, 0) + minutes * MIN * lot['wafer']
+
+    free = {m['id']: max(0, ctx['monthEnd'] - ctx['start']
+                         - _busy_ms(m['_blocks'], ctx['start'], ctx['monthEnd']))
+            for m in ctx['machines'] if m['available']}
+    for types, recipe in loads:
+        choices[types, recipe] = [m for m in ctx['machines']
+                                  if m['id'] in free and m['type'] in types
+                                  and m['id'] + '|' + recipe not in forbidden]
+    for key in sorted(loads, key=lambda k: (len(choices[k]), -loads[k], k)):
+        _, recipe = key
+        left = loads[key]
+        while left > 0:
+            candidates = [m for m in choices[key] if free[m['id']] > 0]
+            if not candidates:
+                break
+            m = max(candidates, key=lambda m: (
+                recipe in m['homeRecipes'] or m['initialRecipe'] == recipe,
+                not m['homeRecipes'], free[m['id']]))
+            m['homeRecipes'].add(recipe)
+            assigned = min(left, free[m['id']])
+            left -= assigned
+            free[m['id']] -= assigned
 
 
 def _parse_route(data, product):
@@ -239,6 +275,7 @@ def _dispatch_key(lot, now, policy, month_ms):
     score = (lot['fairRank']
              - policy['workWeight'] * lot.get('prodWorkShare', 0)
              - policy['tailWeight'] * remaining / max(1, month_ms)
+              - policy.get('stageWeight', 0) * lot['index'] / len(lot['ops'])
              + policy.get('productBias', {}).get(lot['prod'], 0)
              + policy.get('lotBias', {}).get(lot['key'], 0))
     # Defer work that cannot possibly finish this month, but still schedule it
@@ -247,41 +284,8 @@ def _dispatch_key(lot, now, policy, month_ms):
             lot['fairRank'], lot['prod'], lot['id'], lot['key'])
 
 
-def simulate(data, options, policy=None):
-    start = parse_date(data['meta']['start'])
-    month_end = start + data['meta']['days'] * DAY
-    ctx = {
-        'data': data, 'options': options, 'start': start, 'monthEnd': month_end,
-        'horizonEnd': month_end, 'horizonDays': data['meta']['days'],
-        'weekMeta': {}, 'weekEndByProd': {}, 'prodMps': {}, 'prodPlatform': {},
-        'platformMps': {}, 'eqpByType': {}, 'machineMap': {}, 'machines': [],
-        'chambers': [], 'cards': [], 'cardMap': {}, 'recipeCards': {}, 'lots': [],
-        'batches': [], 'pmRecords': [], 'borrows': [], 'wip': data.get('wip') or [],
-    }
-
-    mps_rows = merge_mps(data.get('mps') or [])
-    for m in mps_rows:
-        ctx['prodMps'][m['ppn']] = m['mps']
-        ctx['prodPlatform'][m['ppn']] = m['platform']
-        ctx['platformMps'][m['platform']] = ctx['platformMps'].get(m['platform'], 0) + m['mps']
-
-    cursor, week = start, 0
-    while cursor < month_end:
-        week += 1
-        dow = datetime.fromtimestamp((cursor + 8 * HOUR) / 1000, timezone.utc).weekday()
-        # JS getUTCDay(): Sunday = 0, Monday = 1.
-        dow = (dow + 1) % 7
-        stop = min(month_end, cursor + (((7 - dow) % 7) + 1) * DAY)
-        ctx['weekMeta']['W%d' % week] = {'week': 'W%d' % week, 'start': cursor, 'end': stop}
-        cursor = stop
-    if data.get('weekly'):
-        ctx['weekMeta'] = {}
-    for w in data.get('weekly') or []:
-        ctx['weekMeta'][w['week']] = {
-            'week': w['week'], 'start': parse_date(w['start']),
-            'end': parse_date(w['end']) + DAY,
-        }
-
+def initialize_resources(ctx):
+    data, start = ctx['data'], ctx['start']
     cp_input = [e for e in data.get('eqp') or []
                 if not re.search('OVEN', e.get('type', ''), re.I)]
     for index, e in enumerate(cp_input):
@@ -289,7 +293,8 @@ def simulate(data, options, policy=None):
             'kind': 'cp', 'id': e['id'], 'eqp': e['id'], 'type': e['type'],
             'index': index, 'initialCard': e.get('card'), 'card': e.get('card'),
             'cardUpdatedAt': start,
-            'initialRecipe': e.get('recipe'), 'free': start, 'pm': [], 'reserved': [],
+            'initialRecipe': e.get('recipe'), 'recipe': e.get('recipe'),
+            'homeRecipes': set(), 'free': start, 'pm': [], 'reserved': [],
             'tasks': [], 'borrows': [], 'intervals': [], 'wip': [], 'prodMs': 0,
             'setupMs': 0, 'setupCount': 0, 'borrowMs': 0, 'pmMs': 0,
             'available': e.get('status') == 'RUN',
@@ -328,15 +333,51 @@ def simulate(data, options, policy=None):
             resource['reserved'].append([parse_date(w['start']), parse_date(w['end'])])
             resource['wip'].append(w)
 
-    for recipe in data.get('recipes') or []:
-        ctx['recipeCards'][recipe['recipe']] = list(recipe['cards'])
-        for card_id in recipe['cards']:
-            if card_id not in ctx['cardMap']:
-                card = {'id': card_id, 'type': '共享类型', 'free': start, 'tasks': [],
-                        'busyMs': 0, 'moves': 0, 'recipes': {}}
-                ctx['cards'].append(card)
-                ctx['cardMap'][card_id] = card
-            ctx['cardMap'][card_id]['recipes'][recipe['recipe']] = True
+
+def local_day(value):
+    return value - (value + 8 * HOUR) % DAY
+
+
+def is_plan_time(value):
+    return 8 * HOUR <= value - local_day(value) <= 15 * HOUR
+
+
+def plan_gap(blocks, first, duration, last=float('inf'), fixed=False):
+    """Find an uninterrupted slot with an eligible local start time."""
+    if fixed:
+        return first if gap(blocks, first, duration) == first else None
+    day = local_day(first)
+    current = first
+    while current <= last:
+        current = gap(blocks, max(current, day + 8 * HOUR), duration)
+        if is_plan_time(current):
+            return current if current <= last else None
+        day = local_day(current)
+        if current > day + 15 * HOUR:
+            day += DAY
+        current = day + 8 * HOUR
+    return None
+
+
+def place_plans(ctx):
+    data = ctx['data']
+    issues = []
+    fixed_pm = {}
+    for plan in data.get('pm') or []:
+        if plan.get('start'):
+            instant = parse_date(plan['start'])
+            fixed_pm.setdefault(plan['eqp'], []).append([instant, instant + plan['hours'] * HOUR])
+    fixed_borrows = {}
+    for _, plan in ordered_plans(data.get('borrow') or [], 'borrow'):
+        start = parse_date(plan.get('start'))
+        machine = ctx['machineMap'].get(plan['eqp'])
+        if start is None or not machine or not machine['available']:
+            continue
+        duration = plan['hours'] * HOUR
+        blocks = fixed_borrows.setdefault(machine['id'], [])
+        occupied = machine['reserved'] + blocks + fixed_pm.get(machine['id'], [])
+        if gap(occupied, start, duration) == start:
+            blocks.append([start, start + duration])
 
     for index, plan in ordered_plans(data.get('pm') or [], 'pm'):
         machine = ctx['machineMap'].get(plan['eqp'])
@@ -349,15 +390,20 @@ def simulate(data, options, policy=None):
             blocks.extend(resource['reserved'])
             blocks.extend(resource['pm'])
         duration = plan['hours'] * HOUR
-        first = parse_date(plan['start']) if plan.get('start') else parse_date(plan['early'])
-        slot = gap(blocks, first, duration)
-        if slot + duration > parse_date(plan['over']) + DAY or (
-                plan.get('start') and slot != first):
-            raise ValueError('PM 窗口内无连续空档：' + plan['eqp'])
+        fixed = bool(plan.get('start'))
+        early = local_day(parse_date(plan['early']))
+        first = parse_date(plan['start']) if fixed else early
+        latest = local_day(parse_date(plan['over'])) + DAY - duration
+        if not fixed:
+            blocks.extend(fixed_borrows.get(plan['eqp'], []))
+        slot = plan_gap(blocks, first, duration, latest, fixed)
+        if slot is None or not early <= slot <= latest:
+            issues.append('PM 第 %d 条 %s：窗口内无连续空档' % (index + 1, plan['eqp']))
+            continue
         record = {
             'id': 'PM-' + pad(index + 1), 'eqp': plan['eqp'], 'early': plan['early'],
             'due': plan['due'], 'over': plan['over'], 'hours': plan['hours'],
-            'start': slot, 'end': slot + duration, 'status': 'window',
+            'start': slot, 'end': slot + duration, 'status': 'window', 'fixed': fixed,
             'resources': [r['id'] for r in resources],
         }
         ctx['pmRecords'].append(record)
@@ -368,16 +414,18 @@ def simulate(data, options, policy=None):
     for index, plan in ordered_plans(data.get('borrow') or [], 'borrow'):
         machine = ctx['machineMap'].get(plan['eqp'])
         duration = plan['hours'] * HOUR
-        day = parse_date(plan.get('date') or day_key(parse_date(plan['start'])))
-        first = parse_date(plan['start']) if plan.get('start') else day
-        latest = first if plan.get('start') else day + DAY - 1
-        slot = gap(machine['pm'] + machine['reserved'], first, duration) \
-            if machine and machine['available'] else float('inf')
+        day = local_day(parse_date(plan.get('date') or plan['start']))
+        fixed = bool(plan.get('start'))
+        first = parse_date(plan['start']) if fixed else day
+        latest = first if fixed else day + 15 * HOUR
+        blocks = machine['pm'] + machine['reserved'] if machine else []
+        slot = (plan_gap(blocks, first, duration, latest, fixed)
+                if machine and machine['available'] else None)
         record = {
             'id': 'BR-' + pad(index + 1), 'eqp': plan['eqp'], 'hours': plan['hours'],
             'req': plan, 'duration': duration, 'delay': 0,
         }
-        if slot <= latest:
+        if slot is not None:
             record.update({'start': slot, 'end': slot + duration, 'status': 'on-time',
                            'reserved': True})
             machine['reserved'].append([slot, record['end']])
@@ -385,15 +433,80 @@ def simulate(data, options, policy=None):
             machine['borrowMs'] += duration
         else:
             record['status'] = 'cancel'
-            record['reason'] = '原机台当天无连续空档，保留原计划并建议最早可用时间'
-            if math.isfinite(slot):
-                record['suggestion'] = {'eqp': plan['eqp'], 'start': slot,
-                                        'end': slot + duration}
+            record['reason'] = '原机台在允许开始时间内无连续空档'
+            if machine and machine['available']:
+                suggestion = plan_gap(blocks, first, duration)
+                record['suggestion'] = {'eqp': plan['eqp'], 'start': suggestion,
+                                        'end': suggestion + duration}
         ctx['borrows'].append(record)
+
+    return issues
+
+
+def calendar_issues(data):
+    ctx = {'data': data, 'start': parse_date(data['meta']['start']),
+           'machineMap': {}, 'machines': [], 'eqpByType': {}, 'chambers': [],
+           'wip': data.get('wip') or [], 'pmRecords': [], 'borrows': []}
+    initialize_resources(ctx)
+    return place_plans(ctx)
+
+
+def simulate(data, options, policy=None):
+    start = parse_date(data['meta']['start'])
+    month_end = start + data['meta']['days'] * DAY
+    ctx = {
+        'data': data, 'options': options, 'start': start, 'monthEnd': month_end,
+        'horizonEnd': month_end, 'horizonDays': data['meta']['days'],
+        'weekMeta': {}, 'weekEndByProd': {}, 'prodMps': {}, 'prodPlatform': {},
+        'platformMps': {}, 'eqpByType': {}, 'machineMap': {}, 'machines': [],
+        'chambers': [], 'cards': [], 'cardMap': {}, 'recipeCards': {}, 'lots': [],
+        'batches': [], 'pmRecords': [], 'borrows': [], 'wip': data.get('wip') or [],
+    }
+
+    mps_rows = merge_mps(data.get('mps') or [])
+    for m in mps_rows:
+        ctx['prodMps'][m['ppn']] = m['mps']
+        ctx['prodPlatform'][m['ppn']] = m['platform']
+        ctx['platformMps'][m['platform']] = ctx['platformMps'].get(m['platform'], 0) + m['mps']
+
+    cursor, week = start, 0
+    while cursor < month_end:
+        week += 1
+        dow = datetime.fromtimestamp((cursor + 8 * HOUR) / 1000, timezone.utc).weekday()
+        # JS getUTCDay(): Sunday = 0, Monday = 1.
+        dow = (dow + 1) % 7
+        stop = min(month_end, cursor + (((7 - dow) % 7) + 1) * DAY)
+        ctx['weekMeta']['W%d' % week] = {'week': 'W%d' % week, 'start': cursor, 'end': stop}
+        cursor = stop
+    if data.get('weekly'):
+        ctx['weekMeta'] = {}
+    for w in data.get('weekly') or []:
+        ctx['weekMeta'][w['week']] = {
+            'week': w['week'], 'start': parse_date(w['start']),
+            'end': parse_date(w['end']) + DAY,
+        }
+
+    initialize_resources(ctx)
+
+    for recipe in data.get('recipes') or []:
+        ctx['recipeCards'][recipe['recipe']] = list(recipe['cards'])
+        for card_id in recipe['cards']:
+            if card_id not in ctx['cardMap']:
+                card = {'id': card_id, 'type': '共享类型', 'free': start, 'tasks': [],
+                        'busyMs': 0, 'moves': 0, 'recipes': {}}
+                ctx['cards'].append(card)
+                ctx['cardMap'][card_id] = card
+            ctx['cardMap'][card_id]['recipes'][recipe['recipe']] = True
+
+    plan_issues = place_plans(ctx)
+    if plan_issues:
+        raise ValueError('；'.join(plan_issues))
 
     for resource in ctx['machines'] + ctx['chambers']:
         resource['_blocks'] = sorted(resource['pm'] + resource['reserved'])
     excluded = {w['lotKey'] for w in ctx['wip']}
+    import_diagnostics = data.get('importDiagnostics') or {}
+    excluded.update(row['lotKey'] for row in import_diagnostics.get('excludedLots', []))
     order = {}
     events = Heap()
     cp_queues, bake_queues, done = {}, {}, {}
@@ -474,6 +587,11 @@ def simulate(data, options, policy=None):
         events.push(lot['ready'], lot)
 
     _assign_preferred_types(ctx)
+    recipe_policy = policy.get('recipeAffinity', 0) if policy else 0
+    if recipe_policy == 2:
+        _recipe_homes(ctx, forbidden)
+    durations = data.get('cardSetupMinutes') or {}
+
 
     def enter(lot, when):
         if lot['index'] >= len(lot['ops']):
@@ -524,6 +642,11 @@ def simulate(data, options, policy=None):
         else:
             candidates = None
 
+        by_recipe = {}
+        if recipe_policy:
+            for lot in candidates:
+                recipe = lot['ops'][lot['index']][1]
+                by_recipe.setdefault(recipe, []).append(lot)
         for machine in ctx['machines']:
             if not machine['available']:
                 continue
@@ -536,6 +659,7 @@ def simulate(data, options, policy=None):
                         if machine['cardUpdatedAt'] < parse_date(w['end']) <= now]
             if released:
                 last_wip = max(released, key=lambda w: parse_date(w['end']))
+                machine['recipe'] = last_wip.get('recipe')
                 machine['card'] = last_wip.get('card') or machine['initialCard']
                 machine['cardUpdatedAt'] = parse_date(last_wip['end'])
             if policy is not None:
@@ -547,6 +671,28 @@ def simulate(data, options, policy=None):
             best, best_card, best_setup = None, None, 0
             pending = candidates if candidates is not None else [
                 queue[0] for queue in cp_queues.values() if queue]
+            if recipe_policy:
+                primary = machine['recipe']
+                homes = machine['homeRecipes'] if recipe_policy == 2 else ()
+                preferred = by_recipe.get(primary, [])
+                if homes:
+                    preferred = preferred + sorted(
+                        (lot for recipe in homes if recipe != primary
+                         for lot in by_recipe.get(recipe, [])),
+                        key=lambda lot: dispatch[lot['key']])
+                if preferred:
+                    other = (lot for lot in candidates
+                             if lot['ops'][lot['index']][1] != primary
+                             and lot['ops'][lot['index']][1] not in homes)
+                    if 0 < recipe_policy < 1:
+                        def rank(lot):
+                            late, score, *tie = dispatch[lot['key']]
+                            recipe = lot['ops'][lot['index']][1]
+                            return late, score - (recipe_policy if recipe == primary else 0), *tie
+                        pending = heapq.merge(preferred, other, key=rank)
+                    else:
+                        preferred = sorted(preferred, key=lambda lot: dispatch[lot['key']][0])
+                        pending = heapq.merge(preferred, other, key=lambda lot: dispatch[lot['key']][0])
             for lot in pending:
                 op = lot['ops'][lot['index']]
                 if policy is None and lot.get('preferredType') and machine['type'] != lot['preferredType']:
@@ -557,8 +703,8 @@ def simulate(data, options, policy=None):
                 cards = ctx['recipeCards'].get(op[1]) or []
                 if not cards:
                     continue
-                card = machine['card'] if machine['card'] in cards else cards[0]
-                setup = 0 if card == machine['card'] else 5 * MIN
+                card = min(cards, key=lambda c: (c != machine['card'], durations.get(c, 120)))
+                setup = sum(card_change_minutes(machine['card'], card, durations)) * MIN
                 # CP.TIME is minutes per wafer; machine time scales with lot wafers.
                 process_ms = op[2] * MIN * lot['wafer']
                 duration = process_ms + setup
@@ -581,10 +727,13 @@ def simulate(data, options, policy=None):
             if candidates is not None:
                 queue.remove(lot)
                 candidates.remove(lot)
+                if recipe_policy:
+                    by_recipe[op[1]].remove(lot)
             else:
                 queue.pop(0)
             process_ms = op[2] * MIN * lot['wafer']
             end = now + best_setup + process_ms
+            unload, load = card_change_minutes(machine['card'], best_card, durations)
             task = {
                 'kind': 'cp', 'lotId': lot['id'], 'lotKey': lot['key'], 'prod': lot['prod'],
                 'platform': lot['platform'], 'wafer': lot['wafer'], 'step': op[0],
@@ -593,16 +742,20 @@ def simulate(data, options, policy=None):
                 'blockStart': now, 'start': now + best_setup, 'end': end,
                 'machine': machine['id'], 'eqp': machine['id'],
                 'type': machine['type'], 'card': best_card, 'week': lot['week'],
-                'setupChanged': best_setup > 0, 'opIndex': lot['index'],
+                'setupChanged': best_card != machine['card'], 'opIndex': lot['index'],
+                'fromCard': machine['card'],
+                'unloadMs': unload * MIN,
+                'loadMs': load * MIN,
             }
             machine['tasks'].append(task)
             machine['intervals'].append([now, end])
             machine['free'] = end
             machine['prodMs'] += task['duration']
             machine['setupMs'] += best_setup
-            if best_setup:
+            if task['setupChanged']:
                 machine['setupCount'] += 1
             machine['card'] = best_card
+            machine['recipe'] = op[1]
             machine['cardUpdatedAt'] = end
             lot['cpTasks'].append(task)
             lot['routeTasks'].append(task)
@@ -690,6 +843,10 @@ def simulate(data, options, policy=None):
         if not math.isfinite(lot['complete']):
             lot['status'] = 'unscheduled'
 
+    for machine in ctx['machines']:
+        machine.pop('homeRecipes')
+        machine.pop('recipe')
+        count_recipe_changes(machine, start, month_end)
     ctx['cpOps'] = sum(len(machine['tasks']) for machine in ctx['machines'])
     ctx['horizonEnd'] = max(month_end, now)
     ctx['horizonDays'] = (ctx['horizonEnd'] - start) / DAY
@@ -711,22 +868,31 @@ def simulate(data, options, policy=None):
     rates = [p['rate'] for p in result['productStats']]
     result['metrics']['minProductRate'] = min(rates) if rates else 0
     result['metrics']['meanProductRate'] = sum(rates) / len(rates) if rates else 0
-    result['metrics']['cpUtil'] = sum(
-        sum(max(0, min(month_end, task['end']) - max(start, task['blockStart']))
-            for task in machine['tasks'])
-        for machine in ctx['machines']
-    ) / (max(1, len(ctx['machines'])) * (month_end - start))
-    result['metrics']['bakeUtil'] = sum(
-        sum(max(0, min(month_end, batch['end']) - max(start, batch['start']))
-            for batch in chamber['batches'])
-        for chamber in ctx['chambers']
-    ) / (max(1, len(ctx['chambers'])) * (month_end - start))
     return result
 
 
+def count_recipe_changes(machine, start, end):
+    """Compare consecutive CP processing, including a known starting recipe."""
+    previous = machine.get('initialRecipe')
+    changes = []
+    operations = [(task['start'], task['recipe'], task) for task in machine['tasks']]
+    operations.extend((parse_date(w['start']), w.get('recipe'), w)
+                      for w in machine.get('wip', []) if parse_date(w['end']) > start)
+    for operation_start, recipe, operation in sorted(operations, key=lambda item: item[0]):
+        if start <= operation_start < end and previous and recipe and previous != recipe:
+            changes.append({'start': operation_start, 'fromRecipe': previous, 'toRecipe': recipe,
+                            'lotId': operation['lotId'], 'lotKey': operation['lotKey'],
+                            'card': operation.get('card')})
+        previous = recipe
+    machine['recipeChanges'] = changes
+    machine['recipeChangeCount'] = len(changes)
+
+
 def finalize(ctx):
-    month_ms = ctx['monthEnd'] - ctx['start']
+    start, month_end = ctx['start'], ctx['monthEnd']
+    month_ms = month_end - start
     total_lots = len(ctx['lots'])
+    import_report = ctx['data'].get('importDiagnostics') or {}
     target_wafers = sum(m['mps'] for m in ctx['data'].get('mps') or [])
     completed_wafers = wafers(
         [lot for lot in ctx['lots'] if lot['complete'] <= ctx['monthEnd']])
@@ -734,11 +900,28 @@ def finalize(ctx):
     wip_wafers = sum(row[3] for index, row in enumerate(ctx['data'].get('lots') or [])
                      if row_key(index) in wip_keys)
 
+    utilization_end = month_end
+    if target_wafers > 0 and completed_wafers == target_wafers:
+        utilization_end = max(start, max(lot['complete'] for lot in ctx['lots']
+                                         if lot['complete'] <= month_end))
+    utilization_ms = utilization_end - start
+
+    def utilization(resources):
+        return (sum(resource['utilizationProdMs'] for resource in resources)
+                / (len(resources) * utilization_ms)) if resources and utilization_ms else 0
+
     for machine in ctx['machines']:
+        machine['utilizationProdMs'] = _busy_ms(
+            ((t['start'], t['end']) for t in machine['tasks']), start, utilization_end)
+        machine['utilization'] = utilization([machine])
         machine['daily'] = [0] * ctx['data']['meta']['days']
         for task in machine['tasks']:
             split_load(machine['daily'], ctx['start'], task['blockStart'], task['end'])
     for chamber in ctx['chambers']:
+        chamber['utilizationProdMs'] = _busy_ms(
+            ((b['processStart'], b['processEnd']) for b in chamber['batches']),
+            start, utilization_end)
+        chamber['utilization'] = utilization([chamber])
         chamber['daily'] = [0] * ctx['data']['meta']['days']
         for batch in chamber['batches']:
             split_load(chamber['daily'], ctx['start'], batch['start'], batch['end'])
@@ -841,8 +1024,7 @@ def finalize(ctx):
         done = wafers([lot for lot in product_lots
                        if lot['complete'] <= ctx['monthEnd']])
         on_time = wafers([lot for lot in product_lots if lot['status'] == 'on-time'])
-        util = (sum(m['prodMs'] + m['setupMs'] for m in platform_machines)
-                / (len(platform_machines) * month_ms)) if platform_machines else 0
+        util = utilization(platform_machines)
         raw_mps = ctx['platformMps'].get(platform, 0)
         mps_value = raw_mps or len(product_lots)
         entry = {
@@ -851,6 +1033,7 @@ def finalize(ctx):
             'onTimeRate': on_time / raw_mps if raw_mps else 0,
             'cpUtil': clamp(util, 0, 1), 'machines': len(platform_machines),
             'setups': sum(m['setupCount'] for m in platform_machines),
+            'recipeChanges': sum(m['recipeChangeCount'] for m in platform_machines),
         }
         if platform_type is not None:
             entry['type'] = platform_type
@@ -876,8 +1059,7 @@ def finalize(ctx):
         max([ctx['start']] + [lot['complete'] for lot in ctx['lots']
                               if math.isfinite(lot['complete'])]),
     )
-    bake_load = (sum(c['prodMs'] for c in ctx['chambers'])
-                 / (len(ctx['chambers']) * month_ms)) if ctx['chambers'] else 0
+    bake_load = utilization(ctx['chambers'])
     card_util = (sum(c['busyMs'] for c in ctx['cards'])
                  / (max(1, len(ctx['cards'])) * month_ms))
     pm_in_window = sum(1 for record in ctx['pmRecords']
@@ -901,6 +1083,9 @@ def finalize(ctx):
         'mpsUnit': 'wafer', 'totalWafers': target_wafers,
         'scheduledWafers': wafers(ctx['lots']), 'completedWafers': completed_wafers,
         'wipWafers': wip_wafers,
+        'excludedMps': import_report.get('excludedMps', 0),
+        'excludedWafers': import_report.get('excludedWafers', 0),
+        'excludedLots': len(import_report.get('excludedLots', [])),
         'unscheduledLots': sum(1 for lot in ctx['lots']
                                if lot.get('unscheduledReason')),
         'completionRate': completed_wafers / target_wafers if target_wafers else 0,
@@ -910,13 +1095,12 @@ def finalize(ctx):
         'cpOps': ctx.get('cpOps') or len(cp_tasks), 'cpTasks': len(cp_tasks),
         'batches': len(ctx['batches']), 'avgBatchLots': avg_batch_lots,
         'maxBatchWafers': max_batch_wafers, 'avgBatchWafers': avg_batch_wafers,
-        'cpUtil': clamp(
-            sum(m['prodMs'] + m['setupMs'] for m in ctx['machines'])
-            / (max(1, len(ctx['machines'])) * month_ms), 0, 1),
+        'utilizationStart': start, 'utilizationEnd': utilization_end,
+        'cpUtil': utilization(ctx['machines']),
         'bakeUtil': clamp(bake_load, 0, 1), 'bakeLoad': bake_load,
         'cardUtil': clamp(card_util, 0, 1), 'setups': setups,
-        'setupMinutes': setups * (ctx['options'].get('setupMinutes')
-                                  if ctx['options'].get('setupMinutes') is not None else 5),
+        'recipeChanges': sum(m['recipeChangeCount'] for m in ctx['machines']),
+        'setupMinutes': sum(m['setupMs'] for m in ctx['machines']) / MIN,
         'pmCount': len(ctx['pmRecords']), 'pmInWindow': pm_in_window,
         'borrowTotal': len(ctx['borrows']), 'borrowScheduled': borrow_scheduled,
         'borrowCanceled': borrow_canceled, 'borrowDelayed': borrow_delayed,
@@ -973,11 +1157,10 @@ def finalize(ctx):
                     % (metrics['bakeUtil'] * 100),
         })
     for machine in ctx['machines']:
-        utilization = (machine['prodMs'] + machine['setupMs']) / month_ms
-        if utilization > 0.85:
+        if machine['utilization'] > 0.85:
             alerts.append({
                 'level': 'warn', 'title': machine['id'] + ' 高负载',
-                'text': '利用率 %.0f%%。' % (utilization * 100),
+                'text': '利用率 %.0f%%。' % (machine['utilization'] * 100),
             })
     if metrics['pmInWindow'] < metrics['pmCount']:
         alerts.append({
@@ -985,7 +1168,7 @@ def finalize(ctx):
             'text': '%d 次 PM 未落在允许窗口内。'
                     % (metrics['pmCount'] - metrics['pmInWindow']),
         })
-    if not alerts:
+    if not alerts and completed_wafers == target_wafers:
         alerts.append({
             'level': 'ok', 'title': '排产完成',
             'text': '全部 lot 在月度截止前完成，未发现硬约束冲突。',
@@ -1008,6 +1191,7 @@ def finalize(ctx):
         'pmRecords': ctx['pmRecords'], 'borrows': ctx['borrows'],
         'batches': ctx['batches'], 'cpTasks': cp_tasks, 'lots': ctx['lots'],
         'wip': ctx['wip'], 'data': ctx['data'],
+        'importDiagnostics': ctx['data'].get('importDiagnostics'),
     }
 
 
@@ -1046,7 +1230,6 @@ def run(data, options=None):
     data['wip'] = resolve_wip(data)
     options = dict(options or {})
     options['strategy'] = 'attainment'
-    options['setupMinutes'] = 5
     raw_window = options.get('bakeWindowHours')
     if raw_window is None:
         windows = [0, 4, 8]

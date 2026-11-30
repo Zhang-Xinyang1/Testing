@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Config-driven Excel loader for the Testing scheduling demo (stdlib only)."""
 import json, os, re, math, tempfile, urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from data_sources import oracle_settings, read_oracle
 from platforms import clean_type, normalize_platforms, split_platforms
-from input_rules import base_ppn, flow_product, identifier, ordered_plans, parse_datetime, resolve_wip
+from input_rules import CST, base_ppn, flow_product, identifier, parse_datetime, resolve_wip, row_key
+from scheduler import calendar_issues
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import sys
@@ -142,7 +143,7 @@ def public_config(config_path=DEFAULT_CONFIG):
     }
 
 
-def build_payload(config_path=DEFAULT_CONFIG, config=None):
+def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=False):
     cfg = config if config is not None else load_config(config_path)
     src = cfg.get('dataSource', {})
     if src.get('type', 'excel') == 'oracle':
@@ -249,6 +250,9 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None):
             raise ValueError('MPS 必须为非负整数 wafer 数：' + ppn)
         mps.append({'platform': str(get(r, 'mps', 'platform', '')).strip(),
                     'ppn': ppn, 'mps': int(quantity)})
+    source_ppns = {}
+    for row in mps:
+        source_ppns.setdefault(base_ppn(row['ppn']), set()).add(row['ppn'])
     mps = merge_mps(mps)
     prod_platform = {m['ppn']: m['platform'] for m in mps}
 
@@ -282,42 +286,26 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None):
     # ---- Flow ----
     # CP.TIME is minutes per wafer; BAKE/QTIME override duration from RECIPE.
     _, flow_rows = rows_of('flow')
-    flow_order = {'BAKE': 90, 'QTIME1': 100}
-    fl = {}
+    flows = {}
     for r in flow_rows:
         prod = identifier(get(r, 'flow', 'prod', ''))
         step = identifier(get(r, 'flow', 'step', ''))
-        if not prod or not step:
+        if not prod:
             continue
-        order = len(fl.get(prod, []))
         recipe = identifier(get(r, 'flow', 'recipe', ''))
         duration = getn(r, 'flow', 'time', 0)
-        if step == 'BAKE':
-            match = re.fullmatch(r'(210|250)C(24)H', recipe)
-            if not match:
-                raise ValueError('BAKE Recipe 仅允许 210C24H 或 250C24H：' + prod)
-            duration = int(match.group(2))
-        elif step == 'QTIME1':
-            if recipe not in ('7', '14', '28'):
-                raise ValueError('QTIME1 Recipe 仅允许 7、14、28：' + prod)
+        if step == 'BAKE' and recipe in ('210C24H', '250C24H'):
+            duration = 24
+        elif step == 'QTIME1' and recipe in ('7', '14', '28'):
             duration = int(recipe)
-        elif step not in ('CP1', 'CP2', 'CP3', 'CP4') or duration <= 0:
-            raise ValueError('未知 STEP 或无效 CP 工时：' + prod + '/' + step)
-        fl.setdefault(prod, []).append({
-            'step': step,
-            'recipe': recipe,
-            'time': duration,
-            'order': order,
-        })
-    for p in fl:
-        fl[p].sort(key=lambda x: x['order'])
-    flows = {p: [[x['step'], x['recipe'], x['time']] for x in ops] for p, ops in fl.items()}
+        flows.setdefault(prod, []).append([step, recipe, duration])
 
     # ---- PM / constraints / borrow / weekly ----
     _, pm_rows = rows_of('pm')
     pm = [{'eqp': str(get(r, 'pm', 'eqp', '')).strip(),
            'early': get(r, 'pm', 'early', ''), 'due': get(r, 'pm', 'due', ''),
-           'over': get(r, 'pm', 'over', ''), 'hours': getn(r, 'pm', 'hours', 0)} for r in pm_rows]
+           'over': get(r, 'pm', 'over', ''), 'hours': getn(r, 'pm', 'hours', 0),
+           'start': get(r, 'pm', 'start')} for r in pm_rows]
 
     _, con_rows = rows_of('constraints')
     constraints = [{'type': str(get(r, 'constraints', 'type', '')).strip(),
@@ -326,7 +314,8 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None):
 
     _, borrow_rows = rows_of('borrow')
     borrow = [{'date': get(r, 'borrow', 'date', ''), 'eqp': str(get(r, 'borrow', 'eqp', '')).strip(),
-               'hours': getn(r, 'borrow', 'hours', 0)} for r in borrow_rows]
+               'hours': getn(r, 'borrow', 'hours', 0),
+               'start': get(r, 'borrow', 'start')} for r in borrow_rows]
 
     _, weekly_rows = rows_of('weekly')
     weekly = [{'platform': str(get(r, 'weekly', 'platform', '')).strip(),
@@ -427,6 +416,7 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None):
         'serverMode': True,
         'mpsUnit': 'wafer',
         'lotSizing': 'actual' if lot_rows else 'default-25-tail',
+        'sourcePpns': {key: sorted(values) for key, values in source_ppns.items()},
     }
     payload = {
         'meta': meta, 'mps': mps, 'eqp': eqp, 'flows': flows, 'recipes': cards,
@@ -440,22 +430,22 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None):
     meta['eqpSource'] = 'override' if 'eqp' in overrides else 'excel'
     meta['excelCpTypes'] = sorted({clean_type(e['type']) for e in eqp
                                   if 'OVEN' not in clean_type(e['type']).upper()})
-    for key in ('eqp', 'pm', 'borrow', 'platformType', 'cardType'):
+    for key in ('eqp', 'pm', 'borrow', 'platformType', 'cardType', 'cardSetupMinutes'):
         if key in overrides:
             payload[key] = overrides[key]
     _, wip_rows = rows_of('wip')
-    wip = [{key: get(r, 'wip', key, '') for key in ('lotId', 'lotKey', 'eqp', 'chamber', 'card', 'start', 'end')} for r in wip_rows]
+    wip = [{key: get(r, 'wip', key, '') for key in ('lotId', 'lotKey', 'eqp', 'chamber', 'card', 'recipe', 'start', 'end')} for r in wip_rows]
     payload['wip'] = overrides.get('wip', wip)
     payload = normalize_platforms(payload)
     ovens = [e for e in payload['eqp'] if 'OVEN' in e['type'].upper()]
     payload['bakeResources'] = {'machines': len(ovens), 'chambers': 4, 'ids': [e['id'] for e in ovens]} if ovens else overrides.get('bakeResources', {'machines': 7, 'chambers': 4})
     payload['schemaVersion'] = 'confirmed-2026-11-06'
-    payload = validate_schedule(payload)
+    payload = validate_schedule(payload, allow_partial=allow_partial)
     payload['planIssues'] = calendar_issues(payload)
     return payload
 
 
-def validate_schedule(data):
+def validate_schedule(data, *, allow_partial=False):
     """Validate business references and occupied resource calendars, without Excel writes."""
     data = normalize_platforms(data)
     def require(condition, message):
@@ -529,54 +519,74 @@ def validate_schedule(data):
     mps_rows = merge_mps(data['mps'])
     require(bool(mps_rows), 'MPS 表没有有效数据，请检查字段映射')
     data['mps'] = mps_rows
-    lot_ids = [r[0] for r in data['lots']]
-    require(all(isinstance(value, str) and value.strip() for value in lot_ids),
-            'LotID 不能为空')
-    lots = set(lot_ids)
-    wafer_totals = {}
+    wafer_totals, order_issues, lot_issues = {}, {}, {}
+    warnings = []
     product_ids = {m['ppn'] for m in mps_rows}
     platforms = {m['ppn']: set(split_platforms(m['platform'])) for m in mps_rows}
-    for m in mps_rows:
-        validate_platform(m['platform'], 'PPN ' + m['ppn'])
     flows = data.get('flows') or {}
-    for lot in data['lots']:
-        require(isinstance(lot, list) and len(lot) >= 9, 'Lot 明细需要完整的 9 个字段')
-        product = flow_product(lot[0], lot[1], flows)
-        require(product in product_ids, 'Lot 引用未知 PPN：' + lot[0])
-        lot[1] = product
-        require(number(lot[3]) and lot[3] == int(lot[3]) and 1 <= lot[3] <= 25,
-                'Lot 的 wafer 片数必须为 1 至 25 的整数：' + lot[0])
-        validate_platform(lot[2], 'Lot ' + lot[0])
-        require(set(split_platforms(lot[2])) <= platforms[product],
-                'Lot 的 Platform 超出该 PPN 允许的机台组：' + lot[0])
-        for index, label in ((4, 'Release Time'), (6, 'Weekly Due'), (7, 'Monthly Due')):
-            try:
-                date(lot[index])
-            except (ValueError, TypeError) as error:
-                raise ValueError('Lot %s 的 %s 无效：%s' % (lot[0], label, lot[index])) from error
-        wafer_totals[product] = wafer_totals.get(product, 0) + lot[3]
+    patterns = route_patterns()
+
+    def record_problem(target, key, error):
+        if not allow_partial:
+            raise error
+        target.setdefault(key, []).append(str(error))
+
     for m in mps_rows:
-        require(number(m['mps']) and m['mps'] == int(m['mps']) and m['mps'] >= 0,
-                'MPS 必须为非负整数 wafer 数')
-        require(wafer_totals.get(m['ppn'], 0) == m['mps'],
-                '产品 Lot 的 wafer 合计必须等于 MPS：' + m['ppn'])
-        validate_platform(m['platform'], 'PPN ' + m['ppn'])
-        require(m['ppn'] in data['flows'], '产品缺少路线：' + m['ppn'])
-        steps = [op[0] for op in data['flows'][m['ppn']]]
-        require(steps in route_patterns(),
-                '产品 STEP 顺序不属于已确认的七种路线：' + m['ppn'] + ' / ' + ','.join(steps))
-        for op in data['flows'][m['ppn']]:
-            require(len(op) == 3, '工序需包含 STEP、Recipe、Time：' + m['ppn'])
-            if op[0].startswith('CP'):
-                require(any(r['recipe'] == op[1] for r in data['recipes']), 'CP Recipe 缺少候选针卡：' + op[1])
-                require(number(op[2]) and op[2] > 0, 'CP Time 必须为有限正数：' + m['ppn'])
-            elif op[0] == 'BAKE':
-                require(op[1] in ('210C24H', '250C24H'), 'BAKE Recipe 无效：' + m['ppn'])
-            elif op[0] == 'QTIME1':
-                require(str(op[1]) in ('7', '14', '28'), 'QTIME1 Recipe 无效：' + m['ppn'])
+        try:
+            validate_platform(m['platform'], 'PPN ' + m['ppn'])
+        except ValueError as error:
+            record_problem(order_issues, m['ppn'], error)
+
+    for index, lot in enumerate(data['lots']):
+        require(isinstance(lot, list) and len(lot) >= 9, 'Lot 明细需要完整的 9 个字段')
+        require(isinstance(lot[0], str) and lot[0].strip(), 'LotID 不能为空')
+        product = flow_product(lot[0], lot[1], flows)
+        lot[1] = product
+        key = row_key(index)
+        quantity = lot[3]
+        if number(quantity) and quantity == int(quantity) and quantity >= 0:
+            wafer_totals[product] = wafer_totals.get(product, 0) + quantity
+        try:
+            require(product in product_ids, 'Lot 引用未知 PPN：' + lot[0])
+            require(number(quantity) and quantity == int(quantity) and 1 <= quantity <= 25,
+                    'Lot 的 wafer 片数必须为 1 至 25 的整数：' + lot[0])
+            validate_platform(lot[2], 'Lot ' + lot[0])
+            require(set(split_platforms(lot[2])) <= platforms[product],
+                    'Lot 的 Platform 超出该 PPN 允许的机台组：' + lot[0])
+            for field, label in ((4, 'Release Time'), (6, 'Weekly Due'), (7, 'Monthly Due')):
+                try:
+                    date(lot[field])
+                except (ValueError, TypeError) as error:
+                    raise ValueError('Lot %s 的 %s 无效：%s' % (lot[0], label, lot[field])) from error
+        except ValueError as error:
+            record_problem(lot_issues, key, error)
+    for m in mps_rows:
+        ppn = m['ppn']
+        try:
+            require(wafer_totals.get(ppn, 0) == m['mps'],
+                    '产品 Lot 的 wafer 合计必须等于 MPS：' + ppn)
+            route = flows.get(ppn)
+            require(bool(route), '产品缺少路线：' + ppn)
+            steps = [op[0] for op in route]
+            require(steps in patterns,
+                    '产品 STEP 顺序不属于已确认的七种路线：' + ppn + ' / ' + ','.join(steps))
+            for op in route:
+                require(len(op) == 3, '工序需包含 STEP、Recipe、Time：' + ppn)
+                if op[0].startswith('CP'):
+                    require(op[1] in recipe_ids, 'CP Recipe 缺少候选针卡：' + op[1])
+                    require(number(op[2]) and op[2] > 0, 'CP Time 必须为有限正数：' + ppn)
+                elif op[0] == 'BAKE':
+                    require(op[1] in ('210C24H', '250C24H'), 'BAKE Recipe 无效：' + ppn)
+                elif op[0] == 'QTIME1':
+                    require(str(op[1]) in ('7', '14', '28'), 'QTIME1 Recipe 无效：' + ppn)
+        except ValueError as error:
+            record_problem(order_issues, ppn, error)
     for constraint in data.get('constraints') or []:
         require(constraint.get('eqp') in cp_ids, '禁加工引用未知 CP 机台：' + str(constraint.get('eqp')))
-        require(constraint.get('recipe') in recipe_ids, '禁加工引用未知 Recipe：' + str(constraint.get('recipe')))
+        if constraint.get('recipe') not in recipe_ids:
+            message = '禁加工引用未知 Recipe：' + str(constraint.get('recipe')) + ' / ' + constraint['eqp']
+            require(allow_partial, message)
+            warnings.append(message)
         require(not constraint.get('type') or clean_type(constraint['type']) == machines[constraint['eqp']]['type'],
                 '禁加工 TYPE 与机台不一致：' + constraint['eqp'])
     weekly_keys, week_spans = set(), {}
@@ -600,7 +610,8 @@ def validate_schedule(data):
         lid, eqp = w['lotId'], w.get('eqp', '')
         # Empty resource means the lot is in a waiting stage; it is still excluded.
         if not eqp:
-            require(not w.get('card') and not w.get('chamber'), '等待中的在制 Lot 不应填写针卡或腔体')
+            require(not w.get('card') and not w.get('chamber') and not w.get('recipe'),
+                    '等待中的在制 Lot 不应填写针卡、Recipe 或腔体')
             continue
         require(eqp in machines or eqp in bake_ids, '在制机台不存在：' + eqp)
         start, end = date(w['start']), date(w['end'])
@@ -609,7 +620,7 @@ def validate_schedule(data):
         if eqp in bake_ids:
             resource = w.get('chamber', '')
             require(resource in chamber_ids and resource.startswith(eqp + '-'), 'BAKE 在制必须选择所属腔体')
-            require(not w.get('card'), 'BAKE 在制不应填写 CP 针卡')
+            require(not w.get('card') and not w.get('recipe'), 'BAKE 在制不应填写 CP 针卡或 Recipe')
         else:
             require(not w.get('chamber'), 'CP 在制不应填写 BAKE 腔体')
             card = w.get('card') or machines[eqp].get('card')
@@ -634,68 +645,38 @@ def validate_schedule(data):
                 require(0.6 <= p['hours'] <= 24, '借机时数必须为 0.6 至 24 小时')
                 date(p.get('start') or p['date'])
                 if p.get('start') and p.get('date'):
-                    require(date(p['start']).date() == date(p['date']).date(), '借机 start 必须在指定 DATE 当天')
+                    require(date(p['start']).astimezone(CST).date() == date(p['date']).astimezone(CST).date(), '借机 start 必须在指定 DATE 当天')
             else:
-                early, due, over = [date(p[k]).date() for k in ('early', 'due', 'over')]
+                early, due, over = [date(p[k]).astimezone(CST).date() for k in ('early', 'due', 'over')]
                 require(early <= due <= over, 'PM 日期必须满足 Early ≤ Due ≤ Over')
                 if p.get('start'):
-                    s = date(p['start'])
+                    s = date(p['start']).astimezone(CST)
                     require(s.date() >= early and (s + timedelta(hours=p['hours']) - timedelta(microseconds=1)).date() <= over, 'PM 指定时间超出维护窗口')
+    # Preserve source row numbers (including WIP keys) and the original MPS.
+    # Recompute exclusions at every validation boundary.
+    data.pop('importDiagnostics', None)
+    if order_issues or lot_issues or warnings:
+        excluded_lots = []
+        excluded_wafers_by_product = {}
+        targets = {m['ppn']: m['mps'] for m in mps_rows}
+        for index, lot in enumerate(data['lots']):
+            key, product = row_key(index), lot[1]
+            reasons = order_issues.get(product, []) + lot_issues.get(key, [])
+            if not reasons:
+                continue
+            quantity = lot[3]
+            known_quantity = quantity if number(quantity) and quantity >= 0 and quantity == int(quantity) else None
+            excluded_lots.append({'lotKey': key, 'lotId': lot[0], 'ppn': product,
+                                  'wafers': known_quantity, 'reasons': reasons})
+            if product in targets and known_quantity is not None:
+                excluded_wafers_by_product[product] = excluded_wafers_by_product.get(product, 0) + known_quantity
+        orders = [{'ppn': ppn, 'sourcePpns': data['meta'].get('sourcePpns', {}).get(ppn, [ppn]),
+                   'mps': targets[ppn], 'reasons': reasons} for ppn, reasons in order_issues.items()]
+        excluded_mps = sum(targets[ppn] if ppn in order_issues else min(targets[ppn], excluded_wafers_by_product.get(ppn, 0))
+                           for ppn in targets)
+        data['importDiagnostics'] = {
+            'originalMps': sum(targets.values()), 'excludedMps': excluded_mps,
+            'excludedWafers': sum(row['wafers'] or 0 for row in excluded_lots),
+            'excludedOrders': orders, 'excludedLots': excluded_lots, 'warnings': warnings,
+        }
     return data
-
-
-def calendar_issues(data):
-    """Check fixed resource plans before committing a configuration."""
-    zone = timezone(timedelta(hours=8))
-    def date(value):
-        return parse_datetime(value)
-    def overlaps(a, b):
-        return a[0] < b[1] and a[1] > b[0]
-    def gap(blocks, first, duration, last):
-        current = first
-        for a, b in sorted(blocks):
-            if current + duration <= a:
-                break
-            if current < b:
-                current = b
-        return current if current <= last else None
-    issues, blocked, pm_blocked = [], {}, {}
-    for w in data['wip']:
-        resource = w.get('chamber') or w.get('eqp')
-        if resource:
-            blocked.setdefault(resource, []).append((date(w['start']), date(w['end'])))
-    for resource, spans in blocked.items():
-        pm_blocked[resource] = spans.copy()
-    for e in data['eqp']:
-        missing = False
-        if missing or e.get('status') == 'LOST':
-            blocked.setdefault(e['id'], []).append((date(data['meta']['start']), datetime.max.replace(tzinfo=zone)))
-        if missing:
-            pm_blocked.setdefault(e['id'], []).append((date(data['meta']['start']), datetime.max.replace(tzinfo=zone)))
-    bake = data['bakeResources']
-    bake_ids = set(bake.get('ids', ['BAKE-%02d' % n for n in range(1, bake['machines'] + 1)]))
-    for index, p in ordered_plans(data['pm'], 'pm'):
-        resources = [p['eqp']]
-        if p['eqp'] in bake_ids:
-            resources = [p['eqp'] + '-C%d' % i for i in range(1, data['bakeResources']['chambers'] + 1)]
-        spans = [span for resource in resources for span in pm_blocked.get(resource, [])]
-        early = date(p['early'])
-        duration = timedelta(hours=p['hours'])
-        latest = date(p['over']) + timedelta(days=1) - duration
-        start = gap(spans, date(p['start']) if p.get('start') else early, duration, latest)
-        if start is None or (p.get('start') and start != date(p['start'])):
-            issues.append('PM 第 %d 条 %s：与在制占用或其他 PM 冲突，窗口内无可用时段' % (index + 1, p['eqp']))
-            continue
-        for resource in resources:
-            span = (start, start + duration)
-            blocked.setdefault(resource, []).append(span)
-            pm_blocked.setdefault(resource, []).append(span)
-    for index, b in ordered_plans(data['borrow'], 'borrow'):
-        first = date(b.get('start') or b['date'])
-        duration = timedelta(hours=b['hours'])
-        latest = first if b.get('start') else date(b['date']) + timedelta(days=1) - timedelta(microseconds=1)
-        start = gap(blocked.get(b['eqp'], []), first, duration, latest)
-        if start is not None:
-            blocked.setdefault(b['eqp'], []).append((start, start + duration))
-        # Unavailable requests remain eligible for a production-preserving suggestion.
-    return issues

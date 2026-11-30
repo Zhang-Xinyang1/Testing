@@ -41,14 +41,16 @@
     "借机计划": {
       "date": "DATE",
       "eqp": "EQPID",
-      "hours": "借机时数"
+      "hours": "借机时数",
+      "start": ["Start", "指定开始"]
     },
     "PM计划": {
       "eqp": "EQP ID",
       "early": "Early Due",
       "due": "Due Date",
       "over": "Over Due",
-      "hours": "Estimated Hours"
+      "hours": "Estimated Hours",
+      "start": ["Start", "指定开始"]
     },
     "约束条件": {
       "type": "TYPE",

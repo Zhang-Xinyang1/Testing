@@ -48,7 +48,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/config':
                 return self._json(public_config(self.server.config_path))
             if path == '/api/data':
-                return self._json(build_payload(self.server.config_path))
+                return self._json(build_payload(self.server.config_path, allow_partial=True))
             if path == '/api/runs':
                 return self._json({'runs': history(self.server.config_path)})
             return self.serve_static(path)
@@ -90,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
             with CONFIG_LOCK:
                 cfg = load_config(self.server.config_path)
                 cfg.update(update)
-                payload = build_payload(self.server.config_path, config=cfg)
+                payload = build_payload(self.server.config_path, config=cfg, allow_partial=True)
                 if endpoint == '/api/preview':
                     return self._json({'ok': True, 'data': payload})
                 if payload.get('planIssues'):
@@ -108,15 +108,18 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(options, dict):
             raise ValueError('排产选项必须是 JSON 对象')
         data = body.get('data')
+        allow_partial = body.get('allowPartial', data is None)
+        if type(allow_partial) is not bool:
+            raise ValueError('allowPartial 必须为布尔值')
         if data is None:
-            data = build_payload(self.server.config_path)
+            data = build_payload(self.server.config_path, allow_partial=allow_partial)
         if not isinstance(data, dict):
             raise ValueError('排产数据必须是 JSON 对象')
         missing = [key for key in ('meta', 'mps', 'eqp', 'flows', 'recipes', 'lots')
                    if key not in data]
         if missing:
             raise ValueError('排产数据缺少字段：' + '、'.join(missing))
-        data = validate_schedule(data)
+        data = validate_schedule(data, allow_partial=allow_partial)
         return self._json({'ok': True,
                            'result': compact_result(run_schedule(data, options))})
 

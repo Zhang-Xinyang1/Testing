@@ -30,7 +30,7 @@
       method: 'POST',
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: data, options: options || {} })
+      body: JSON.stringify({ data: data, options: options || {}, allowPartial: true })
     });
     var body = await response.json().catch(function () { return {}; });
     if (!response.ok) throw new Error(body.error || ('排产接口 HTTP ' + response.status));

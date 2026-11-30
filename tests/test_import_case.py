@@ -124,6 +124,29 @@ class ImportCaseTests(unittest.TestCase):
                               if f['code'].startswith('R')])
             self.assertEqual(path.read_bytes(), original)
 
+    def test_recoverable_order_is_reported_without_shrinking_mps(self):
+        data = platform_case()
+        data['mps'].append({'ppn': 'A304A-HV', 'platform': 'T5830', 'mps': 25})
+        data['flows']['A403A'] = data['flows']['P']
+        bad = list(data['lots'][0])
+        bad[:3] = ['A304A-01', 'A304A-HV', 'T5830']
+        data['lots'].insert(0, bad)
+        data['constraints'] = [{'eqp': 'M1', 'recipe': 'UNKNOWN'}]
+        with self.assertRaisesRegex(ValueError, 'A304A'):
+            validate_schedule(data)
+        data = validate_schedule(data, allow_partial=True)
+        result = run(data, {'bakeWindowHours': 0})
+        self.assertEqual(result['metrics']['totalWafers'], 125)
+        self.assertEqual(result['metrics']['completedWafers'], 100)
+        self.assertEqual(result['metrics']['excludedMps'], 25)
+        self.assertEqual(result['metrics']['excludedWafers'], 25)
+        self.assertEqual(result['metrics']['utilizationEnd'], result['monthEnd'])
+        self.assertEqual(result['importDiagnostics']['excludedLots'][0]['lotKey'], 'LOT-000001')
+        self.assertNotIn('LOT-000001', {task['lotKey'] for task in result['cpTasks']})
+        findings, _ = inspect_run({'input': data, 'result': result})
+        self.assertIn('C03', {f['code'] for f in findings})
+        self.assertFalse([f for f in findings if f['code'].startswith('R')])
+
     def test_api_references_are_case_insensitive_without_mutating_input(self):
         original = platform_case()
         data = copy.deepcopy(original)

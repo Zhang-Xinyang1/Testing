@@ -15,15 +15,24 @@ POLICIES = (
 )
 
 
+RECIPE_POLICIES = (
+    dict(POLICIES[0], name='recipe-balanced', recipeAffinity=0.20),
+    dict(POLICIES[0], name='recipe-feed', recipeAffinity=0.15, stageWeight=-0.20),
+    dict(POLICIES[0], name='recipe-campaign', recipeAffinity=0.40, stageWeight=-0.20),
+    dict(POLICIES[0], name='recipe-continuity', recipeAffinity=1),
+    dict(POLICIES[0], name='recipe-homes', recipeAffinity=2),
+)
+
+
 def objective(result):
-    """Lexicographic max-min attainment, output, feasibility, span, setups."""
+    """Lexicographic max-min attainment, output, feasibility, recipe changes, span, physical setups."""
     rates = tuple(sorted(round(min(1, p['rate']), 12)
                          for p in result['productStats'] if p['mps'] > 0))
     completed = [lot['complete'] for lot in result['lots']
                  if lot.get('complete') is not None and math.isfinite(lot['complete'])]
     span = max(completed + [result['start']]) - result['start']
     return (rates, result['metrics']['completedWafers'],
-            -result['metrics']['unscheduledLots'], -span,
+            -result['metrics']['unscheduledLots'], -result['metrics']['recipeChanges'], -span,
             -sum(m['setupMs'] for m in result['machines']))
 
 
@@ -35,16 +44,23 @@ def summary(result):
         'completedMonth': result['metrics']['completedMonth'],
         'completedWafers': result['metrics']['completedWafers'],
         'unscheduledLots': result['metrics']['unscheduledLots'],
-        'makespanHours': -score[3] / 3600000,
-        'setupMinutes': -score[4] / 60000,
+        'recipeChanges': -score[3],
+        'makespanHours': -score[4] / 3600000,
+        'setupMinutes': -score[5] / 60000,
     }
 
 
-def _neighbors(result, policy):
+def _neighbors(result, policy, recipe_optimization):
     """Raise weak products, or insert a near-late lot earlier in dispatch order."""
     base = policy or POLICIES[0]
     weak = sorted((p for p in result['productStats'] if p['mps'] > 0 and p['rate'] < 1),
                   key=lambda p: (p['rate'], p['ppn']))
+    if not weak and recipe_optimization and result['metrics']['recipeChanges']:
+        affinity = base.get('recipeAffinity', 0)
+        for amount in (-0.1, 0.1):
+            weight = round(affinity + amount, 2)
+            if 0 < weight < 1:
+                yield 'affinity:%s' % weight, dict(base, recipeAffinity=weight)
     # Interleave neighborhoods so a small budget still tries both types.
     for product in weak[:4]:
         for amount in (0.25, 0.5):
@@ -71,7 +87,11 @@ def search_schedules(data, options, windows, simulate):
     iterations = options.get('searchIterations', 8)
     if type(iterations) is not int or not 0 <= iterations <= 32:
         raise ValueError('searchIterations 必须为 0 至 32 的整数')
-    options = dict(options, algorithm=algorithm, searchIterations=iterations)
+    recipe_optimization = options.get('recipeOptimization', True)
+    if type(recipe_optimization) is not bool:
+        raise ValueError('recipeOptimization 必须为布尔值')
+    options = dict(options, algorithm=algorithm, searchIterations=iterations,
+                   recipeOptimization=recipe_optimization)
     best, best_policy, best_window = None, None, windows[0]
     trials, seen = [], set()
 
@@ -79,7 +99,8 @@ def search_schedules(data, options, windows, simulate):
         nonlocal best, best_policy, best_window
         # Identity excludes the human-readable name; equal neighbors are not rerun.
         identity = (window, None if policy is None else (
-            policy['workWeight'], policy['tailWeight'],
+            policy['workWeight'], policy['tailWeight'], policy.get('recipeAffinity', 0),
+            policy.get('stageWeight', 0),
             tuple(sorted(policy.get('productBias', {}).items())),
             tuple(sorted(policy.get('lotBias', {}).items()))))
         if identity in seen:
@@ -100,15 +121,21 @@ def search_schedules(data, options, windows, simulate):
         evaluate(window, None, 'baseline')
     baseline = summary(best)
     if algorithm == 'search':
+        cp_recipes = {op[1] for route in data.get('flows', {}).values()
+                      for op in route if op[0].startswith('CP')}
         for policy in POLICIES:
             for window in windows:
                 evaluate(window, policy, 'multi-start')
+        if recipe_optimization and len(cp_recipes) > 1:
+            for policy in RECIPE_POLICIES:
+                for window in windows[:1] if policy['recipeAffinity'] >= 1 else windows:
+                    evaluate(window, policy, 'multi-start')
         evaluated = 0
         while evaluated < iterations:
             progressed = False
             # Freeze the parent of this neighborhood even if a move is accepted.
             parent, policy, window = best, best_policy, best_window
-            for move, neighbor in _neighbors(parent, policy):
+            for move, neighbor in _neighbors(parent, policy, recipe_optimization):
                 if evaluate(window, neighbor, 'local-search', move):
                     evaluated += 1
                     progressed = True
@@ -119,8 +146,8 @@ def search_schedules(data, options, windows, simulate):
 
     best['trials'] = trials
     best['optimization'] = {
-        'algorithm': algorithm, 'version': 1,
-        'objective': 'leximin-attainment, wafers, scheduled-lots, makespan, setups',
+        'algorithm': algorithm, 'version': 2,
+        'objective': 'leximin-attainment, wafers, scheduled-lots, recipe-changes, makespan, setup-time',
         'evaluations': len(trials), 'localSearchBudget': iterations,
         'selectedPolicy': best_policy['name'] if best_policy else 'legacy',
         'selectedPolicyParameters': copy.deepcopy(best_policy),

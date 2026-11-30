@@ -47,14 +47,34 @@
       mpsKpi('blue', 'Excel MPS', num(target), 'wafer') +
       mpsKpi('teal', '算法完成', num(completed), 'wafer') +
       mpsKpi(gap < 0 ? 'red' : 'green', '差额', (gap >= 0 ? '+' : '') + num(gap), 'wafer') +
-      mpsKpi('amber', '在制另列', num(r.metrics.wipLots || 0), 'lot') + '</div>';
+      mpsKpi('amber', '在制另列', num(r.metrics.wipLots || 0), 'lot') +
+      (Number.isFinite(r.metrics.recipeChanges) ? mpsKpi('amber', 'CP Recipe 月内换线', num(r.metrics.recipeChanges), '次') : '') + '</div>';
+    if (Number.isFinite(r.metrics.utilizationEnd)) {
+      html += '<div class="note-card">加工利用率 · CP ' + pct(r.metrics.cpUtil) +
+        ' · BAKE ' + pct(r.metrics.bakeUtil) + ' · 统计窗口 ' +
+        A.fmtDateTime(r.metrics.utilizationStart) + ' → ' + A.fmtDateTime(r.metrics.utilizationEnd) + '</div>';
+    }
+    var imported = r.importDiagnostics || d.importDiagnostics;
+    if (imported) {
+      var issues = imported.excludedOrders.map(function (order) {
+        return order.sourcePpns.join('、') + ' · MPS ' + num(order.mps) + ' 片 · ' + order.reasons.join('；');
+      }).concat(imported.excludedLots.map(function (lot) {
+        return lot.lotId + ' · ' + lot.lotKey + ' · ' + (lot.wafers == null ? '片数无法确认' : num(lot.wafers) + ' 片') +
+          ' · ' + lot.reasons.join('；');
+      }), imported.warnings);
+      html += '<details class="config-details" open><summary>导入诊断 · 原始 MPS ' + num(imported.originalMps) +
+        ' 片 · 排除需求 ' + num(imported.excludedMps) + ' 片 · 排除 Lot 片数 ' + num(imported.excludedWafers) +
+        '</summary><ul>' + issues.map(function (issue) { return '<li>' + esc(issue) + '</li>'; }).join('') + '</ul></details>';
+    }
     if (d.meta.lotSizing === 'default-25-tail') html += '<div class="note-card">未提供实际 Lot 明细，当前按每产品 25 片满批加余数尾批生成 '+num(d.lots.length)+' 个 Lot。每 Lot 最多25片；真实拆分可不同。</div>';
     html += '<div class="note-card">MPS 的 PPN 以第一个 - 前为准，- 后厂家后缀忽略；同一 PPN 多行按 PPN 汇总 wafer，Platform 合并去重。</div>';
     if (r.metrics.unscheduledLots) html += '<div class="note-card">' + num(r.metrics.unscheduledLots) + ' lot 缺少可用资源，请检查机台和针卡。</div>';
     html += '<div class="note-card">优化目标：产品 MPS 达成率均衡。最低产品达成率 '+pct(r.metrics.minProductRate,1)+'，产品达成率平均 '+pct(r.metrics.meanProductRate,1)+'。全厂总量达成率与产品均衡指标分别展示。</div>';
     if (r.optimization && r.optimization.algorithm === 'search') {
       var opt = r.optimization;
-      html += '<div class="note-card">已比较 '+num(opt.evaluations)+' 个候选排程。原方案 → 选中方案：最低产品达成率 '+pct(opt.baseline.minProductRate,1)+' → '+pct(opt.selected.minProductRate,1)+'；月内完成 '+num(opt.baseline.completedWafers)+' → '+num(opt.selected.completedWafers)+' wafer。优先改善低达成率产品，未证明全局最优。</div>';
+      html += '<div class="note-card">已比较 '+num(opt.evaluations)+' 个候选排程。原方案 → 选中方案：最低产品达成率 '+pct(opt.baseline.minProductRate,1)+' → '+pct(opt.selected.minProductRate,1)+'；月内完成 '+num(opt.baseline.completedWafers)+' → '+num(opt.selected.completedWafers)+' wafer' +
+        (Number.isFinite(opt.selected.recipeChanges) ? '；月内 Recipe 换线 '+num(opt.baseline.recipeChanges)+' → '+num(opt.selected.recipeChanges)+' 次' : '') +
+        '。优先保障 MPS 达成，再比较换线次数。</div>';
     }
     html += '<div class="dash-grid">' +
       '<div class="card"><div class="card-head"><div><h3>平台完成量</h3></div><span class="pill ' + (gap < 0 ? 'red' : 'green') + '">' + (gap < 0 ? '存在缺口' : 'MPS 达成') + '</span></div>' +

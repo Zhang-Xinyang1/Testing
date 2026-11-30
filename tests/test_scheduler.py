@@ -124,16 +124,57 @@ class SchedulerRuleTests(unittest.TestCase):
         data['constraints'] = [{'type': 'A', 'eqp': 'M1', 'recipe': 'R'}]
         self.assertEqual(run(data)['cpTasks'][0]['machine'], 'M2')
 
-    def test_initial_installation_and_changed_card_charge_five_minutes(self):
+    def test_card_load_and_unload_default_to_120_minutes_each(self):
         data = fixture(1)
         data['eqp'][1]['status'] = 'LOST'
         data['flows']['P'] = [['CP1', 'R', 10], ['CP2', 'R2', 10]]
         data['recipes'].append({'recipe': 'R2', 'cards': ['C2']})
         tasks = run(data)['cpTasks']
         self.assertEqual(tasks[0]['setup'], 0)
-        self.assertEqual(tasks[1]['setup'], 5 * MIN)
+        self.assertEqual((tasks[1]['unloadMs'], tasks[1]['loadMs']), (120 * MIN, 120 * MIN))
         self.assertEqual(tasks[1]['end'] - tasks[1]['blockStart'],
-                         10 * MIN * 25 + 5 * MIN)
+                         (10 * 25 + 240) * MIN)
+        data['eqp'][0]['card'] = ''
+        data['cardSetupMinutes'] = {'c1': 30}
+        result = run(data)
+        first, second = result['cpTasks']
+        self.assertEqual((first['unloadMs'], first['loadMs']), (0, 30 * MIN))
+        self.assertEqual((second['unloadMs'], second['loadMs']), (30 * MIN, 120 * MIN))
+        self.assertEqual(result['metrics']['setupMinutes'], 180)
+
+    def test_same_card_counts_recipe_change_and_next_month_is_excluded(self):
+        data = fixture(1)
+        data['eqp'][0]['recipe'] = 'R0'
+        data['eqp'][1]['status'] = 'LOST'
+        data['recipes'].extend([{'recipe': 'R2', 'cards': ['C1']},
+                                {'recipe': 'R3', 'cards': ['C1']}])
+        data['meta']['days'] = 1
+        data['flows']['P'] = [['CP1', 'R', 1], ['CP2', 'R2', 57.6], ['CP3', 'R3', 1]]
+        result = run(data)
+        self.assertEqual(result['cpTasks'][2]['start'] >= result['monthEnd'], True)
+        self.assertEqual(result['metrics']['recipeChanges'], 2)
+        self.assertEqual(result['metrics']['setups'], 0)
+        changes = result['machines'][0]['recipeChanges']
+        self.assertEqual([(c['fromRecipe'], c['toRecipe']) for c in changes],
+                         [('R0', 'R'), ('R', 'R2')])
+        self.assertEqual(result['metrics']['utilizationEnd'], result['monthEnd'])
+        self.assertEqual(result['machines'][0]['utilization'], 1)
+
+    def test_same_recipe_card_change_and_production_only_utilization(self):
+        data = fixture(2)
+        data['eqp'][0].update(recipe='R', card='C2')
+        data['eqp'][1]['status'] = 'LOST'
+        data['recipes'][0]['cards'] = ['C1']
+        data['flows']['P'] = [['CP1', 'R', 1], ['BAKE', '210C24H', None], ['CP2', 'R', 1]]
+        result = run(data)
+        metrics = result['metrics']
+        duration = metrics['utilizationEnd'] - metrics['utilizationStart']
+        self.assertEqual(metrics['utilizationEnd'], max(lot['complete'] for lot in result['lots']))
+        self.assertEqual(metrics['recipeChanges'], 0)
+        self.assertEqual(metrics['setups'], 1)
+        self.assertAlmostEqual(result['machines'][0]['utilization'], 100 * MIN / duration)
+        self.assertAlmostEqual(metrics['cpUtil'], 100 * MIN / (2 * duration))
+        self.assertAlmostEqual(metrics['bakeUtil'], len(result['batches']) * 24 * HOUR / duration)
     def test_oven_pm_blocks_all_four_chambers_inside_window(self):
         data = fixture()
         data['bakeResources']['chambers'] = 4
@@ -149,13 +190,13 @@ class SchedulerRuleTests(unittest.TestCase):
         data = fixture(1)
         data['flows']['P'] = [['CP1', 'R', 10]]
         data['pm'] = [{'eqp': 'M1', 'early': '2026-09-01', 'due': '2026-09-01',
-                       'over': '2026-09-01', 'hours': 22}]
-        data['borrow'] = [{'date': '2026-09-01', 'eqp': 'M1', 'hours': 6}]
+                       'over': '2026-09-01', 'hours': 7}]
+        data['borrow'] = [{'date': '2026-09-01', 'eqp': 'M1', 'hours': 12}]
         result = run(data)
         borrow = result['borrows'][0]
         self.assertEqual(borrow['eqp'], 'M1')
-        self.assertEqual(borrow['start'], result['start'] + 22 * HOUR)
-        self.assertEqual(borrow['end'], result['start'] + 28 * HOUR)
+        self.assertEqual(borrow['start'], result['start'] + 15 * HOUR)
+        self.assertEqual(borrow['end'], result['start'] + 27 * HOUR)
 
     def test_existing_production_preserved_and_borrow_suggests_same_machine(self):
         data = fixture(2)
@@ -166,7 +207,7 @@ class SchedulerRuleTests(unittest.TestCase):
         borrow = result['borrows'][0]
         self.assertEqual(borrow['status'], 'cancel')
         self.assertEqual(borrow['suggestion']['eqp'], 'M1')
-        self.assertEqual(borrow['suggestion']['start'], parse_date('2026-09-03'))
+        self.assertEqual(borrow['suggestion']['start'], parse_date('2026-09-03T08:00:00+08:00'))
         self.assertFalse(any(lot['id'] == 'L0' for lot in result['lots']))
 
     def test_route_may_omit_bake_and_qtime_entirely(self):

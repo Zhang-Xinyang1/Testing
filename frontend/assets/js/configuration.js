@@ -6,7 +6,7 @@
     eqp: [['id', 'EQPID'], ['type', 'TYPE'], ['card', 'Current ProbeCard'], ['recipe', 'Current Recipe'], ['status', 'status', 'status']],
     borrow: [['eqp', '机台', 'machine'], ['date', '借机日期', 'date'], ['hours', '连续小时', 'number']],
     pm: [['eqp', '固定机台', 'resource'], ['early', '最早日期', 'date'], ['due', '期望日期', 'date'], ['over', '最迟完成日期', 'date'], ['hours', '连续小时', 'number'], ['start', '指定开始（可留空）', 'datetime-local']],
-    wip: [['lotId', '在制 LotID'], ['lotKey', '行键（同名 Lot 必填）'], ['eqp', '占用机台（等待可空）', 'resource'], ['chamber', 'BAKE 腔体（CP 留空）'], ['card', '占用针卡（BAKE 留空）'], ['start', '占用开始', 'datetime-local'], ['end', '预计释放', 'datetime-local']]
+    wip: [['lotId', '在制 LotID'], ['lotKey', '行键（同名 Lot 必填）'], ['eqp', '占用机台（等待可空）', 'resource'], ['chamber', 'BAKE 腔体（CP 留空）'], ['card', '占用针卡（BAKE 留空）'], ['recipe', '已知 CP Recipe（可留空）'], ['start', '占用开始', 'datetime-local'], ['end', '预计释放', 'datetime-local']]
   };
   function localTime(value) {
     if (!value) return '';
@@ -47,11 +47,13 @@
     var c = A.state.config, d = A.state.data, bake = d.bakeResources || {machines:7, chambers:4};
     var selectedPath = pendingUpload ? pendingUpload.path : c.dataSource.path;
     var selectedName = pendingUpload ? pendingUpload.name : c.dataSource.displayName || selectedPath.split(/[\\/]/).pop();
-    var borrow = d.borrow.map(function (b) { return Object.assign({}, b, {start:b.start || b.generatedAt || b.date + 'T08:00:00+08:00'}); });
+    var borrow = d.borrow;
     return '<div class="card production-config"><div class="card-head"><div><h3>生产配置</h3><p>保存后自动重排，不修改 Excel。</p></div></div><div class="card-body">' +
       '<div class="config-grid">' + '<label class="config-field">Excel 导入（.xlsx）<input class="input" id="cfg-file" type="file" accept=".xlsx"><span id="cfg-file-status">' + esc(selectedName) + '</span><span class="config-hint">' + (pendingUpload ? '新文件已上传，等待保存。' : '') + '选择新文件后点击下方“保存并排产”；如需沿用新文件内的机台与计划，再点击“恢复参考配置”。</span><input id="cfg-path" type="hidden" value="' + esc(selectedPath) + '"></label>' + input('month', '计划月份', c.dataSource.month, 'month') + input('bake-machines', 'BAKE 台数', bake.machines, 'number') + input('bake-chambers', '每台 BAKE 腔体数', bake.chambers, 'number') + '</div>' +
       '<details class="config-details"><summary>Oracle 数据源 · 预留</summary><p>仅保存连接配置，当前不连接数据库。</p><div class="config-grid">' + input('oracle-host', '主机', (c.oracle || {}).host) + input('oracle-port', '端口', (c.oracle || {}).port || 1521, 'number') + input('oracle-service', 'Service Name', (c.oracle || {}).service) + input('oracle-user', '只读用户名', (c.oracle || {}).user) + input('oracle-env', '密码环境变量名', (c.oracle || {}).passwordEnv || 'ORACLE_PASSWORD') + '</div>' + jsonBox('oracle-views', '业务视图映射', (c.oracle || {}).views || {}) + '<button class="btn ghost" id="cfg-oracle-save">保存 Oracle 配置</button><div id="cfg-oracle-status" role="status"></div></details>' +
       jsonBox('source', 'Sheet 设置', {sheetMap:c.dataSource.sheetMap, headerRow:c.dataSource.headerRow}) + jsonBox('fields', '字段映射', c.fieldMap) +
+      jsonBox('card-setup', '针卡单次拆装分钟数 · 按卡号配置', d.cardSetupMinutes || {}) +
+      '<p class="config-hint">每张卡的配置同时用于拆卸和安装，例如 {"CARD-01": 30}。未配置时单次为 120 分钟。借机与 PM 的可调整开始时间为当地 08:00–15:00。</p>' +
       '<p class="config-hint">同一 TYPE 可有多台设备，EQPID 必须唯一。Platform 可用分号填写多个 TYPE，匹配时忽略大小写、空白和全半角格式差异；产品、工序、Recipe、针卡及机台编号的关联也忽略大小写；针卡列表支持逗号、分号和换行。</p>' +
       (d.meta.eqpSource === 'override' ? '<div class="note-card">当前使用手工机台配置，会覆盖 Excel 的 EQP 表。上传新文件后，请核对下方 TYPE；“恢复参考配置”会清空机台、PM、借机和在制的全部手工覆盖。</div>' : '') +
       table('eqp', 'CP 机台', d.eqp) + table('pm', 'PM 计划', d.pm) + table('borrow', '借机计划', borrow) +
@@ -79,6 +81,8 @@
         return row;
       });
     });
+    var cardSetup = A.$('#cfg-card-setup');
+    if (cardSetup) scheduling.cardSetupMinutes = JSON.parse(cardSetup.value);
     scheduling.bakeResources = {machines:Number(A.$('#cfg-bake-machines').value), chambers:Number(A.$('#cfg-bake-chambers').value)};
 
     return { dataSource: src, fieldMap: JSON.parse(A.$('#cfg-fields').value), scheduling: scheduling };
@@ -152,7 +156,7 @@
         A.state.config.oracle = saved.oracle;
         A.$('#cfg-oracle-status').textContent = '配置已保存；接口预留，尚未连接数据库。';
       }
-      else if (id === 'cfg-excel') { cfg.scheduling = {}; await save(cfg); }
+      else if (id === 'cfg-excel') { cfg.scheduling = {cardSetupMinutes: cfg.scheduling.cardSetupMinutes || {}}; await save(cfg); }
       else if (id === 'cfg-save') await save(cfg);
       else {
         var preview = await request('api/preview', cfg), data = preview.data;
@@ -165,12 +169,14 @@
           await save(cfg);
         } else if (kind === 'pm') {
           data.pm.push(proposal);
-          var result = await A.SCHED.run(data, A.state.options), pm = result.pmRecords[result.pmRecords.length - 1];
+          var result = await A.SCHED.run(data, A.state.options);
+          var pmId = 'PM-' + String(data.pm.length).padStart(2, '0');
+          var pm = result.pmRecords.find(function (record) { return record.id === pmId; });
           output.textContent = '固定机台 ' + pm.eqp + '，推荐维护时间：' + A.fmtDateTime(pm.start) + ' → ' + A.fmtDateTime(pm.end) + '。点击“添加计划并保存”后生效。';
         } else {
           data.borrow.push(proposal);
           var trial=await A.SCHED.run(data,A.state.options);
-          var request=trial.borrows.find(function(b){return b.req.eqp===proposal.eqp && b.req.date===proposal.date && b.req.hours===proposal.hours;});
+          var request = addedBorrow(trial, data.borrow.length);
           output.textContent=request && request.status!=='cancel' ? '固定机台 '+request.eqp+'，安排时间：'+A.fmtDateTime(request.start)+' → '+A.fmtDateTime(request.end)+'。保存后生效。' : request && request.suggestion ? '当天无法执行，原机台建议：'+A.fmtDateTime(request.suggestion.start)+' → '+A.fmtDateTime(request.suggestion.end)+'。建议尚未执行。' : '原机台不可用，保留未执行计划，不自动换机。';
 
         }

@@ -24,7 +24,7 @@ def normalize_identifiers(data):
         'eqp': ('id', 'card', 'recipe'), 'recipes': ('recipe',),
         'pm': ('eqp',), 'borrow': ('eqp',),
         'constraints': ('eqp', 'recipe', 'type'),
-        'wip': ('lotKey', 'eqp', 'chamber', 'card'),
+        'wip': ('lotKey', 'eqp', 'chamber', 'card', 'recipe'),
     }
     for table, columns in fields.items():
         if table not in data:
@@ -55,7 +55,26 @@ def normalize_identifiers(data):
             result['bakeResources']['ids'] = [identifier(v) for v in data['bakeResources']['ids']]
     if 'cardType' in data:
         result['cardType'] = {identifier(k): identifier(v) for k, v in data['cardType'].items()}
+    if 'cardSetupMinutes' in data:
+        settings = data['cardSetupMinutes']
+        if not isinstance(settings, dict):
+            raise ValueError('针卡拆装时长配置必须为对象')
+        normalized = {}
+        for card, minutes in settings.items():
+            key = identifier(card)
+            if not key or key in normalized:
+                raise ValueError('针卡拆装时长的卡号不能为空或重复：' + key)
+            if (type(minutes) not in (int, float) or not 0 <= minutes <= 1440):
+                raise ValueError('针卡单次拆装时长须为 0 至 1440 分钟：' + key)
+            normalized[key] = minutes
+        result['cardSetupMinutes'] = normalized
     return result
+
+
+def card_change_minutes(current, card, durations):
+    if current == card:
+        return 0, 0
+    return (durations.get(current, 120) if current else 0, durations.get(card, 120))
 
 
 def parse_datetime(value):
@@ -89,15 +108,17 @@ def base_ppn(value):
 def flow_product(lot_id, explicit, flows):
     explicit = identifier(explicit)
     keys = {identifier(key): key for key in flows}
-    for candidate in (explicit, base_ppn(explicit)):
-        if candidate in keys:
-            return keys[candidate]
+    if explicit:
+        for candidate in (explicit, base_ppn(explicit)):
+            if candidate in keys:
+                return keys[candidate]
+        return base_ppn(explicit)
     parts = identifier(lot_id).split('-')
     for size in range(len(parts), 0, -1):
         candidate = '-'.join(parts[:size]).strip()
         if candidate in keys:
             return keys[candidate]
-    return explicit or base_ppn(lot_id)
+    return base_ppn(lot_id)
 
 
 def row_key(index):

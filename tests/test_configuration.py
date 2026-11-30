@@ -133,11 +133,15 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertEqual(Path(uploaded['path']).read_bytes(), workbook.read_bytes())
                 self.assertIn('MPS', uploaded['sheets'])
                 self.assertEqual(config.read_bytes(), original)
-                scheduled = post('/api/schedule', {'data': self.data, 'options': {}})
+                scheduled = post('/api/schedule', {'data': self.data,
+                    'options': {'algorithm': 'greedy', 'bakeWindowHours': 0}})
                 self.assertTrue(scheduled['ok'])
                 self.assertEqual(scheduled['result']['metrics']['totalLots'],
                                  len(self.data['lots']))
-                self.assertEqual(scheduled['result']['metrics']['completedWafers'], 11000)
+                self.assertEqual(scheduled['result']['metrics']['totalWafers'], 11000)
+                self.assertGreater(scheduled['result']['metrics']['completedWafers'], 0)
+                self.assertEqual(scheduled['result']['metrics']['recipeChanges'],
+                                 sum(m['recipeChangeCount'] for m in scheduled['result']['machines']))
                 self.assertEqual(scheduled['result']['metrics']['completedWafers'],
                                  sum(p['completed'] for p in scheduled['result']['productStats']))
                 # Exercise actual XLSX upload -> mapped preview -> scheduling,
@@ -159,10 +163,12 @@ class ConfigurationTests(unittest.TestCase):
                 mapping['fieldMap']['Lot明细'] = {'lotId': 'LotID', 'wafer': 'Wafer Qty'}
                 imported = post('/api/preview', {key: mapping[key] for key in ('dataSource', 'fieldMap')})['data']
                 duplicate_result = post('/api/schedule', {'data': imported,
-                    'options': {'bakeWindowHours': 0, 'searchIterations': 0}})['result']
+                    'options': {'algorithm': 'greedy', 'bakeWindowHours': 0}})['result']
                 self.assertEqual(len({lot['id'] for lot in duplicate_result['lots']}), 72)
                 self.assertEqual(len({lot['key'] for lot in duplicate_result['lots']}), 476)
-                self.assertEqual(duplicate_result['metrics']['completedWafers'], 11000)
+                self.assertEqual(duplicate_result['metrics']['totalWafers'], 11000)
+                self.assertEqual(duplicate_result['metrics']['completedWafers'],
+                                 scheduled['result']['metrics']['completedWafers'])
                 self.assertEqual(config.read_bytes(), original)
                 reserved = post('/api/oracle/config', {'host': 'db.internal', 'port': 1521,
                     'service': 'MES', 'user': 'readonly', 'passwordEnv': 'ORACLE_PASSWORD', 'views': {'mps': 'MES.V_MPS'}})

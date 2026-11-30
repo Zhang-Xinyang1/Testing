@@ -5,10 +5,34 @@
   var $ = A.$, num = A.num, esc = A.esc, fmtDate = A.fmtDate, fmtDateTime = A.fmtDateTime, pad2 = A.pad2;
   var DAY = A.DAY, HOUR = A.HOUR;
 
+  function matchingMachines(result, query) {
+    var normalized = query.trim().normalize('NFKC').toUpperCase();
+    if (!normalized) return result.machines;
+    var exact = result.machines.find(function (m) { return m.id === normalized; });
+    return exact ? [exact] : result.machines.filter(function (m) { return m.id.indexOf(normalized) >= 0; });
+  }
+
+  function machineDetails(result, query) {
+    if (!query) return '';
+    var matches = matchingMachines(result, query);
+    if (!matches.length) return '<div class="note-card">未找到匹配的 CP 机台。</div>';
+    return matches.map(function (m) {
+      var changes = m.recipeChanges || [];
+      var items = changes.map(function (change) {
+        return '<li>' + fmtDateTime(change.start) + ' · ' + esc(change.fromRecipe) + ' → ' +
+          esc(change.toRecipe) + ' · ' + esc(change.lotId) + '</li>';
+      });
+      return '<details class="config-details"' + (matches.length === 1 ? ' open' : '') +
+        '><summary>' + esc(m.id) + ' · 月内 Recipe 换线 ' + num(changes.length) + ' 次' +
+        (Number.isFinite(m.utilization) ? ' · 加工利用率 ' + A.pct(m.utilization) : '') +
+        '</summary>' + (items.length ? '<ul>' + items.join('') + '</ul>' : '<p>月内无已知 Recipe 切换。</p>') + '</details>';
+    }).join('');
+  }
+
   function renderGantt() {
     var r = A.state.result, g = A.state.gantt;
-    var rangeDays = { '1d': 1, '3d': 3, '7d': 7, '30d': 30 }[g.range] || 1;
-    var start = ganttStart(r, g, rangeDays);
+    var rangeDays = ganttRangeDays(r, g);
+    var start = ganttStart(r, g);
     var platformOpts = '<option value="all">全部 Platform</option>' +
       Object.keys(A.state.data.platformType).sort().map(function (p) {
         return '<option value="' + p + '"' + (g.platform === p ? ' selected' : '') + '>' + p + ' · ' + A.state.data.platformType[p] + '</option>';
@@ -25,9 +49,12 @@
       '<div class="date-nav"><button data-gantt-nav="-1">‹</button><span class="date-label">' + ganttRangeLabel(start, rangeDays) + '</span><button data-gantt-nav="1">›</button></div>' +
       (g.mode !== 'bake' ? '<select class="select" id="gantt-platform">' + platformOpts + '</select>' : '') +
       '<input class="input search" id="gantt-lot-q" placeholder="定位 Lot，如 PPN01-L0001" value="' + esc(g.q) + '">' +
+      '<input class="input search" id="gantt-machine-q" aria-label="搜索 CP 机台" placeholder="搜索 CP 机台编号" value="' + esc(g.machineQuery) + '">' +
+      '<button class="btn ghost small" data-gantt-machine-search>搜索机台</button>' +
       '<button class="btn ghost small" data-gantt-month>回到月初</button>' +
       '<span class="filter-count">' + num(r.machines.length) + ' 台 CP · ' + r.chambers.length + ' 个 BAKE 腔体</span>' +
     '</div>' +
+    machineDetails(r, g.machineQuery || '') +
     '<div class="gantt-card">' +
       '<div class="gantt-legend">' +
         '<span>CP 任务按机台组着色</span>' +
@@ -42,8 +69,13 @@
     drawGantt();
   }
 
-  function ganttStart(r, g, rangeDays) {
-    if (rangeDays >= 30) return r.start;
+  function ganttRangeDays(r, g) {
+    return g.range === '30d' ? (r.monthEnd - r.start) / DAY :
+      ({ '1d': 1, '3d': 3, '7d': 7 }[g.range] || 1);
+  }
+
+  function ganttStart(r, g) {
+    if (g.range === '30d') return r.start;
     var anchor = g.anchor || r.start;
     anchor = A.SCHED.parseDate(A.SCHED.dayKey(anchor));
     return Math.max(r.start, Math.min(r.monthEnd - DAY, anchor));
@@ -52,7 +84,7 @@
   function ganttRangeLabel(start, rangeDays) {
     var wd = ['日', '一', '二', '三', '四', '五', '六'][new Date(start + 8 * HOUR).getUTCDay()];
     if (rangeDays === 1) return (new Date(start + 8 * HOUR).getUTCMonth() + 1) + '月' + new Date(start + 8 * HOUR).getUTCDate() + '日 周' + wd;
-    if (rangeDays === 30) {
+    if (A.state.gantt.range === '30d') {
       var mm = (A.state.data.meta && A.state.data.meta.month) || '';
       return mm ? mm.split('-')[0] + ' 年 ' + Number(mm.split('-')[1]) + ' 月' : '全月';
     }
@@ -63,9 +95,11 @@
     var r = A.state.result, g = A.state.gantt;
     var rows = [];
     if (g.mode !== 'bake') {
-      var types = g.platform === 'all' ? Array.from(new Set(r.machines.map(function(m){return m.type;}))).sort() : [g.platform];
+      var machines = matchingMachines(r, g.machineQuery || '');
+      var types = g.platform === 'all' ? Array.from(new Set(machines.map(function(m){return m.type;}))).sort() : [g.platform];
       types.forEach(function (type) {
-        var ms = r.machines.filter(function (m) { return m.type === type; });
+        var ms = machines.filter(function (m) { return m.type === type; });
+        if (!ms.length) return;
         rows.push({ kind: 'group', label: platformOfType(type) + ' · ' + type, sub: ms.length + ' 台' });
         ms.forEach(function (m) { rows.push({ kind: 'machine', res: m, label: m.id, sub: 'CP' }); });
       });
@@ -97,8 +131,8 @@
     if (!canvas || !scroll || !A.state.result) return;
     var r = A.state.result, g = A.state.gantt;
     var rows = buildGanttRows();
-    var rangeDays = { '1d': 1, '3d': 3, '7d': 7, '30d': 30 }[g.range] || 1;
-    var start = ganttStart(r, g, rangeDays), end = start + rangeDays * DAY;
+    var rangeDays = ganttRangeDays(r, g);
+    var start = ganttStart(r, g), end = start + rangeDays * DAY;
     var width = Math.max(scroll.clientWidth || 1000, 920);
     var labelW = 170, axisH = 46, padR = 12;
     var height = axisH + rows.reduce(function (a, x) { return a + x.h; }, 0) + 10;
@@ -365,6 +399,15 @@ function ganttHit(e) {
   }
 
   A.renderGantt = renderGantt;
+  A.searchGanttMachine = function (value) {
+    var g = A.state.gantt;
+    g.machineQuery = value.trim();
+    if (g.machineQuery) {
+      g.mode = 'cp';
+      g.platform = 'all';
+    }
+    renderGantt();
+  };
   A.drawGantt = drawGantt;
   A.ganttHit = ganttHit;
   A.onGanttMove = onGanttMove;

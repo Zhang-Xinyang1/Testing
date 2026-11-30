@@ -26,10 +26,10 @@
 
   A.state = {
     data: null, config: null, mode: 'embedded', loadError: null, result: null,
-    options: { strategy: 'attainment', borrowMode: 'reserve', bakeWindowHours: null, setupMinutes: 5, maxDelayHours: 0 },
+    options: { strategy: 'attainment', borrowMode: 'reserve', bakeWindowHours: null, maxDelayHours: 0 },
     view: 'mps',
     mps: { q: '', platform: 'all' },
-    gantt: { mode: 'all', range: '1d', anchor: 0, platform: 'all', q: '' },
+    gantt: { mode: 'all', range: '1d', anchor: 0, platform: 'all', q: '', machineQuery: '' },
     inputs: { sheet: 'MPS', q: '' },
     ganttRegions: [], ganttRows: [], ganttGeom: null,
     draft: null
@@ -47,7 +47,7 @@
   A.strategyName = function (s) {
     if (s === 'attainment') return '产品 MPS 达成率均衡';
     if (s === 'weekly') return (A.state.result && A.state.result.weeklyHasTargets) ? '周目标优先' : '周次优先';
-    return { due: '交期优先', changeover: '减少换卡', spt: '短工序优先' }[s] || s;
+    return { due: '交期优先', changeover: '减少 Recipe 换线', spt: '短工序优先' }[s] || s;
   };
   A.borrowName = function (b) { return '指定日期内安排借机'; };
 

@@ -7,12 +7,14 @@ import re
 import tempfile
 import threading
 import uuid
+from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from server_core import merge_mps
+from scheduler import DAY, is_plan_time, local_day
 from platforms import normalize_platforms, split_platforms
-from input_rules import parse_datetime, resolve_wip, row_key
+from input_rules import card_change_minutes, parse_datetime, resolve_wip, row_key
 
-VERSION = 'diag-4-row-wip'
+VERSION = 'diag-5-demo'
 LOCK = threading.Lock()
 CATALOG = {
     'R01': ('机台重叠', '已确认', '查看冲突时段，核对资源占用。'),
@@ -24,7 +26,10 @@ CATALOG = {
     'R07': ('BAKE 超容量', '已确认', '每腔每批不超过 4 lot，Recipe 一致。'),
     'R08': ('禁加工或资源资格异常', '已确认', '核对 RUN、机台组、候选针卡和禁加工规则。'),
     'R09': ('BAKE 时间异常', '已确认', '升温 2h、Recipe 加工 24h、降温 2h；加工结束放行 Lot，降温结束释放腔体。'),
-    'R10': ('换卡计时异常', '已确认', '核对初始针卡、在制释放后的针卡类型和 5 分钟换卡占用。'),
+    'R10': ('换卡计时异常', '已确认', '核对初始针卡、在制释放后的针卡类型和拆装时长。'),
+    'C03': ('输入有排除项', '已确认', '查看原始 MPS、排除片数、订单与 Lot 明细。'),
+    'C04': ('借机未安排', '已确认', '查看取消原因和原机台备选时段。'),
+    'R11': ('Recipe 换线计数异常', '已确认', '核对月内加工顺序与机台初始 Recipe。'),
     'C01': ('无可用资源', '待核查', '核对工艺、机台 TYPE 和候选针卡。'),
     'C02': ('RUN 缺快照', '已确认', '补充在制资源占用和预计释放时间。'),
     'P01': ('月度未达成', '已确认', '当前方案存在缺口，不等于已证明无解。'),
@@ -67,6 +72,12 @@ def inspect_run(body):
     if 'lots' in data:
         wip = resolve_wip(data)
     excluded_keys = {w['lotKey'] for w in wip if w.get('lotKey')}
+    import_report = result.get('importDiagnostics') or data.get('importDiagnostics') or {}
+    excluded_keys.update(row['lotKey'] for row in import_report.get('excludedLots', []))
+    for row in import_report.get('excludedOrders', []) + import_report.get('excludedLots', []):
+        add('C03', (row.get('lotId') or row['ppn']) + '：' + '；'.join(row['reasons']))
+    for warning in import_report.get('warnings', []):
+        add('C03', warning)
     excluded_ids = {w['lotId'] for w in wip
                     if not w.get('lotKey') or sum(r[0] == w['lotId'] for r in data.get('lots', [])) == 1}
     def excluded(lot_id, key=None):
@@ -139,8 +150,11 @@ def inspect_run(body):
             if kind == 0:
                 installed = item.get('card') or machine.get('card')
             else:
-                expected = 0 if item['card'] == installed else 300000
-                if abs(item['start'] - item['blockStart'] - expected) > 0.01:
+                unload, load = card_change_minutes(installed, item['card'], data.get('cardSetupMinutes') or {})
+                expected = (unload + load) * 60000
+                bad_parts = 'loadMs' in item and (item['loadMs'] != load * 60000
+                                                  or item.get('unloadMs') != unload * 60000)
+                if bad_parts or abs(item['start'] - item['blockStart'] - expected) > 0.01:
                     add('R10', item['lotId'] + '/' + item['step'])
                 installed = item['card']
     for steps in by_lot.values():
@@ -159,20 +173,54 @@ def inspect_run(body):
             if excluded(lid, item.get('key') if isinstance(item, dict) else None):
                 add('R06', lid)
     for p in result.get('pmRecords', []):
-        if p['start'] < ms(p['early']) or p['end'] > ms(p['over']) + 86400000:
+        fixed = p.get('fixed', False)
+        if (p['start'] < local_day(ms(p['early'])) or p['end'] > local_day(ms(p['over'])) + DAY
+                or ('fixed' in p and not fixed and not is_plan_time(p['start']))):
             add('R04', p['id'])
         for resource in p['resources']:
             reserve(('machine:' if resource in eqps and 'OVEN' not in eqps[resource]['type'].upper() else 'chamber:') + resource,
                     p['start'], p['end'], p['id'], 'pm')
     for b in result.get('borrows', []):
         if b['status'] == 'cancel':
-            add('R05', b['id'] + '：' + b.get('reason', '未执行'))
+            add('C04', b['id'] + '：' + b.get('reason', '未执行'))
         else:
+            request = b.get('req') or {}
+            if request:
+                fixed = request.get('start')
+                if fixed and b['start'] != ms(fixed):
+                    add('R05', b['id'] + '：指定开始时间被移动')
+                if not fixed and (not is_plan_time(b['start'])
+                                  or local_day(b['start']) != local_day(ms(request['date']))):
+                    add('R05', b['id'] + '：开始时间越窗')
             reserve('machine:' + b['eqp'], b['start'], b['end'], b['id'], 'borrow')
     for key, entries in calendar.items():
         overlaps(key, entries)
     completed = {}
     month_end = ms(data['meta']['start']) + data['meta']['days'] * 86400000
+    if 'recipeChanges' in result.get('metrics', {}):
+        by_equipment = defaultdict(list)
+        start = ms(data['meta']['start'])
+        for t in tasks:
+            by_equipment[t['machine']].append((t['start'], t['recipe'], t['lotKey']))
+        for w in wip:
+            if not w.get('chamber') and w.get('eqp') and ms(w['end']) > start:
+                by_equipment[w['eqp']].append(
+                    (ms(w['start']), w.get('recipe'), w['lotKey']))
+        total = 0
+        for machine in result.get('machines', []):
+            expected = []
+            previous = eqps.get(machine['id'], {}).get('recipe')
+            for instant, recipe, key in sorted(by_equipment[machine['id']], key=lambda op: op[0]):
+                if start <= instant < month_end and previous and recipe and previous != recipe:
+                    expected.append((instant, previous, recipe, key))
+                previous = recipe
+            reported = [(change['start'], change['fromRecipe'], change['toRecipe'], change['lotKey'])
+                        for change in machine['recipeChanges']]
+            if reported != expected or machine['recipeChangeCount'] != len(expected):
+                add('R11', machine['id'])
+            total += len(expected)
+        if result['metrics']['recipeChanges'] != total:
+            add('R11', '全厂合计')
     flows = data.get('flows', {})
     for lot in result.get('lots', []):
         key = lot_key(lot)

@@ -62,6 +62,7 @@ class HardeningTests(unittest.TestCase):
         result = run(data, {'algorithm': 'greedy', 'bakeWindowHours': 0})
         self.assertEqual(result['lots'][0]['prod'], 'P')
         self.assertEqual(flow_product('Q-01', 'P-VENDOR', {'P': [], 'Q': []}), 'P')
+        self.assertEqual(flow_product('A403A-01', 'A304A-HV', {'A403A': []}), 'A304A')
 
     def test_duplicate_wip_requires_row_key_and_excludes_only_selected_row(self):
         data = platform_case()
@@ -95,7 +96,7 @@ class HardeningTests(unittest.TestCase):
         data['wip'] = [{'lotId': 'L0', 'eqp': 'M1', 'card': 'C2',
                         'start': '2026/9/1', 'end': '2026/9/1 01:00'}]
         result = run(data, {'algorithm': 'greedy'})
-        self.assertEqual(result['cpTasks'][0]['setup'], 5 * MIN)
+        self.assertEqual(result['cpTasks'][0]['setup'], 240 * MIN)
         findings, _ = inspect_run({'input': data, 'result': result})
         self.assertNotIn('R10', {finding['code'] for finding in findings})
         result['cpTasks'][0]['blockStart'] = result['cpTasks'][0]['start']
@@ -117,7 +118,7 @@ class HardeningTests(unittest.TestCase):
         result = run(data, {'algorithm': 'greedy', 'bakeWindowHours': 0})
         records = {r['id']: r for r in result['pmRecords']}
         self.assertEqual(records['PM-02']['start'], result['start'])
-        self.assertEqual(records['PM-01']['start'], result['start'] + 2 * HOUR)
+        self.assertEqual(records['PM-01']['start'], result['start'] + 8 * HOUR)
         data['pm'] = []
         data['borrow'] = [
             {'eqp': 'M1', 'date': '2026-09-01', 'hours': 2},
@@ -125,7 +126,7 @@ class HardeningTests(unittest.TestCase):
         result = run(data, {'algorithm': 'greedy', 'bakeWindowHours': 0})
         records = {r['id']: r for r in result['borrows']}
         self.assertEqual(records['BR-02']['start'], result['start'])
-        self.assertEqual(records['BR-01']['start'], result['start'] + 2 * HOUR)
+        self.assertEqual(records['BR-01']['start'], result['start'] + 8 * HOUR)
 
     def test_missing_or_empty_configured_lot_sheet_never_generates_default_lots(self):
         config = load_config()

@@ -13,7 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
-from scheduler import DAY, HOUR, MIN, day_key, parse_date, run  # noqa: E402
+from input_rules import card_change_minutes
+from scheduler import DAY, HOUR, MIN, day_key, is_plan_time, parse_date, run  # noqa: E402
 
 
 def check(name, function, checks):
@@ -55,8 +56,10 @@ def verify(data, output_dir):
                 assert machine['type'] in task['platform'].split(';')
                 assert task['card'] in recipes[task['recipe']]
                 assert (task['machine'], task['recipe']) not in constraints
-                expected = 0 if task['card'] == installed else 5 * MIN
-                assert task['setup'] == expected
+                unload, load = card_change_minutes(installed, task['card'], data.get('cardSetupMinutes') or {})
+                assert task['unloadMs'] == unload * MIN
+                assert task['loadMs'] == load * MIN
+                assert task['setup'] == (unload + load) * MIN
                 assert task['start'] - task['blockStart'] == task['setup']
                 installed = task['card']
                 reserve(machine['id'], task['blockStart'], task['end'])
@@ -100,6 +103,8 @@ def verify(data, output_dir):
             assert record['start'] >= parse_date(record['early'])
             assert record['end'] <= parse_date(record['over']) + DAY
             assert record['end'] - record['start'] == record['hours'] * HOUR
+            if not record['fixed']:
+                assert is_plan_time(record['start'])
             if 'OVEN' in eqp[record['eqp']]['type'].upper():
                 assert len(record['resources']) == 4
             for resource in record['resources']:
@@ -108,7 +113,10 @@ def verify(data, output_dir):
         assert len(result['borrows']) == 119
         for record in result['borrows']:
             assert record['eqp'] == record['req']['eqp']
-            assert record['status'] == 'on-time'
+            if record['status'] == 'cancel':
+                assert record['reason'] and 'start' not in record
+                continue
+            assert is_plan_time(record['start']) or record['req'].get('start')
             assert day_key(record['start']) == record['req']['date']
             assert abs((record['end'] - record['start'])
                        - record['req']['hours'] * HOUR) < 0.01
@@ -125,14 +133,12 @@ def verify(data, output_dir):
         assert sum(product['completed'] for product in result['productStats']) \
             == metrics['completedWafers']
         completed = sum(1 for lot in result['lots']
-                        if lot['complete'] <= result['monthEnd'])
+                        if lot['complete'] is not None and lot['complete'] <= result['monthEnd'])
         assert metrics['completedLots'] == completed
-        assert metrics['completedWafers'] == metrics['totalWafers']
-        assert metrics['completedLots'] == metrics['totalLots']
         for product in result['productStats']:
             expected = sum(lot['wafer'] for lot in result['lots']
                            if lot['prod'] == product['ppn']
-                           and lot['complete'] <= result['monthEnd'])
+                           and lot['complete'] is not None and lot['complete'] <= result['monthEnd'])
             assert product['completed'] == expected
             assert product['rate'] == product['completed'] / product['mps']
         assert metrics['unscheduledLots'] == 0
@@ -140,7 +146,7 @@ def verify(data, output_dir):
     check('counts', counts, checks)
     check('cp_eligibility_card_type_setup_blacklist', cp_eligibility, checks)
     check('bake_capacity_recipe_duration_release', bake_capacity, checks)
-    check('arbitrary_routes_qtime_full_completion', routes_and_qtime, checks)
+    check('arbitrary_routes_qtime', routes_and_qtime, checks)
     check('pm_window_all_chambers', pm_window, checks)
     check('borrow_date_duration_fixed_machine', borrows, checks)
     check('resource_no_overlap', no_overlap, checks)

@@ -654,7 +654,7 @@ a { color: var(--blue); text-decoration: none; }
 .sheet-name { font-size: 13px; }
 .sheet-rows, .source-meta, .preview-head p { font-size: 12px; }
 .preview-mapping { padding: 10px 18px; font-size: 13px; }
-.mps-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.mps-kpis { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 .hero { grid-template-columns: 1fr auto; }
 @media (max-width: 820px) {
   .mps-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
