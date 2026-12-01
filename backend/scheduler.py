@@ -1601,7 +1601,8 @@ def apply_cp_delivery_stages(incumbent, decoded, options):
             protected = [row['lotKey'] for row in prior.get('newMonthLots', ())] if prior['applied'] else ()
             incumbent, _ = _apply_protected_cp_stage(
                 incumbent, decoded, 'lotFinalCpRepair', 'lot-final-cp-tail-repair', repair_final_cp,
-                budget=DEFAULT_BUDGET - used, protected_lots=protected)
+                budget=DEFAULT_BUDGET - used, protected_lots=protected,
+                same_state_backfill=options.get('gaLotSameStateBackfill', False))
             tail = incumbent['optimization']['lotFinalCpRepair']
             tail['sharedGraphBudget'] = DEFAULT_BUDGET
             tail['sharedGraphCalls'] = used + tail['graphEvaluations'] + tail['calibrationEvaluations']

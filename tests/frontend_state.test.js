@@ -363,4 +363,11 @@ test('the MPS view and download identify exact bottleneck repair operations', ()
   assert.match(view.innerHTML, /最终采用至 末炉放行后 CP 联合改排/);
   assert.match(view.innerHTML, /选中 LOT-3 CP3、LOT-3 CP4/);
   assert.equal(app.changeoverExportPayload(app.state.result).optimization.lotFinalCpRepair.sharedGraphCalls, 286);
+  tail.solutionStage = 'lot-same-state-backfill';
+  tail.move.backfillLatestEnd = 20;
+  tail.sameStateBackfill = {positionsChecked: 205, graphEvaluations: 1};
+  app.state.result.optimization.selectedPlanStage = tail.solutionStage;
+  app.renderMps();
+  assert.match(view.innerHTML, /最终采用至 同配方同针卡插入与空档回填/);
+  assert.equal(app.changeoverExportPayload(app.state.result).optimization.lotFinalCpRepair.move.backfillLatestEnd, 20);
 });

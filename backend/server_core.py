@@ -21,6 +21,7 @@ PRODUCTION_OPTIONS = {
     'gaCpCrossPlatformExchange': True, 'gaCpCrossPlatformBudget': 900,
     'gaCpIterativeRefinement': True, 'gaCp1DeadlineRefinement': True,
     'gaLotDeliveryRepair': True, 'gaLotSuffixCardRepair': True, 'gaLotFinalCpRepair': True,
+    'gaLotSameStateBackfill': True,
 }
 
 

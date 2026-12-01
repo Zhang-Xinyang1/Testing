@@ -43,6 +43,62 @@ def add_lot(ctx, *tasks):
 
 
 class CpDeliveryTests(unittest.TestCase):
+    def test_same_state_finish_repairs_the_displaced_cp_with_real_outgoing_setup(self):
+        ctx = example(48)
+        start = ctx['start']
+
+        def instant(hour):
+            return start + hour * HOUR
+
+        def release(lot, hour):
+            day, hour = divmod(hour, 24)
+            lot['release'] = f'2026-09-{day+1:02}T{hour:02}:00:00+08:00'
+
+        source = ctx['machines'][0]
+        source.update(initialRecipe='S', initialCard='S1', _blocks=[[start, instant(45)]])
+        for recipe, kind in (('U', 'B'), ('V', 'C'), ('K', 'D'), ('J', 'E')):
+            ctx['machines'].append(dict(source, id=kind, type=kind, tasks=[], initialRecipe=recipe, initialCard=recipe+'1', _blocks=[]))
+            ctx['data']['eqp'].append({'id': kind})
+        anchor, receiver, backfill, next_machine = ctx['machines'][1:]
+        next_machine['_blocks'] = [[start, instant(60)]]
+
+        target = cp(ctx, 'late', 'CP3', 1, instant(45), 3*HOUR, 'S', 'S', source)
+        add_lot(ctx, target)
+        late = ctx['lots'][-1]
+        late['allowedTypes'] = ['A', 'B']
+        bake = {'id': 'B1', 'start': start, 'processStart': instant(2), 'release': instant(26),
+                'end': instant(28), 'lots': [late]}
+        late['routeTasks'].insert(0, {'step': 'BAKE', 'opIndex': 0, 'batchId': 'B1', 'start': start, 'end': instant(26)})
+        ctx['chambers'].append({'id': 'oven', '_blocks': [], 'batches': [bake]})
+        add_lot(ctx, cp(ctx, 'left', 'CP1', 0, start, 28*HOUR, 'U', 'U', anchor))
+        feeder = cp(ctx, 'donor', 'CP3', 0, instant(30), 4*HOUR, 'F', 'U', anchor)
+        same = cp(ctx, 'donor', 'CP4', 1, feeder['end'], 4*HOUR, 'S', 'F', anchor)
+        add_lot(ctx, feeder, same)
+        ctx['lots'][-1]['allowedTypes'] = ['B', 'C']
+        release(ctx['lots'][-1], 30)
+        victim = cp(ctx, 'victim', 'CP2', 0, instant(32), 13*HOUR, 'V', 'V', receiver)
+        later = cp(ctx, 'victim', 'CP3', 1, instant(60), HOUR, 'J', 'J', next_machine)
+        add_lot(ctx, victim, later)
+        ctx['lots'][-1]['allowedTypes'] = ['C', 'D', 'E']
+        release(ctx['lots'][-1], 32)
+        add_lot(ctx, cp(ctx, 'backfill-left', 'CP1', 0, start, 37*HOUR, 'K', 'K', backfill))
+        right = cp(ctx, 'backfill-right', 'CP1', 0, instant(58), 2*HOUR, 'R', 'K', backfill)
+        add_lot(ctx, right)
+        release(ctx['lots'][-1], 58)
+
+        original = copy.deepcopy(ctx)
+        self.assertFalse(repair_final_cp(ctx, gap, budget=2)['applied'])
+        self.assertEqual(ctx, original)
+        report = repair_final_cp(ctx, gap, budget=2, same_state_backfill=True)
+        self.assertTrue(report['applied'], report)
+        self.assertEqual(report['solutionStage'], 'lot-same-state-backfill')
+        self.assertEqual(report['sameStateBackfill']['graphEvaluations'], 1)
+        self.assertEqual([(op['lotId'], op['toMachine']) for op in report['move']['adjustments']],
+                         [('late', 'B'), ('donor', 'C'), ('victim', 'D')])
+        self.assertEqual((victim['end'], right['blockStart'], right['start']), (instant(54), instant(58), instant(62)))
+        self.assertEqual((bake['start'], bake['release'], bake['end']), (start, instant(26), instant(28)))
+        self.assertEqual(report['lostMonthLots'], [])
+
     def test_final_cp_tail_uses_two_qualified_machines_and_preserves_bake(self):
         ctx = example(40)
         start = ctx['start']

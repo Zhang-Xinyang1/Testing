@@ -65,6 +65,7 @@ class ProductionImportTests(unittest.TestCase):
         self.assertTrue(settings['gaLotDeliveryRepair'])
         self.assertTrue(settings['gaLotSuffixCardRepair'])
         self.assertTrue(settings['gaLotFinalCpRepair'])
+        self.assertTrue(settings['gaLotSameStateBackfill'])
 
     def test_production_dispatch_and_diagnostics_enforce_explicit_card_type(self):
         data = {
