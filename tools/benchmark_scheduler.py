@@ -28,8 +28,14 @@ def main():
     parser.add_argument('--compare-baseline-ga', action='store_true', help='额外对照关闭末次候选微调的原 GA')
     parser.add_argument('--compare-prior-ga', action='store_true', help='额外对照关闭交付保护的上一版 GA')
     parser.add_argument('--ga-dual-reference', action='store_true', help='额外运行 GA 双参考模式，预算至少为 13')
+    parser.add_argument('--ga-month-end-refinement', action='store_true',
+                        help='配对比较 GA 双参考和月末交付试排，预算至少为 14')
+    parser.add_argument('--ga-month-end-cross-policy', action='store_true',
+                        help='配对比较双参考和月末双策略保护，预算至少为 15')
     parser.add_argument('--ga-only', action='store_true', help='只运行 GA 及指定的 GA 对照')
     parser.add_argument('--stagger-release', action='store_true', help='按 Lot ID 哈希分散在首 48 小时的九个放行档')
+    parser.add_argument('--stagger-release-step-hours', type=int, default=6,
+                        help='合成相邻放行档的小时数，全部档位在首 48 小时内')
     parser.add_argument('--evaluation-budget', type=int, default=12)
     parser.add_argument('--seed', type=int, default=20261201)
     parser.add_argument('--output', type=Path, default=ROOT / 'output/算法搜索对比.json')
@@ -38,6 +44,12 @@ def main():
         parser.error('--days 必须是正整数')
     if args.ga_dual_reference and args.evaluation_budget < 13:
         parser.error('--ga-dual-reference 须分配至少 13 个候选')
+    if args.ga_month_end_refinement and args.evaluation_budget < 14:
+        parser.error('--ga-month-end-refinement 须分配至少 14 个候选')
+    if args.ga_month_end_cross_policy and args.evaluation_budget < 15:
+        parser.error('--ga-month-end-cross-policy 须分配至少 15 个候选')
+    if not 1 <= args.stagger_release_step_hours <= 48:
+        parser.error('--stagger-release-step-hours 须为 1 至 48 的整数')
     config = load_config(args.config)
     if args.workbook:
         config['dataSource']['path'] = str(args.workbook.resolve())
@@ -45,9 +57,10 @@ def main():
     source = build_payload(args.config, config=config)
     if args.stagger_release:
         start = parse_datetime(source['meta']['start'])
+        offsets = range(0, 49, args.stagger_release_step_hours)
         for lot in source['lots']:
-            bucket = int(hashlib.sha256(lot[0].encode('utf-8')).hexdigest()[:8], 16) % 9
-            lot[4] = (start + timedelta(hours=6 * bucket)).isoformat()
+            bucket = int(hashlib.sha256(lot[0].encode('utf-8')).hexdigest()[:8], 16) % len(offsets)
+            lot[4] = (start + timedelta(hours=offsets[bucket])).isoformat()
     digest_input = copy.deepcopy(source)
     digest_input['meta'].pop('loadedAt', None)
     report = {
@@ -64,7 +77,9 @@ def main():
                   'pm': len(source['pm']), 'borrow': len(source['borrow']),
                   'constraints': len(source['constraints'])},
         'evaluationBudget': args.evaluation_budget, 'seed': args.seed,
-        'staggeredRelease': args.stagger_release, 'cases': [],
+        'staggeredRelease': args.stagger_release,
+        'staggeredReleaseStepHours': args.stagger_release_step_hours if args.stagger_release else None,
+        'cases': [],
     }
     for days in args.days:
         data = copy.deepcopy(source)
@@ -82,14 +97,20 @@ def main():
         if args.compare_prior_ga:
             policies.append(('priorGa', 'ga', True))
         policies.append(('ga', 'ga', True))
-        if args.ga_dual_reference:
+        if args.ga_dual_reference or args.ga_month_end_refinement or args.ga_month_end_cross_policy:
             policies.append(('dualGa', 'ga', True))
+        if args.ga_month_end_refinement:
+            policies.append(('monthEndGa', 'ga', True))
+        if args.ga_month_end_cross_policy:
+            policies.append(('monthEndCrossGa', 'ga', True))
         for label, algorithm, recipe_optimization in policies:
             result = run(data, {'algorithm': algorithm, 'recipeOptimization': recipe_optimization,
                                 'evaluationBudget': args.evaluation_budget, 'seed': args.seed,
                                 'gaRefinement': label != 'baselineGa',
                                 'gaDeliveryProtection': label not in ('baselineGa', 'priorGa'),
-                                'gaDualReference': label == 'dualGa'})
+                                'gaDualReference': label in ('dualGa', 'monthEndGa', 'monthEndCrossGa'),
+                                'gaMonthEndRefinement': label in ('monthEndGa', 'monthEndCrossGa'),
+                                'gaMonthEndCrossPolicy': label == 'monthEndCrossGa'})
             findings, _ = inspect_run({'input': data, 'result': result})
             violations = [finding for finding in findings if finding['code'].startswith('R')]
             if violations:
@@ -112,6 +133,7 @@ def main():
                                    evaluations=result['optimization']['evaluations'],
                                    selectedPolicy=result['optimization']['selectedPolicy'],
                                    deliveryComparison=result['optimization']['deliveryComparison'],
+                                   monthEndComparison=result['optimization']['monthEndComparison'],
                                    productPredictions={p['ppn']: p['predicted'] for p in result['productStats']},
                                    ruleViolations=0)
             print('%dd %s: %d wafer, min %.2f%%, %d changeovers, %d ms' % (
@@ -130,6 +152,15 @@ def main():
             for candidate in ('ga', 'dualGa'):
                 if candidate not in case:
                     continue
+                case[candidate + 'Vs' + label[0].upper() + label[1:]] = {
+                    p: qty - reference[p] for p, qty in case[candidate]['productPredictions'].items()}
+        for candidate in ('monthEndGa', 'monthEndCrossGa'):
+            if candidate not in case:
+                continue
+            for label in ('dualGa', 'search'):
+                if label not in case:
+                    continue
+                reference = case[label]['productPredictions']
                 case[candidate + 'Vs' + label[0].upper() + label[1:]] = {
                     p: qty - reference[p] for p, qty in case[candidate]['productPredictions'].items()}
         report['cases'].append(case)

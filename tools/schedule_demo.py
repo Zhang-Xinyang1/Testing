@@ -27,6 +27,10 @@ def main():
     parser.add_argument('--no-ga-delivery-protection', action='store_true',
                         help='关闭交付保护，复跑上一版 GA')
     parser.add_argument('--ga-dual-reference', action='store_true', help='开启分批投料双参考保护，预算至少为 13')
+    parser.add_argument('--ga-month-end-refinement', action='store_true',
+                        help='开启分批投料的月末交付试排，双参考时预算至少为 14')
+    parser.add_argument('--ga-month-end-cross-policy', action='store_true',
+                        help='开启月末双策略保护，含双参考，预算至少为 15')
     parser.add_argument('--changeovers-output', type=Path, help='换线诊断 JSON 导出')
     args = parser.parse_args()
 
@@ -47,9 +51,15 @@ def main():
                 options = {'algorithm': args.algorithm, 'seed': args.seed, 'populationSize': args.population_size,
                            'gaRefinement': not args.no_ga_refinement,
                            'gaDeliveryProtection': not args.no_ga_delivery_protection,
-                           'gaDualReference': args.ga_dual_reference}
+                           'gaDualReference': args.ga_dual_reference or args.ga_month_end_cross_policy,
+                           'gaMonthEndRefinement': args.ga_month_end_refinement or args.ga_month_end_cross_policy,
+                           'gaMonthEndCrossPolicy': args.ga_month_end_cross_policy}
                 if args.evaluation_budget is not None:
                     options['evaluationBudget'] = args.evaluation_budget
+                elif args.ga_month_end_cross_policy:
+                    options['evaluationBudget'] = 15
+                elif args.ga_month_end_refinement:
+                    options['evaluationBudget'] = 14 if args.ga_dual_reference else 13
                 elif args.ga_dual_reference:
                     options['evaluationBudget'] = 13
                 result = run(data, options)

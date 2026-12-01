@@ -101,6 +101,12 @@
       '<p><label><input id="solver-dual-reference" type="checkbox"' +
       (options.gaDualReference ? ' checked' : '') +
       '> GA 分批投料双参考保护（至少 13 个候选，含两次试排）</label></p>' +
+      '<label class="config-field">GA 月末交付<select class="select" id="solver-month-end-refinement">' +
+      '<option value="off">关闭</option><option value="single"' +
+      (options.gaMonthEndRefinement && !options.gaMonthEndCrossPolicy ? ' selected' : '') +
+      '>单策略试排（占 1 个候选）</option><option value="cross"' +
+      (options.gaMonthEndCrossPolicy ? ' selected' : '') +
+      '>双策略保护（占 2 个候选，开启双参考）</option></select></label>' +
       '<p>先比较各 PPN 月内达成率和预计完成片数，再比较月内换线。仅换 Recipe 或仅换卡默认准备 120 分钟，两者同换默认 240 分钟。</p>';
     $('#modal-body').innerHTML = html;
     $('#modal').classList.add('open');
@@ -119,13 +125,18 @@
       return;
     }
     var algorithm = $('#solver-algorithm').value;
-    var dualReference = $('#solver-dual-reference').checked;
-    if (algorithm === 'ga' && dualReference && budget < 13) {
-      A.toast('双参考交付保护须分配至少 13 个候选');
+    var monthEndMode = $('#solver-month-end-refinement').value;
+    var crossPolicy = monthEndMode === 'cross';
+    var dualReference = $('#solver-dual-reference').checked || crossPolicy;
+    var monthEndRefinement = monthEndMode !== 'off';
+    var minimumBudget = crossPolicy ? 15 : 12 + Number(dualReference) + Number(monthEndRefinement);
+    if (algorithm === 'ga' && (dualReference || monthEndRefinement) && budget < minimumBudget) {
+      A.toast('当前 GA 模式须分配至少 ' + minimumBudget + ' 个候选');
       return;
     }
     A.state.options = Object.assign({}, A.state.options, {
-      algorithm: algorithm, seed: seed, evaluationBudget: budget, gaDualReference: dualReference
+      algorithm: algorithm, seed: seed, evaluationBudget: budget,
+      gaDualReference: dualReference, gaMonthEndRefinement: monthEndRefinement, gaMonthEndCrossPolicy: crossPolicy
     });
     closeModal();
     A.runSchedule();

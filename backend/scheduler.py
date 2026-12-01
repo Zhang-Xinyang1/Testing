@@ -275,7 +275,7 @@ def _remaining_times(ops, wafer):
     return suffix
 
 
-def _dispatch_key(lot, now, policy, month_ms):
+def _dispatch_key(lot, now, policy, month_ms, reference_tails=None):
     index = lot['index']
     remaining = lot['remainingMs'][index]
     cached = lot.get('_dispatchPriority')
@@ -290,8 +290,24 @@ def _dispatch_key(lot, now, policy, month_ms):
                  + policy.get('recipeBias', {}).get(lot['ops'][index][1], 0))
         cached = index, (score, lot['fairRank'], lot['prod'], lot['id'], lot['key'])
         lot['_dispatchPriority'] = cached
-    # Only the month-end feasibility flag depends on the current clock.
-    return (now + remaining > lot['monthEnd'], *cached[1])
+    late = now + remaining > lot['monthEnd']
+    if reference_tails is None:
+        return (late, *cached[1])
+    # A reference tail includes actual queue and setup time. Keep the
+    # simulator's feasibility flag ahead of this dispatch preference.
+    lot_key = lot['key']
+    tail = reference_tails.get((lot_key, index))
+    score, *tie = cached[1]
+    credits = policy.get('monthEndLotCredits')
+    if credits is None:
+        slope, buffer_days, limit, missing_penalty = 0.25, 2, 4, 0.15
+    else:
+        slope, buffer_days, limit, missing_penalty = 0.30, 2.5, 5, 0.10
+        score -= credits.get(lot_key, 0)
+    if tail is None:
+        return (late, score + missing_penalty, *tie)
+    days_past_month = (now + tail - lot['monthEnd']) / DAY
+    return (late, score - slope * min(limit, max(0, days_past_month + buffer_days)), *tie)
 
 
 def initialize_resources(ctx):
@@ -601,10 +617,16 @@ def simulate(data, options, policy=None):
         events.push(lot['ready'], lot)
 
     _assign_preferred_types(ctx)
-    recipe_policy = policy.get('recipeAffinity', 0) if policy else 0
+    base_affinity = policy.get('recipeAffinity', 0) if policy else 0
+    late_affinity = policy.get('lateRecipeAffinity', base_affinity) if policy else base_affinity
+    affinity_from = policy.get('lateRecipeAffinityFrom', math.inf) if policy else math.inf
+    reference_tails = policy.get('monthEndRouteTailMs') if policy else None
+    closing_affinity_from = policy.get('closingRecipeAffinityFrom', math.inf) if policy else math.inf
+    closing_affinity = policy.get('closingRecipeAffinity', late_affinity) if policy else late_affinity
+    post_month_affinity = policy.get('postMonthRecipeAffinity', late_affinity) if policy else late_affinity
     hold_ms = policy.get('holdHours', 0) * HOUR if policy else 0
     match_tolerance = policy.get('matchTolerance') if policy else None
-    if recipe_policy == 2:
+    if base_affinity == 2:
         _recipe_homes(ctx, forbidden)
     durations = data.get('cardSetupMinutes') or {}
     explain = options.get('explainChanges', False)
@@ -649,14 +671,16 @@ def simulate(data, options, policy=None):
         next_time = events.a[0][0] if len(events) else float('inf')
 
         dispatch = {}
+        in_refinement_window = now >= affinity_from
+        active_tails = reference_tails if in_refinement_window else None
         if policy is not None:
             candidates = [lot for queue in cp_queues.values() for lot in queue]
             for lot in candidates:
-                dispatch[lot['key']] = _dispatch_key(lot, now, policy, month_end - start)
+                dispatch[lot['key']] = _dispatch_key(lot, now, policy, month_end - start, active_tails)
             candidates.sort(key=lambda lot: dispatch[lot['key']])
             for queue in bake_queues.values():
                 for lot in queue:
-                    dispatch[lot['key']] = _dispatch_key(lot, now, policy, month_end - start)
+                    dispatch[lot['key']] = _dispatch_key(lot, now, policy, month_end - start, active_tails)
                 queue.sort(key=lambda lot: dispatch[lot['key']])
             if explain:
                 for queue in cp_queues.values():
@@ -664,6 +688,12 @@ def simulate(data, options, policy=None):
         else:
             candidates = None
 
+        recipe_policy = late_affinity if in_refinement_window else base_affinity
+        if in_refinement_window:
+            if now >= month_end:
+                recipe_policy = post_month_affinity
+            elif now >= closing_affinity_from:
+                recipe_policy = closing_affinity
         by_recipe = {}
         arriving = defaultdict(list)
         if hold_ms and now < month_end:

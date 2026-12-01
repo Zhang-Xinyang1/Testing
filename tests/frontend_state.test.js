@@ -194,6 +194,21 @@ test('the MPS view names the protected reference and explains a rejected trial',
   assert.match(view.innerHTML, /候选 11（参考）→ 12（试排）/);
   assert.match(view.innerHTML, /有产品月内出片减少/);
   assert.match(view.innerHTML, /&lt;PPN&gt; · 70 → 69 片/);
+
+  app.fmtDateTime = () => '2026-09-17 00:00';
+  const opt = app.state.result.optimization;
+  opt.selectedTrial = 15;
+  opt.monthEndComparison = {
+    ...opt.deliveryComparison, phase: 'ga-month-end-cross-policy', selected: true, rejection: null,
+    referenceTrial: 13, candidateTrial: 15, recipeAffinityFrom: 1789574400000,
+    referenceOperationCount: 20, additionalLotCount: 4,
+    additionalReference: {...opt.deliveryComparison, referenceTrial: 14, candidateTrial: 15}
+  };
+  app.renderMps();
+  assert.match(view.innerHTML, /月末双策略交付保护 · 采用试排 · 选中候选 15/);
+  assert.match(view.innerHTML, /候选 13（参考）→ 15（试排）/);
+  assert.match(view.innerHTML, /候选 14（参考）→ 15（试排）/);
+  assert.match(view.innerHTML, /参考工序 20 道 · 补足需求 4 Lot/);
 });
 
 test('the diagnostic export preserves every counted event and MPS actual source', () => {

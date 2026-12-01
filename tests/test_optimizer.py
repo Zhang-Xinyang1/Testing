@@ -5,7 +5,7 @@ import unittest
 
 from test_scheduler import fixture
 from diagnostics import inspect_run
-from optimizer import objective, search_schedules
+from optimizer import _late_lot_credits, objective, search_schedules
 from scheduler import DAY, parse_date, run
 
 
@@ -186,12 +186,144 @@ class OptimizerTests(unittest.TestCase):
                 self.assertEqual(tuple(p['predicted'] for p in result['productStats']),
                                  trial[:3] if expected else reference)
 
+    def test_month_end_trial_uses_one_slot_and_protects_incumbent_delivery(self):
+        data = congested_case()
+        data['lots'][1][4] = '2026-09-02'
+        start = parse_date(data['meta']['start'])
+        end = start + 4 * DAY
+        reference = (100, 50, 50)
+        for row, reason in (
+                ((100, 75, 50, 2, 3), None),
+                ((100, 50, 50, 1, 3), None),
+                ((75, 75, 75, 1, 2), 'delivery-decreased'),
+                ((100, 75, 50, 1, 4), 'whole-schedule-changeovers-increased')):
+            with self.subTest(row=row):
+                decodes = []
+
+                def simulate(_data, options, policy):
+                    tails = policy.get('monthEndRouteTailMs') if policy else None
+                    decodes.append((options['explainChanges'], tails is not None))
+                    predicted = reference if policy else (75, 40, 40)
+                    monthly, whole = 2, 3
+                    if tails is not None:
+                        self.assertEqual(tails, {('L', 0): DAY})
+                        self.assertEqual(policy['lateRecipeAffinityFrom'], end - DAY)
+                        self.assertEqual(policy['lateRecipeAffinity'], 0.25)
+                        predicted, monthly, whole = row[:3], row[3], row[4]
+                    return {
+                        'start': start, 'monthEnd': end,
+                        'productStats': [{'ppn': p, 'predicted': n, 'mps': 100, 'rate': n / 100}
+                                         for p, n in zip('PQR', predicted)],
+                        'lots': [{'key': 'L', 'prod': 'P', 'wafer': 25, 'complete': start + DAY,
+                                  'release': '2026-09-01', 'routeTasks': [
+                                      {'opIndex': 0, 'step': 'CP1', 'start': start + 60_000,
+                                       'blockStart': start, 'end': start + DAY}]}],
+                        'metrics': {'totalWafers': 300, 'completedWafers': sum(predicted),
+                                    'minProductRate': min(predicted) / 100,
+                                    'meanProductRate': sum(predicted) / 300, 'unscheduledLots': 0,
+                                    'completedMonth': 1, 'changeovers': monthly,
+                                    'preparationWindowMinutes': 0},
+                        'machines': [{'initialRecipe': 'A', 'initialCard': 'C', 'wip': [], 'tasks': [
+                            {'start': (start if index <= monthly else end) + index,
+                             'recipe': 'AB'[index % 2], 'card': 'C', 'setup': 0,
+                             'setupCategory': 'recipe-only' if index else 'unchanged'}
+                            for index in range(whole + 1)]}],
+                    }
+
+                options = {'evaluationBudget': 14, 'gaDualReference': True, 'gaMonthEndRefinement': True}
+                result = search_schedules(data, options, [0], simulate)
+                opt = result['optimization']
+                comparison = opt['monthEndComparison']
+                selected = reason is None
+                self.assertEqual(decodes, [(False, False)] * 13 + [(False, True), (True, selected)])
+                self.assertEqual((opt['evaluations'], opt['decodes']), (14, 15))
+                self.assertEqual((comparison['referenceTrial'], comparison['candidateTrial']), (2, 14))
+                self.assertEqual(comparison['rejection'], reason)
+                self.assertEqual(comparison['selected'], selected)
+                self.assertEqual(result['metrics']['completedWafers'], sum(row[:3] if selected else reference))
+                self.assertEqual(opt['selectedTrial'], 14 if selected else 2)
+                if selected:
+                    self.assertEqual(opt['selectedPolicyParameters']['monthEndRouteTailMs'], [['L', 0, DAY]])
+
+    def test_late_lot_selection_uses_the_remaining_shortfall(self):
+        reference = {'monthEnd': 30 * DAY, 'lots': [
+            {'key': str(wafers), 'prod': 'P', 'wafer': wafers, 'complete': 31 * DAY}
+            for wafers in (25, 20, 10)]}
+        credits = _late_lot_credits(reference, {'P': 35})
+        self.assertEqual(list(credits), ['25', '10'])
+        self.assertEqual(sum(int(key) for key in credits), 35)
+
+    def test_month_end_cross_policy_protects_both_charged_references(self):
+        data = congested_case()
+        data['lots'][1][4] = '2026-09-02'
+        start = parse_date(data['meta']['start'])
+        end = start + 4 * DAY
+        for q, accepted in ((75, True), (65, False)):
+            with self.subTest(candidate_q=q):
+                def simulate(_data, options, policy):
+                    bias = policy.get('productBias', {}).get('Q', 0) if policy else 0
+                    monthly, whole = 3, 4
+                    predicted = (100, 40, 50) if policy else (75, 35, 40)
+                    if policy and 'monthEndLotCredits' in policy:
+                        self.assertEqual(policy['monthEndLotCredits'], {'Q-1': 0.10})
+                        self.assertEqual(policy['lateRecipeAffinityFrom'], end - 2 * DAY)
+                        self.assertEqual(policy['closingRecipeAffinityFrom'], end - DAY)
+                        self.assertEqual(policy['closingRecipeAffinity'], 0.65)
+                        self.assertEqual(policy['postMonthRecipeAffinity'], 0.90)
+                        predicted, monthly, whole = (100, q, 50), 1, 3
+                    elif bias == -0.50:
+                        predicted = (95, 75, 50)
+                    elif policy and policy.get('lotBias'):
+                        predicted, monthly, whole = (100, 55, 50), 2, 3
+                    elif bias == -0.25:
+                        predicted = (100, 50, 50)
+                    return {
+                        'start': start, 'monthEnd': end,
+                        'productStats': [{'ppn': ppn, 'predicted': n, 'mps': 100, 'rate': n / 100}
+                                         for ppn, n in zip('PQR', predicted)],
+                        'lots': [{'key': 'P-1', 'prod': 'P', 'wafer': 25, 'complete': start + DAY,
+                                  'release': '2026-09-01', 'routeTasks': [
+                                      {'opIndex': 0, 'step': 'CP1', 'start': start,
+                                       'blockStart': start, 'end': start + DAY}]},
+                                 {'key': 'Q-1', 'prod': 'Q', 'wafer': 25, 'complete': end + 4 * DAY,
+                                  'release': '2026-09-02', 'routeTasks': [
+                                      {'opIndex': 0, 'step': 'CP1', 'start': end + DAY,
+                                       'blockStart': end + DAY, 'end': end + 4 * DAY}]}],
+                        'metrics': {'totalWafers': 300, 'completedWafers': sum(predicted),
+                                    'minProductRate': min(predicted) / 100,
+                                    'meanProductRate': sum(predicted) / 300, 'unscheduledLots': 0,
+                                    'completedMonth': 1, 'changeovers': monthly,
+                                    'preparationWindowMinutes': 0},
+                        'machines': [{'initialRecipe': 'A', 'initialCard': 'C', 'wip': [], 'tasks': [
+                            {'start': (start if index <= monthly else end) + index,
+                             'recipe': 'AB'[index % 2], 'card': 'C', 'setup': 0,
+                             'setupCategory': 'recipe-only' if index else 'unchanged'}
+                            for index in range(whole + 1)]}],
+                    }
+                opts = {'evaluationBudget': 15, 'gaDualReference': True, 'gaMonthEndRefinement': True,
+                        'gaMonthEndCrossPolicy': True}
+                result = search_schedules(data, opts, [0], simulate)
+                opt = result['optimization']
+                self.assertEqual((opt['evaluations'], opt['decodes']), (15, 16))
+                self.assertEqual([trial['phase'] for trial in result['trials'][-2:]],
+                                 ['ga-month-end-reference', 'ga-month-end-cross-policy'])
+                compare = opt['monthEndComparison']
+                self.assertTrue(compare['referenceTrial'] < 14)
+                self.assertIsNone(compare['rejection'])
+                self.assertEqual(compare['additionalReference']['referenceTrial'], 14)
+                self.assertEqual(compare['additionalReference']['decreasedProducts'], int(not accepted))
+                self.assertEqual(compare['selected'], accepted)
+                self.assertEqual(opt['selectedTrial'], 15 if accepted else compare['referenceTrial'])
+
     def test_options_are_bounded_and_explicit_window_is_respected(self):
         result = run(congested_case(), {'algorithm': 'search', 'bakeWindowHours': 4, 'searchIterations': 2})
         self.assertEqual({t['bakeWindowHours'] for t in result['trials']}, {4})
         self.assertLessEqual(result['optimization']['evaluations'], 6)
         for options in ({'algorithm': 'invalid'}, {'searchIterations': -1}, {'gaRefinement': 1},
                         {'gaDeliveryProtection': 1}, {'gaDualReference': 1}, {'gaDualReference': True},
+                        {'gaMonthEndRefinement': 1}, {'gaMonthEndRefinement': True},
+                        {'gaMonthEndCrossPolicy': 1}, {'gaMonthEndCrossPolicy': True, 'evaluationBudget': 15},
+                        {'gaMonthEndRefinement': True, 'evaluationBudget': 13, 'gaRefinement': False},
                         {'searchIterations': True}, {'searchIterations': 33},
                         {'bakeWindowHours': float('nan')}, {'bakeWindowHours': -1},
                         {'bakeWindowHours': list(range(9))}):

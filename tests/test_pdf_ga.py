@@ -158,6 +158,23 @@ class PdfRulesTests(unittest.TestCase):
         self.assertFalse(next_op[0])
         self.assertNotEqual(earlier[1], next_op[1])
 
+    def test_reference_tail_adjusts_score_without_replacing_feasibility_or_cache(self):
+        day = 24 * HOUR
+        lot = {'index': 0, 'ops': [['CP1', 'R', 5]], 'remainingMs': [day],
+               'monthEnd': 30 * day, 'fairRank': 0.5, 'prod': 'P', 'id': 'L', 'key': 'L'}
+        policy = {'workWeight': 0, 'tailWeight': 0}
+        tails = {('L', 0): 3 * day}
+        before = _dispatch_key(lot, 28 * day, policy, 30 * day)
+        urgent = _dispatch_key(lot, 28 * day, policy, 30 * day, tails)
+        latest = _dispatch_key(lot, 30 * day, policy, 30 * day, tails)
+        missing = _dispatch_key(lot, 28 * day, policy, 30 * day, {})
+        self.assertEqual(before[:2], (False, 0.5))
+        self.assertEqual(urgent[:2], (False, -0.25))
+        self.assertEqual(latest[:2], (True, -0.5))
+        self.assertEqual(missing[:2], (False, 0.65))
+        self.assertEqual(urgent[2:], before[2:])
+        self.assertEqual(_dispatch_key(lot, 28 * day, policy, 30 * day), before)
+
     def test_ga_normal_entry_decodes_offspring_and_is_reproducible(self):
         data = single_machine_case(4)
         data['recipes'].append({'recipe': 'R-X2', 'cards': ['C1']})

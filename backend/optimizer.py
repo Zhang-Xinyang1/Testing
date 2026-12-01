@@ -12,6 +12,9 @@ from genetic import evolve, schedule_feedback
 from input_rules import parse_datetime
 
 
+DAY_MS = 24 * 60 * 60 * 1000
+
+
 POLICIES = (
     {'name': 'balanced', 'workWeight': 0.20, 'tailWeight': 0.5},
     {'name': 'long-route', 'workWeight': 0.40, 'tailWeight': 1.0},
@@ -118,13 +121,79 @@ def _compare_delivery(reference, candidate, reference_trial, phase):
     }
 
 
+def _has_staggered_releases(start, releases):
+    first = None
+    for release in releases:
+        instant = max(start, parse_datetime(release).timestamp() * 1000)
+        if first is None:
+            first = instant
+        elif instant != first:
+            return True
+    return False
+
+
+def _delivery_shortfalls(reference, alternative):
+    predicted = {p['ppn']: p['predicted'] for p in reference['productStats']}
+    return {p['ppn']: p['predicted'] - predicted[p['ppn']]
+            for p in alternative['productStats'] if p['predicted'] > predicted[p['ppn']]}
+
+
+def _late_lot_credits(reference, shortfalls):
+    candidates = {}
+    cutoff = reference['monthEnd']
+    for lot in reference['lots']:
+        complete = lot['complete']
+        if lot['prod'] in shortfalls and complete is not None and math.isfinite(complete) and complete >= cutoff:
+            candidates.setdefault(lot['prod'], []).append(lot)
+    credits = {}
+    for ppn, quantity in shortfalls.items():
+        lots = candidates.get(ppn, [])
+        while quantity > 0 and lots:
+            index = min(range(len(lots)), key=lambda i: (
+                max(quantity - lots[i]['wafer'], 0), abs(quantity - lots[i]['wafer']),
+                lots[i]['complete'], lots[i]['key']))
+            lot = lots.pop(index)
+            late_days = (lot['complete'] - cutoff) / DAY_MS
+            credits[lot['key']] = 0.10 * min(2, late_days / 4)
+            quantity -= lot['wafer']
+    return credits
+
+
+def _month_end_policy(reference, parent, alternative=None):
+    month_end = reference['monthEnd']
+    affinity = parent.get('recipeAffinity', 0)
+    if alternative is None:
+        qualifying = (lot for lot in reference['lots']
+                      if lot['complete'] is not None and lot['complete'] <= month_end + 3 * DAY_MS)
+        profile = {'lateRecipeAffinity': min(0.99, round(affinity + 0.10, 2))}
+        days, fraction = 7, 4
+    else:
+        credits = _late_lot_credits(reference, _delivery_shortfalls(reference, alternative))
+        qualifying = (lot for lot in reference['lots']
+                      if lot['complete'] is not None and (lot['complete'] < month_end or lot['key'] in credits))
+        closing_start = month_end - min((month_end - reference['start']) / 4, 3 * DAY_MS)
+        profile = {'lateRecipeAffinity': affinity, 'postMonthRecipeAffinity': max(affinity, 0.90),
+                   'closingRecipeAffinity': max(affinity, 0.65), 'closingRecipeAffinityFrom': closing_start,
+                   'monthEndLotCredits': credits}
+        days, fraction = 14, 2
+    tails = {(lot['key'], task['opIndex']): lot['complete'] - task.get('blockStart', task['start'])
+             for lot in qualifying for task in lot['routeTasks']}
+    if not tails:
+        return None
+    start = month_end - min((month_end - reference['start']) / fraction, days * DAY_MS)
+    return dict(parent, **profile, monthEndRouteTailMs=tails, lateRecipeAffinityFrom=start)
+
+
 def _delivery_rejection(comparison):
     if (comparison['decreasedProducts'] or
             comparison['candidateWafers'] < comparison['referenceWafers']):
         return 'delivery-decreased'
     if comparison['candidateUnscheduledLots'] > comparison['referenceUnscheduledLots']:
         return 'unscheduled-lots-increased'
-    if comparison['candidateChangeovers'] >= comparison['referenceChangeovers']:
+    gain = (comparison['phase'] in ('ga-month-end', 'ga-month-end-cross-policy') and
+            comparison['candidateWafers'] > comparison['referenceWafers'])
+    if (comparison['candidateChangeovers'] > comparison['referenceChangeovers'] or
+            (comparison['candidateChangeovers'] == comparison['referenceChangeovers'] and not gain)):
         return 'no-monthly-changeover-improvement'
     if comparison['candidateWholeScheduleChangeovers'] > comparison['referenceWholeScheduleChangeovers']:
         return 'whole-schedule-changeovers-increased'
@@ -158,6 +227,18 @@ def search_schedules(data, options, windows, simulate):
         raise ValueError('gaDualReference 必须为布尔值')
     if algorithm == 'ga' and dual_reference and budget < 13:
         raise ValueError('双参考交付保护须分配至少 13 个候选')
+    month_end_refinement = options.get('gaMonthEndRefinement', False)
+    if type(month_end_refinement) is not bool:
+        raise ValueError('gaMonthEndRefinement 必须为布尔值')
+    if algorithm == 'ga' and month_end_refinement and budget < (14 if dual_reference else 13):
+        raise ValueError('GA 月末交付试排须分配至少 13 个候选，双参考模式至少 14 个')
+    cross_policy = options.get('gaMonthEndCrossPolicy', False)
+    if type(cross_policy) is not bool:
+        raise ValueError('gaMonthEndCrossPolicy 必须为布尔值')
+    if algorithm == 'ga' and cross_policy and (not dual_reference or not month_end_refinement or budget < 15):
+        raise ValueError('GA 月末双策略须开启双参考与月末交付试排，并分配至少 15 个候选')
+    if algorithm == 'ga' and month_end_refinement and (not refine or not protect_delivery):
+        raise ValueError('GA 月末交付试排须开启 GA 微调与交付保护')
     recipe_optimization = options.get('recipeOptimization', True)
     if type(recipe_optimization) is not bool:
         raise ValueError('recipeOptimization 必须为布尔值')
@@ -165,16 +246,27 @@ def search_schedules(data, options, windows, simulate):
                    recipeOptimization=recipe_optimization)
     best, best_policy, best_window, best_score = None, None, windows[0], None
     trials, seen = [], set()
-    best_trial, delivery_comparison = None, None
+    best_trial, delivery_comparison, month_end_comparison = None, None, None
+    delivery_parent = None
+    reserve_month_end = (algorithm == 'ga' and month_end_refinement
+                         and _has_staggered_releases(
+                             parse_datetime(data['meta']['start']).timestamp() * 1000,
+                             (lot[4] for lot in (data.get('lots') or []))))
 
     def evaluate(window, policy, phase, move='', generation=None, references=()):
-        nonlocal best, best_policy, best_window, best_score, best_trial, delivery_comparison
+        nonlocal best, best_policy, best_window, best_score, best_trial
+        nonlocal delivery_comparison, month_end_comparison
         if len(trials) >= budget:
             return None
         # Identity excludes the human-readable name; equal neighbors are not rerun.
         identity = (window, None if policy is None else (
             policy['workWeight'], policy['tailWeight'], policy.get('recipeAffinity', 0),
             policy.get('stageWeight', 0), policy.get('holdHours', 0), policy.get('matchTolerance'),
+            policy.get('lateRecipeAffinity'), policy.get('lateRecipeAffinityFrom'),
+            policy.get('postMonthRecipeAffinity'),
+            policy.get('closingRecipeAffinity'), policy.get('closingRecipeAffinityFrom'),
+            tuple(sorted(policy.get('monthEndLotCredits', {}).items())),
+            tuple(sorted(policy.get('monthEndRouteTailMs', {}).items())),
             tuple(sorted(policy.get('productBias', {}).items())),
             tuple(sorted(policy.get('lotBias', {}).items())),
             tuple(sorted(policy.get('recipeBias', {}).items())),
@@ -184,7 +276,7 @@ def search_schedules(data, options, windows, simulate):
         seen.add(identity)
         result = simulate(data, dict(options, bakeWindowHours=window, explainChanges=False), policy)
         score = objective(result)
-        accepted = phase != 'ga-reference' and (best_score is None or score > best_score)
+        accepted = phase not in ('ga-reference', 'ga-month-end-reference') and (best_score is None or score > best_score)
         if references:
             comparisons = [_compare_delivery(reference, result, number, phase)
                            for reference, number in references]
@@ -193,11 +285,24 @@ def search_schedules(data, options, windows, simulate):
             accepted = accepted and not any(item['rejection'] for item in comparisons)
             for comparison in comparisons:
                 comparison.update(candidateTrial=len(trials) + 1, selected=accepted)
-            delivery_comparison = comparisons[0]
-            delivery_comparison['selectionRejection'] = 'objective' if (
+            comparison = comparisons[0]
+            comparison['selectionRejection'] = 'objective' if (
                 not accepted and not any(item['rejection'] for item in comparisons)) else None
             if len(comparisons) > 1:
-                delivery_comparison['additionalReference'] = comparisons[1]
+                comparison['additionalReference'] = comparisons[1]
+            if phase in ('ga-month-end', 'ga-month-end-cross-policy'):
+                comparison['recipeAffinityFrom'] = policy['lateRecipeAffinityFrom']
+                comparison['referenceRecipeAffinity'] = best_policy.get('recipeAffinity', 0)
+                comparison['candidateLateRecipeAffinity'] = policy['lateRecipeAffinity']
+                comparison['referenceOperationCount'] = len(policy['monthEndRouteTailMs'])
+                if 'monthEndLotCredits' in policy:
+                    comparison['additionalLotCount'] = len(policy['monthEndLotCredits'])
+                    comparison['closingRecipeAffinityFrom'] = policy['closingRecipeAffinityFrom']
+                    comparison['closingRecipeAffinity'] = policy['closingRecipeAffinity']
+                    comparison['postMonthRecipeAffinity'] = policy['postMonthRecipeAffinity']
+                month_end_comparison = comparison
+            else:
+                delivery_comparison = comparison
         elif protect_delivery and phase == 'ga-refinement' and best is not None:
             comparison = _compare_delivery(best, result, best_trial, phase)
             joint_regression = (comparison['candidateWafers'] < comparison['referenceWafers'] and
@@ -216,6 +321,7 @@ def search_schedules(data, options, windows, simulate):
         return score, feedback, result
 
     def evaluate_delivery_candidate(generation, remaining, proposed):
+        nonlocal delivery_parent
         if remaining == 2 and (not dual_reference or proposed is None):
             return 0
         reference, number, policy, window = best, best_trial, best_policy, best_window
@@ -227,11 +333,11 @@ def search_schedules(data, options, windows, simulate):
         late = [lot for lot in reference['lots']
                 if lot['complete'] is not None and math.isfinite(lot['complete'])
                 and lot['complete'] >= reference['monthEnd']]
-        release_times = {max(reference['start'], parse_datetime(lot['release']).timestamp() * 1000)
-                         for lot in reference['lots']}
-        if not late or len(release_times) < 2:
+        if not late or not _has_staggered_releases(reference['start'],
+                                                   (lot['release'] for lot in reference['lots'])):
             return 0
 
+        delivery_parent = policy, window
         references = [(reference, number)]
         started = len(trials)
         shortage = {}
@@ -269,9 +375,39 @@ def search_schedules(data, options, windows, simulate):
     baseline = summary(best)
     convergence = []
     if algorithm == 'ga':
-        convergence = evolve(data, windows, seed, population, budget - len(trials), evaluate,
+        reserved = (2 if cross_policy else 1) if reserve_month_end else 0
+        ga_budget = budget - reserved
+        convergence = evolve(data, windows, seed, population, ga_budget - len(trials), evaluate,
                              refine=refine,
                              delivery_candidate=evaluate_delivery_candidate if protect_delivery else None)
+        if reserve_month_end and best_policy and best['metrics']['changeovers']:
+            affinity = best_policy.get('recipeAffinity', 0)
+            if 0 <= affinity < 1:
+                reference, number, parent, window = best, best_trial, best_policy, best_window
+                references = [(reference, number)]
+                alternative = None
+                if cross_policy and delivery_parent:
+                    comparison_parent, comparison_window = delivery_parent
+                    bias = dict(comparison_parent.get('productBias', {}))
+                    raised = [ppn for ppn, weight in bias.items() if weight < 0]
+                    weak = schedule_feedback(reference).weak_products
+                    if raised or weak:
+                        ppn = min(raised, key=lambda product: (bias[product], product)) if raised else weak[0]
+                        original_bias = bias.get(ppn, 0)
+                        # If GA already decoded this policy, try one stronger distinct reference.
+                        for adjustment in (0.25, 0.50):
+                            bias[ppn] = round(original_bias - adjustment, 2)
+                            comparison_policy = dict(comparison_parent, productBias=bias)
+                            evaluated = evaluate(comparison_window, comparison_policy, 'ga-month-end-reference',
+                                                 'raise-reference-product:' + ppn)
+                            if evaluated is not None:
+                                _, _, alternative = evaluated
+                                references.append((alternative, len(trials)))
+                                break
+                candidate = _month_end_policy(reference, parent, alternative)
+                if candidate is not None:
+                    phase = 'ga-month-end-cross-policy' if alternative is not None else 'ga-month-end'
+                    evaluate(window, candidate, phase, 'prioritize-reference-route-tail', references=references)
     if algorithm == 'search':
         cp_recipes = {op[1] for route in data.get('flows', {}).values()
                       for op in route if op[0].startswith('CP')}
@@ -314,15 +450,19 @@ def search_schedules(data, options, windows, simulate):
     if objective(selected) != best_score:
         raise AssertionError('诊断回放与所选候选评分不一致')
     parameters = copy.deepcopy(best_policy)
-    if parameters and 'operationBias' in parameters:
-        parameters['operationBias'] = [[*key, weight] for key, weight in parameters['operationBias'].items()]
+    for keyed_parameter in ('operationBias', 'monthEndRouteTailMs'):
+        if parameters and keyed_parameter in parameters:
+            parameters[keyed_parameter] = [[*key, value] for key, value in parameters[keyed_parameter].items()]
     best = selected
     best['trials'] = trials
     best['optimization'] = {
-        'algorithm': algorithm, 'version': 6,
+        'algorithm': algorithm, 'version': 7,
         'gaDeliveryProtection': protect_delivery if algorithm == 'ga' else None,
         'gaDualReference': dual_reference if algorithm == 'ga' else None,
         'deliveryComparison': delivery_comparison,
+        'gaMonthEndRefinement': month_end_refinement if algorithm == 'ga' else None,
+        'monthEndComparison': month_end_comparison,
+        'gaMonthEndCrossPolicy': cross_policy if algorithm == 'ga' else None,
         'gaRefinement': refine if algorithm == 'ga' else None,
         'objective': 'leximin-attainment, wafers, scheduled-lots, changeovers, preparation-time, makespan',
         'evaluations': len(trials), 'decodes': len(trials) + 1, 'evaluationBudget': budget,
