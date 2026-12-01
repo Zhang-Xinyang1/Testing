@@ -105,7 +105,8 @@
         'cp-cross-platform-second-round': '第二轮跨机型联合移机',
         'cp-same-machine-merge': '同机同配方同针卡跨段合并',
         'cp1-deadline-refinement': 'CP1 最晚完工试排',
-        'lot-delivery-bottleneck-repair': '欠产批工序瓶颈联合修复'
+        'lot-delivery-bottleneck-repair': '欠产批工序瓶颈联合修复',
+        'lot-suffix-card-repair': '后缀时段与针卡联合修复'
       }[opt.selectedPlanStage];
       if (selectedStage) html += '<div class="note-card">最终采用至 ' + esc(selectedStage) + '。</div>';
       if (opt.deliveryComparison) html += deliveryComparison(opt.deliveryComparison, opt.selectedTrial);
@@ -166,7 +167,8 @@
       html += cpGraphStage('第二轮跨机型联合移机', secondRound);
       html += cpGraphStage('同机同配方同针卡跨段合并', merge);
       html += cpGraphStage('CP1 最晚完工试排', deadline);
-      html += cpGraphStage('欠产批工序瓶颈联合修复', deliveryRepair);
+      html += cpGraphStage(deliveryRepair && deliveryRepair.solutionStage === 'lot-suffix-card-repair' ?
+        '后缀时段与针卡联合修复' : '欠产批工序瓶颈联合修复', deliveryRepair);
       if (opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
         html += '<div class="note-card">月末交付沿用常规 GA 的全部候选。分配预算时的领先方案尚无已验收的定向产品微调。</div>';
       }
@@ -213,6 +215,7 @@
     }
     var chosen = stage.move && (stage.move.moved || (stage.move.adjustments || []).map(function (row) {
       if (row.batchId) return {lot: row.batchId, step: row.step + (row.chamber ? ' · ' + row.chamber : '')};
+      if (row.action === 'reuse-successor-card') return {lot: row.lotId, step: row.step + ' ' + row.fromCard + ' → ' + row.toCard};
       return {lot: row.lotId, step: row.step};
     }));
     if (chosen && !chosen.length && stage.move.lotId) chosen = [{lot: stage.move.lotId, step: 'CP1'}];

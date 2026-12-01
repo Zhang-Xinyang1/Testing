@@ -35,6 +35,11 @@ class ProductionImportTests(unittest.TestCase):
             self.assertEqual(data['lots'][0][:5], ['MES000123', 'PROD1', 'CP-A', 3, day])
             self.assertEqual(data['meta']['lotSizing'], 'actual')
             self.assertEqual(data['planIssues'], [])
+            self.assertEqual(data['cardType']['CARD1'], 'CP-A')
+            self.assertNotIn('explicitCardTypes', data)
+            config['scheduling'] = {'cardType': {'CARD1': 'CP-B'}}
+            declared = server_core.build_payload(config=config)
+            self.assertEqual(declared['explicitCardTypes'], {'CARD1': 'CP-B'})
 
     def test_production_index_validates_script_and_stylesheet_archive_entries(self):
         html = b'<link rel="stylesheet" href="assets/styles.css">\r\n<script src="assets/main.js"></script>\r\n'
@@ -55,6 +60,7 @@ class ProductionImportTests(unittest.TestCase):
         self.assertEqual((settings['algorithm'], settings['seed'], settings['evaluationBudget']), ('ga', 73129, 16))
         self.assertTrue(settings['gaCp1DeadlineRefinement'])
         self.assertTrue(settings['gaLotDeliveryRepair'])
+        self.assertTrue(settings['gaLotSuffixCardRepair'])
 
 
 if __name__ == '__main__':

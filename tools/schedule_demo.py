@@ -47,6 +47,8 @@ def main():
                         help='试排按最晚完工时刻提前 CP1')
     parser.add_argument('--ga-lot-delivery-repair', action='store_true',
                         help='在已采用方案上联合试排欠产批和实际下游瓶颈')
+    parser.add_argument('--ga-lot-suffix-card-repair', action='store_true',
+                        help='用交付修复的剩余工序图预算，试排后缀、受影响批与合法针卡')
     parser.add_argument('--ga-month-end-baseline-budget', type=int,
                         help='先完整运行指定候选数的参考 GA，再用总预算剩余名额试排')
     parser.add_argument('--changeovers-output', type=Path, help='换线诊断 JSON 导出')
@@ -79,7 +81,8 @@ def main():
                            'gaCpCrossPlatformBudget': args.ga_cp_cross_platform_budget,
                            'gaCpIterativeRefinement': args.ga_cp_iterative_refinement,
                            'gaCp1DeadlineRefinement': args.ga_cp1_deadline_refinement,
-                           'gaLotDeliveryRepair': args.ga_lot_delivery_repair,
+                           'gaLotDeliveryRepair': args.ga_lot_delivery_repair or args.ga_lot_suffix_card_repair,
+                           'gaLotSuffixCardRepair': args.ga_lot_suffix_card_repair,
                            'gaMonthEndBaselineBudget': args.ga_month_end_baseline_budget}
                 if args.no_ga_cp_start_refinement:
                     options['gaCpStartRefinement'] = False

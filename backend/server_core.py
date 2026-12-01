@@ -20,7 +20,7 @@ PRODUCTION_OPTIONS = {
     'gaCpReassignment': True, 'gaCpBlocks': True, 'gaCpStartRefinement': True,
     'gaCpCrossPlatformExchange': True, 'gaCpCrossPlatformBudget': 900,
     'gaCpIterativeRefinement': True, 'gaCp1DeadlineRefinement': True,
-    'gaLotDeliveryRepair': True,
+    'gaLotDeliveryRepair': True, 'gaLotSuffixCardRepair': True,
 }
 
 
@@ -409,12 +409,14 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
         return r.get(field('params', key, default), default)
 
     platform_type = {}
+    explicit_card_types = {}
     for r in params:
         cat, par = str(pget(r, 'category')), str(pget(r, 'parameter'))
         if cat == '映射' and par == 'Platform对应TYPE':
             platform_type[str(pget(r, 'object'))] = str(pget(r, 'value'))
         if cat == '资源' and par == '物理针卡对应TYPE':
-            card_type[str(pget(r, 'object'))] = str(pget(r, 'value'))
+            card = str(pget(r, 'object'))
+            card_type[card] = explicit_card_types[card] = str(pget(r, 'value'))
     for machine in eqp:
         if 'OVEN' not in machine['type'].upper():
             platform_type[machine['type']] = machine['type']
@@ -510,6 +512,10 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
     for key in ('eqp', 'pm', 'borrow', 'platformType', 'cardType', 'cardSetupMinutes'):
         if key in overrides:
             payload[key] = overrides[key]
+    if 'cardType' in overrides:
+        explicit_card_types.update(overrides['cardType'])
+    if explicit_card_types:
+        payload['explicitCardTypes'] = explicit_card_types
     _, wip_rows = rows_of('wip')
     wip = [{key: get(r, 'wip', key, '') for key in ('lotId', 'lotKey', 'eqp', 'chamber', 'card', 'recipe', 'step', 'start', 'end')} for r in wip_rows]
     payload['wip'] = overrides.get('wip', wip)

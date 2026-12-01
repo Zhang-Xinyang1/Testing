@@ -55,6 +55,12 @@ def normalize_identifiers(data):
             result['bakeResources']['ids'] = [identifier(v) for v in data['bakeResources']['ids']]
     if 'cardType' in data:
         result['cardType'] = {identifier(k): identifier(v) for k, v in data['cardType'].items()}
+    if 'explicitCardTypes' in data:
+        settings = data['explicitCardTypes']
+        if not isinstance(settings, dict) or any(not isinstance(k, str) or not isinstance(v, str) or
+                                                not k.strip() or not v.strip() for k,v in settings.items()):
+            raise ValueError('明确针卡 TYPE 须按针卡型号和非空 TYPE 设置')
+        result['explicitCardTypes'] = {identifier(k): identifier(v) for k,v in settings.items()}
     if 'cardSetupMinutes' in data:
         settings = data['cardSetupMinutes']
         if not isinstance(settings, dict):

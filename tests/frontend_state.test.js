@@ -349,4 +349,10 @@ test('the MPS view and download identify exact bottleneck repair operations', ()
   const oven = exported.optimization.lotDeliveryRepair.move.adjustments[2];
   assert.deepEqual([oven.batchId, oven.chamber, oven.lotId, oven.lotKey, oven.opIndex],
     ['B-1', 'OVEN-1', 'LOT-1', 'source-1', 2]);
+  repair.move.adjustments.push({action: 'reuse-successor-card', lotId: 'LOT-2', step: 'CP3', fromCard: 'T17', toCard: 'T19'});
+  repair.solutionStage = 'lot-suffix-card-repair';
+  app.state.result.optimization.selectedPlanStage = repair.solutionStage;
+  app.renderMps();
+  assert.match(view.innerHTML, /最终采用至 后缀时段与针卡联合修复/);
+  assert.match(view.innerHTML, /LOT-2 CP3 T17 → T19/);
 });

@@ -11,6 +11,7 @@ from cp_reassignment import ScheduleGraph
 from late_route_repair import LateRouteRepair
 from lot_delivery_repair import RepairSearch, Slot, repair_lot_delivery
 from scheduler import HOUR, MIN, gap, parse_date
+from suffix_card_repair import SuffixCardRepair
 
 
 def example(hours):
@@ -41,6 +42,30 @@ def add_lot(ctx, *tasks):
 
 
 class CpDeliveryTests(unittest.TestCase):
+    def test_reuse_follows_actual_successor_and_respects_explicit_card_type(self):
+        ctx = example(24)
+        start = ctx['start']
+        ctx['machines'][0]['initialCard'] = 'INSTALLED'
+        first = cp(ctx, 'run', 'CP1', 0, start, HOUR)
+        next_task = cp(ctx, 'next', 'CP1', 0, first['end'], HOUR, 'Y')
+        next_task['card'] = 'FOLLOWING'
+        add_lot(ctx, first)
+        add_lot(ctx, next_task)
+        ctx['recipeCards'] = {'R': ['R1', 'FOLLOWING'], 'Y': ['FOLLOWING']}
+        ctx['data']['cardType'] = {'FOLLOWING': 'B'}
+        graph = ScheduleGraph(ctx, gap)
+        repair = SuffixCardRepair(RepairSearch(graph, graph.calculate(), 30))
+
+        edit, = repair.card_edits(0, {1})
+        self.assertEqual((edit.nodes, edit.card, edit.saving), ((0,), 'FOLLOWING', 2 * HOUR))
+        self.assertEqual(list(repair.card_edits(0, {0})), [])
+        for declaration, viable in [('B', False), ('A', True), ('共享类型', True)]:
+            with self.subTest(declaration=declaration):
+                ctx['data']['explicitCardTypes'] = {'FOLLOWING': declaration}
+                self.assertEqual(bool(list(repair.card_edits(0, {1}))), viable)
+        ctx['recipeCards']['R'] = ['R1']
+        self.assertEqual(list(repair.card_edits(0, {1})), [])
+
     def test_lot_repair_can_move_a_downstream_bottleneck_without_moving_cp1(self):
         ctx = example(12)
         start = ctx['start']

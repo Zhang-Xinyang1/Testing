@@ -352,7 +352,7 @@ class RepairSearch:
                 and plan.span <= self.reference.span and self.last_resource_end(plan) <= self.resource_end)
 
 
-def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET, continue_route=True):
+def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET, continue_route=True, suffix_card=False):
     started = time.perf_counter()
     report = {'applied': False, 'graphEvaluations': 0, 'calibrationEvaluations': 0, 'extraFullDecodes': 0}
     if not ctx['lots'] or any(not math.isfinite(lot['complete']) or not lot['routeTasks'] for lot in ctx['lots']):
@@ -387,15 +387,31 @@ def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET, continue_route=True)
         from late_route_repair import LateRouteRepair
 
         search.report['routeContinuation'] = LateRouteRepair(search).run()
+    suffix = None
+    if suffix_card and search.best is None:
+        from suffix_card_repair import SuffixCardRepair
+
+        suffix, search.report['suffixCardRepair'] = SuffixCardRepair(search).run()
     report.update(search.report, evaluationBudget=cap, graphEvaluationsByPhase=dict(search.evaluations),
                   rejected=dict(search.rejected), protectedSwitchOnly=search.switch_only,
                   graphEvaluationMs=round(1000 * search.graph_seconds, 2),
                   candidateGenerationAndScoringMs=max(0, round(_elapsed(search_started) - 1000 * search.graph_seconds, 2)))
-    if search.best is None:
+    if search.best is None and suffix is None:
         return dict(report, skipReason='no-protected-delivery-gain', runtimeMs=_elapsed(started))
-    _, winner, moves, new_last, root = search.best
-    for edit in moves:
+    if suffix is None:
+        _, winner, moves, new_last, root = search.best
+        for edit in moves:
+            _apply_edit(graph, edit)
+        adjustments = [edit.detail for edit in moves]
+    else:
+        root, winner, edit, card, adjustments = suffix
         _apply_edit(graph, edit)
+        for key in card.nodes:
+            op = graph.operations[key]
+            op.task['card'] = card.card
+            graph.operations[key] = op._replace(state=(op.state[0], card.card))
+        new_last = max(winner.end[route[-1]] for _, route in graph.lot_routes)
+        report['solutionStage'] = 'lot-suffix-card-repair'
     old = {lot['key']: lot['complete'] for lot, _ in graph.lot_routes}
     graph.apply(winner)
     entered, exited = [], []
@@ -405,7 +421,7 @@ def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET, continue_route=True)
             group = entered if after < graph.cutoff else exited
             group.append({'lotKey': lot['key'], 'lotId': lot['id'], 'ppn': lot['prod'], 'wafer': lot['wafer'],
                           'oldComplete': before, 'complete': after})
-    report.update(applied=True, move={'lotId': search.lots[root]['id'], 'adjustments': [edit.detail for edit in moves]},
+    report.update(applied=True, move={'lotId': search.lots[root]['id'], 'adjustments': adjustments},
                   newMonthLots=entered, lostMonthLots=exited, deliveryGainsByPpn=dict(winner.completed - credited),
                   after=_metrics(winner.completed, winner.monthly, winner.whole, new_last, winner.span),
                   runtimeMs=_elapsed(started))

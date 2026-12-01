@@ -377,6 +377,9 @@ def search_schedules(data, options, windows, simulate):
     lot_delivery_repair = options.get('gaLotDeliveryRepair', False)
     if type(lot_delivery_repair) is not bool:
         raise ValueError('gaLotDeliveryRepair 须为布尔值')
+    lot_suffix_card = options.get('gaLotSuffixCardRepair', False)
+    if type(lot_suffix_card) is not bool or (algorithm == 'ga' and lot_suffix_card and not lot_delivery_repair):
+        raise ValueError('gaLotSuffixCardRepair 须为布尔值，并在 GA 中与交付修复一同启用')
     baseline_budget = options.get('gaMonthEndBaselineBudget')
     cross_policy_slots = 2 if cross_policy else 1
     month_end_slots = cross_policy_slots + int(polish)
@@ -723,6 +726,7 @@ def search_schedules(data, options, windows, simulate):
         'gaCpIterativeRefinement': cp_iterative if algorithm == 'ga' else None,
         'gaCp1DeadlineRefinement': cp1_deadline if algorithm == 'ga' else None,
         'gaLotDeliveryRepair': lot_delivery_repair if algorithm == 'ga' else None,
+        'gaLotSuffixCardRepair': lot_suffix_card if algorithm == 'ga' else None,
         'objective': 'leximin-attainment, wafers, scheduled-lots, changeovers, preparation-time, makespan',
         'evaluations': len(trials), 'decodes': len(trials) + 1, 'evaluationBudget': budget,
         'totalDecodes': len(trials) + 1 + (cp_start_report['extraDecodes'] if cp_start_report else 0),

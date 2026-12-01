@@ -1503,7 +1503,7 @@ def input_fingerprint(data):
         return value
 
     keys = ('mps', 'lots', 'flows', 'recipes', 'eqp', 'bakeResources', 'pm', 'borrow', 'wip',
-            'weekly', 'constraints', 'cardSetupMinutes', 'downtime', 'utilizationWindow',
+            'weekly', 'constraints', 'cardSetupMinutes', 'explicitCardTypes', 'downtime', 'utilizationWindow',
             'actuals', 'importDiagnostics')
     fingerprint = {key: data[key] for key in keys if key in data}
     fingerprint['period'] = [data['meta']['start'], data['meta']['days']]
@@ -1578,7 +1578,8 @@ def apply_cp_delivery_stages(incumbent, decoded, options):
         from lot_delivery_repair import repair_lot_delivery
 
         incumbent, _ = _apply_protected_cp_stage(
-            incumbent, decoded, 'lotDeliveryRepair', 'lot-delivery-bottleneck-repair', repair_lot_delivery)
+            incumbent, decoded, 'lotDeliveryRepair', 'lot-delivery-bottleneck-repair', repair_lot_delivery,
+            suffix_card=options.get('gaLotSuffixCardRepair', False))
     return incumbent
 
 
@@ -1624,7 +1625,7 @@ def _apply_protected_cp_stage(incumbent, decoded, report_key, stage, search, **s
         return incumbent, decoded
     report['after']['preparationWindowMinutes'] = improved['metrics']['preparationWindowMinutes']
     improved.update(optimization=optimization, trials=incumbent['trials'])
-    optimization.update(selected=summary(improved), selectedPlanStage=stage)
+    optimization.update(selected=summary(improved), selectedPlanStage=report.get('solutionStage', stage))
     return improved, working
 
 
