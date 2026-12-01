@@ -8,7 +8,6 @@ from typing import NamedTuple
 
 from cp_delivery import Edit, _apply_edit
 from cp_reassignment import DAY_MS, MINUTE_MS
-from platforms import split_platforms
 
 MAX_BOUND_POSITIONS = 120_000
 MAX_ROUTE_POSITIONS = 30_000
@@ -57,11 +56,6 @@ class SuffixCardRepair:
         self.rejected = Counter()
         self.routing_only = None
 
-    def card_allowed(self, card, resource):
-        declaration = self.graph.ctx['data'].get('explicitCardTypes', {}).get(card)
-        return (not declaration or declaration == '共享类型' or
-                self.graph.machines[resource]['type'] in split_platforms(declaration))
-
     def ready(self, key, chosen):
         return max(self.graph.release[key], max((chosen.get(left, self.slots[left]).end for left in self.incoming[key]), default=0))
 
@@ -105,7 +99,7 @@ class SuffixCardRepair:
             else:
                 earliest = inf
                 for res, machine in enumerate(g.machines):
-                    if not self.search.can_run(key, res) or not self.card_allowed(op.state[1], res):
+                    if not self.search.can_run(key, res):
                         continue
                     line = [self.slots[node] for node in g.chains[res] if g.operations[node].task['lotKey'] != root]
                     free, prior = self.anchor(res)
@@ -134,7 +128,7 @@ class SuffixCardRepair:
         g = self.graph
         op = g.operations[key]
         for res, machine in enumerate(g.machines):
-            if not self.search.can_run(key, res) or not self.card_allowed(op.state[1], res):
+            if not self.search.can_run(key, res):
                 continue
             placed = [slot for slot in chosen.values() if slot.resource == res and slot.node in removed]
             line = sorted((*fixed[res], *placed), key=lambda item: item.start)
@@ -241,7 +235,7 @@ class SuffixCardRepair:
             old = g.operations[run[0]].state
             new_state = g.operations[following[0]].state
             card_table = g.ctx['recipeCards']
-            if (following[0] in targets and self.card_allowed(new_state[1], resource) and old[1] != new_state[1]
+            if (following[0] in targets and g.card_allowed(new_state[1], resource) and old[1] != new_state[1]
                     and new_state[1] in card_table.get(old[0], ())
                     and new_state[1] in card_table.get(new_state[0], ())):
                 empty = not index and resource not in g.cp_anchors and g.initial_empty[g.machines[resource]['id']]
@@ -259,7 +253,7 @@ class SuffixCardRepair:
         ready = max(g.release[key], max((plan.end[p] for p in self.incoming[key]), default=0))
         proposals = []
         for res, machine in enumerate(g.machines):
-            if not self.search.can_run(key, res) or not self.card_allowed(op.state[1], res):
+            if not self.search.can_run(key, res):
                 continue
             line = [node for node in g.chains[res] if node != key]
             old_index = g.chains[res].index(key) if res == source else -1

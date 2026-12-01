@@ -54,7 +54,8 @@ class CpDeliveryTests(unittest.TestCase):
         ctx['recipeCards'] = {'R': ['R1', 'FOLLOWING'], 'Y': ['FOLLOWING']}
         ctx['data']['cardType'] = {'FOLLOWING': 'B'}
         graph = ScheduleGraph(ctx, gap)
-        repair = SuffixCardRepair(RepairSearch(graph, graph.calculate(), 30))
+        reference = graph.calculate()
+        repair = SuffixCardRepair(RepairSearch(graph, reference, 30))
 
         edit, = repair.card_edits(0, {1})
         self.assertEqual((edit.nodes, edit.card, edit.saving), ((0,), 'FOLLOWING', 2 * HOUR))
@@ -62,9 +63,25 @@ class CpDeliveryTests(unittest.TestCase):
         for declaration, viable in [('B', False), ('A', True), ('共享类型', True)]:
             with self.subTest(declaration=declaration):
                 ctx['data']['explicitCardTypes'] = {'FOLLOWING': declaration}
+                graph = ScheduleGraph(ctx, gap)
+                repair = SuffixCardRepair(RepairSearch(graph, reference, 30))
                 self.assertEqual(bool(list(repair.card_edits(0, {1}))), viable)
         ctx['recipeCards']['R'] = ['R1']
         self.assertEqual(list(repair.card_edits(0, {1})), [])
+
+    def test_graph_rejects_a_move_to_a_type_disallowed_by_the_explicit_card(self):
+        ctx = example(24)
+        ctx['data']['explicitCardTypes'] = {'R1': 'A'}
+        task = cp(ctx, 'target', 'CP1', 0, ctx['start'], HOUR)
+        add_lot(ctx, task)
+        ctx['machines'].append(dict(ctx['machines'][0], id='N', type='B', tasks=[]))
+        ctx['data']['eqp'].append({'id': 'N'})
+        graph = ScheduleGraph(ctx, gap)
+        self.assertIsNotNone(graph.calculate())
+        graph.chains[:] = [[], [0]]
+        graph.assigned[:] = [1]
+        self.assertIsNone(graph.calculate())
+        self.assertTrue(graph.card_type_conflict)
 
     def test_lot_repair_can_move_a_downstream_bottleneck_without_moving_cp1(self):
         ctx = example(12)

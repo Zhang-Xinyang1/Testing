@@ -7,6 +7,7 @@ from typing import NamedTuple
 
 from changeovers import CHANGE_TYPES, machine_changeovers, transition
 from input_rules import parse_datetime
+from platforms import card_type_allows, dedicated_card_types
 
 MINUTE_MS = 60_000
 DAY_MS = 24 * 60 * MINUTE_MS
@@ -98,6 +99,7 @@ class ScheduleGraph:
                 self.fixed_changes[count_idx] += machine['changeoverCount']
         self.initial_empty = {e['id']: e.get('cardEmpty', False) for e in ctx['data'].get('eqp', ())}
         self.banned = {(str(r['eqp']), str(r['recipe'])) for r in ctx['data'].get('constraints', ())}
+        self.card_types = dedicated_card_types(ctx['data'])
         self.operations, self.assigned, self.release, self.chains = [], [], [], []
         self.lot_routes = []
         self.edges = set()
@@ -172,6 +174,7 @@ class ScheduleGraph:
 
     def calculate(self):
         self.fixed_predecessor_conflict = False
+        self.card_type_conflict = False
         count = len(self.operations)
         remaining = self.indegree.copy()
         following = [-1] * count
@@ -181,6 +184,10 @@ class ScheduleGraph:
         for res, sequence in enumerate(self.chains):
             if not sequence:
                 continue
+            if self.card_types and res < len(self.machines) and any(
+                    not self.card_allowed(self.operations[key].state[1], res) for key in sequence):
+                self.card_type_conflict = True
+                return None
             for left, right in zip(sequence, sequence[1:]):
                 following[left] = right
                 remaining[right] += 1
@@ -263,7 +270,10 @@ class ScheduleGraph:
     def compatible(self, target, machine, state):
         dest = self.machines[target]
         return (target not in self.locked_cp and dest['type'] == machine['type'] and dest['available']
-                and (dest['id'], state[0]) not in self.banned)
+                and (dest['id'], state[0]) not in self.banned and self.card_allowed(state[1], target))
+
+    def card_allowed(self, card, resource):
+        return card_type_allows(self.card_types, card, self.machines[resource]['type'])
 
     def apply(self, solution):
         moves = []

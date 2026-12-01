@@ -1,3 +1,4 @@
+import copy
 import sys
 import tempfile
 import unittest
@@ -7,8 +8,10 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'backend'), str(ROOT / 'tools')]
 import server_core
+import server
 from build_case import write_workbook
 from build_production_package import check_assets
+from diagnostics import inspect_run
 
 
 class ProductionImportTests(unittest.TestCase):
@@ -61,6 +64,44 @@ class ProductionImportTests(unittest.TestCase):
         self.assertTrue(settings['gaCp1DeadlineRefinement'])
         self.assertTrue(settings['gaLotDeliveryRepair'])
         self.assertTrue(settings['gaLotSuffixCardRepair'])
+
+    def test_production_dispatch_and_diagnostics_enforce_explicit_card_type(self):
+        data = {
+            'meta': {'start': '2026-09-01', 'days': 30},
+            'mps': [{'ppn': 'P', 'platform': 'A', 'mps': 25}],
+            'eqp': [{'id': 'M1', 'type': 'A', 'status': 'RUN', 'card': '', 'cardEmpty': True},
+                    {'id': 'M2', 'type': 'B', 'status': 'RUN', 'card': 'C1'},
+                    {'id': 'OVEN-1', 'type': 'OVEN', 'status': 'RUN'}],
+            'recipes': [{'recipe': 'R', 'cards': ['C1', 'C2']}],
+            'flows': {'P': [['CP1', 'R', 10], ['BAKE', '210C24H', None], ['CP2', 'R', 20]]},
+            'lots': [['L0', 'P', 'A', 25, '2026-09-01', 'W1', '2026-09-07', '2026-10-01', 1]],
+            'pm': [], 'borrow': [], 'wip': [], 'weekly': [], 'constraints': [],
+            'bakeResources': {'machines': 1, 'chambers': 1, 'ids': ['OVEN-1']},
+            'cardType': {'C1': 'B'},
+        }
+
+        class Response:
+            def _json(self, payload, status=200):
+                return payload, status
+
+        with patch.object(server, 'production_mode', return_value=True):
+            old, status = server.Handler.schedule(Response(), {'data': data})
+            self.assertEqual(status, 200)
+            self.assertEqual({(task['machine'], task['card']) for task in old['result']['cpTasks']}, {('M1', 'C1')})
+            restricted = dict(data, explicitCardTypes={'C1': 'B'})
+            allowed, status = server.Handler.schedule(Response(), {'data': restricted})
+            self.assertEqual(status, 200)
+            self.assertEqual({(task['machine'], task['card']) for task in allowed['result']['cpTasks']}, {('M1', 'C2')})
+            self.assertNotIn('R08', {row['code'] for row in inspect_run({'input': restricted, 'result': allowed['result']})[0]})
+            findings, _ = inspect_run({'input': restricted, 'result': old['result']})
+            self.assertEqual(next(row for row in findings if row['code'] == 'R08')['count'], 2)
+            self.assertNotEqual(allowed['result']['changeovers']['inputSha256'], old['result']['changeovers']['inputSha256'])
+            missing = copy.deepcopy(restricted)
+            missing['recipes'][0]['cards'] = ['C1']
+            unscheduled, status = server.Handler.schedule(Response(), {'data': missing})
+            self.assertEqual(status, 200)
+            self.assertEqual(unscheduled['result']['cpTasks'], [])
+            self.assertIn('符合明确针卡 TYPE 声明', unscheduled['result']['lots'][0]['unscheduledReason'])
 
 
 if __name__ == '__main__':

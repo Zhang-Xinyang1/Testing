@@ -91,7 +91,7 @@ def _cp1_slots(graph, chains, times, row, budget, tier, has_delivery):
         if checks >= budget:
             break
         if (target in graph.locked_cp or not machine['available'] or machine['type'] not in lot['allowedTypes']
-                or (machine['id'], old['recipe']) in graph.banned):
+                or (machine['id'], old['recipe']) in graph.banned or not graph.card_allowed(op.state[1], target)):
             continue
         line = removed if target == source else chains[target]
         clocks = times[source][:old_index] + times[source][old_index+1:] if target == source else times[target]

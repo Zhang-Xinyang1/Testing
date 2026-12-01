@@ -15,7 +15,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from functools import cmp_to_key, lru_cache
-from platforms import normalize_platforms, split_platforms
+from platforms import card_type_allows, dedicated_card_types, normalize_platforms, split_platforms
 from input_rules import (
     base_ppn, flow_product, ordered_plans, parse_datetime, resolve_wip, row_key,
 )
@@ -534,6 +534,13 @@ def simulate(data, options, policy=None):
                 ctx['cardMap'][card_id] = card
             ctx['cardMap'][card_id]['recipes'][recipe['recipe']] = True
 
+    restrictions = dedicated_card_types(data)
+    recipe_cards_by_type = {
+        group: {recipe: [card for card in cards if card_type_allows(restrictions, card, group)]
+                for recipe,cards in ctx['recipeCards'].items()}
+        for group in ctx['eqpByType']
+    } if restrictions else {}
+
     plan_issues = place_plans(ctx)
     if plan_issues:
         raise ValueError('；'.join(plan_issues))
@@ -597,7 +604,7 @@ def simulate(data, options, policy=None):
                     continue
                 ok = True
                 for op in cp_ops:
-                    cards = ctx['recipeCards'].get(op[1])
+                    cards = recipe_cards_by_type.get(group, ctx['recipeCards']).get(op[1])
                     if not cards or not any(
                             m['available'] and m['type'] == group
                             and (m['id'] + '|' + str(op[1])) not in forbidden
@@ -613,12 +620,14 @@ def simulate(data, options, policy=None):
             # group capable of the *whole* route rejects valid cross-group lots.
             feasible = all(ctx['recipeCards'].get(op[1]) and any(
                 m['available'] and m['type'] in allowed
+                and (not restrictions or recipe_cards_by_type[m['type']].get(op[1]))
                 and (m['id'] + '|' + str(op[1])) not in forbidden
                 for m in ctx['machines']) for op in cp_ops)
         else:
             feasible = not cp_ops or bool(usable)
         if not ops or not feasible:
-            lot['unscheduledReason'] = '路线缺失或没有 RUN/兼容/非禁加工机台'
+            lot['unscheduledReason'] = ('缺少路线或无兼容机台及符合明确针卡 TYPE 声明的组合' if restrictions else
+                                        '路线缺失或没有 RUN/兼容/非禁加工机台')
             continue
         events.push(lot['ready'], lot)
 
@@ -740,11 +749,12 @@ def simulate(data, options, policy=None):
             ready_machines.append(machine)
 
         matches = match_ready_cp(ready_machines, candidates, by_recipe, ctx['recipeCards'],
-                                 forbidden, durations, dispatch, now, match_tolerance)
+                                 forbidden, durations, dispatch, now, match_tolerance, recipe_cards_by_type)
         if matches:
             # Execute assignments before any unpaired machine can claim their lots.
             ready_machines.sort(key=lambda machine: machine['id'] not in matches)
         for machine in ready_machines:
+            machine_cards = recipe_cards_by_type.get(machine['type'], ctx['recipeCards'])
             slot_cache = {}
             setup_cache = {}
             best, best_card, best_setup = None, None, 0
@@ -781,7 +791,7 @@ def simulate(data, options, policy=None):
                 if machine['type'] not in lot['allowedTypes'] or (
                         machine['id'] + '|' + op[1]) in forbidden:
                     continue
-                cards = ctx['recipeCards'].get(op[1]) or []
+                cards = machine_cards.get(op[1]) or []
                 if not cards:
                     continue
                 if op[1] not in setup_cache:
@@ -811,7 +821,7 @@ def simulate(data, options, policy=None):
             previous_recipe = machine['recipe']
             keep_card = machine['card']
             if (arriving and previous_recipe and previous_recipe != op[1] and machine['lastKind'] != 'initial'
-                    and keep_card in ctx['recipeCards'].get(previous_recipe, [])
+                    and keep_card in machine_cards.get(previous_recipe, [])
                     and machine['id'] + '|' + previous_recipe not in forbidden):
                 arrivals = [when for when, other, minutes in arriving.get(previous_recipe, [])
                             if machine['type'] in other['allowedTypes']
@@ -824,7 +834,7 @@ def simulate(data, options, policy=None):
             opportunity = None
             if explain and machine['lastKind'] != 'initial' and category not in ('unchanged', 'initial-install'):
                 opportunity = changeover_opportunity(
-                    machine, lot, cp_queues, ctx['recipeCards'], forbidden, now, policy is None)
+                    machine, lot, cp_queues, machine_cards, forbidden, now, policy is None)
             queue = cp_queues[lot['prod'] + '|' + str(lot['index'])]
             if candidates is not None:
                 queue.remove(lot)
@@ -1017,7 +1027,7 @@ def render_decoded_schedule(ctx, now, explain):
     return result
 
 
-def match_ready_cp(machines, candidates, queues, cards, forbidden, durations, dispatch, now, tolerance):
+def match_ready_cp(machines, candidates, queues, cards, forbidden, durations, dispatch, now, tolerance, cards_by_type=None):
     """Reserve no-setup pairs across simultaneous idle CP machines."""
     if tolerance is None or len(machines) < 2:
         return {}
@@ -1029,15 +1039,16 @@ def match_ready_cp(machines, candidates, queues, cards, forbidden, durations, di
     limits = {}
     by_recipe = defaultdict(list)
     for machine in machines:
+        machine_cards = cards_by_type.get(machine['type'], cards) if cards_by_type else cards
         recipe, installed = machine['recipe'], machine['card']
         key = machine['id']
-        if not (recipe in queues and installed in cards.get(recipe, ())
+        if not (recipe in queues and installed in machine_cards.get(recipe, ())
                 and key + '|' + recipe not in forbidden):
             continue
         limit = None
         for lot in candidates:
             target = lot['ops'][lot['index']][1]
-            compatible_cards = cards.get(target)
+            compatible_cards = machine_cards.get(target)
             if (not compatible_cards or machine['type'] not in lot['allowedTypes']
                     or key + '|' + target in forbidden):
                 continue

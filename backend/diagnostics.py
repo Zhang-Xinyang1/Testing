@@ -11,7 +11,7 @@ from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from server_core import merge_mps
 from scheduler import DAY, is_plan_time, local_day
-from platforms import normalize_platforms, split_platforms
+from platforms import card_type_allows, dedicated_card_types, normalize_platforms, split_platforms
 from input_rules import parse_datetime, resolve_wip, row_key
 from changeovers import CHANGE_TYPES, transition
 
@@ -67,6 +67,7 @@ def inspect_run(body):
         add('S01', str(body['error'])[:3000])
         return list(findings.values()), None
     data = normalize_platforms(data)
+    restrictions = dedicated_card_types(data)
     mps_rows = merge_mps(data.get('mps', []))
     tasks, batches = result.get('cpTasks', []), result.get('batches', [])
     wip = data.get('wip', [])
@@ -106,6 +107,9 @@ def inspect_run(body):
             prefix = 'chamber:' if w.get('chamber') else 'machine:'
             reserve(prefix + resource, ms(w['start']), ms(w['end']), w['lotId'], 'wip')
         card = w.get('card') or eqps.get(w.get('eqp'), {}).get('card')
+        if w.get('card') and not w.get('cardInferred') and not w.get('chamber') and not card_type_allows(
+                restrictions, card, eqps.get(w.get('eqp'), {}).get('type')):
+            add('R08', w['lotId'] + ' / 在制实装针卡与明确 TYPE 声明冲突')
         if False and card and resource:
             reserve('card:' + card, ms(w['start']), ms(w['end']), w['lotId'], 'wip')
     def lot_key(lot):
@@ -138,7 +142,8 @@ def inspect_run(body):
         allowed=platforms_by_key.get(task_key, split_platforms(product.get('platform', '')) if product else [])
         cards=next((r['cards'] for r in data.get('recipes', []) if r['recipe']==t.get('recipe')), [])
         denied=any(c['eqp']==t['machine'] and c['recipe']==t.get('recipe') for c in data.get('constraints', []))
-        if machine.get('status')!='RUN' or (allowed and machine.get('type') not in allowed) or (cards and t['card'] not in cards) or denied:
+        if (machine.get('status') != 'RUN' or (allowed and machine.get('type') not in allowed) or
+                (cards and t['card'] not in cards) or denied or not card_type_allows(restrictions, t['card'], machine.get('type'))):
             add('R08', t['lotId']+'/'+t['step'])
         by_lot.setdefault(task_key, []).append(t)
     for eqp_id, machine in eqps.items():

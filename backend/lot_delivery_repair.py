@@ -59,7 +59,7 @@ class RepairSearch:
         lot = self.lots[op.task['lotKey']]
         return (resource not in graph.locked_cp and machine['available'] and
                 machine['type'] in lot['allowedTypes'] and (machine['id'], op.state[0]) not in graph.banned and
-                bool(op.state[0] and op.state[1]))
+                bool(op.state[0] and op.state[1]) and graph.card_allowed(op.state[1], resource))
 
     def wait(self, key, plan):
         previous = self.previous[key]
@@ -194,7 +194,8 @@ class RepairSearch:
 
     def assess(self, result):
         if result is None:
-            return None, None, None, ['cycle-or-frozen-resource']
+            reason = 'explicit-card-type' if self.graph.card_type_conflict else 'cycle-or-frozen-resource'
+            return None, None, None, [reason]
         lost = self.baseline - result.completed
         actual_last = max(result.end[r[-1]] for r in self.routes.values())
         delivery = sum(result.completed.values()) - sum(self.baseline.values())

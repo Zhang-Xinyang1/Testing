@@ -106,7 +106,8 @@ class ExchangeNeighborhood:
         allowed = set.intersection(*(self.allowed[key] for key in keys))
         return frozenset(idx for idx, dest in enumerate(graph.machines)
                          if dest['type'] != graph.machines[source]['type'] and dest['type'] in allowed
-                         and dest['available'] and idx not in graph.locked_cp and (dest['id'], recipe) not in graph.banned)
+                         and dest['available'] and idx not in graph.locked_cp and (dest['id'], recipe) not in graph.banned
+                         and graph.card_allowed(card, idx))
 
     def anchor(self, target, pos):
         if pos:

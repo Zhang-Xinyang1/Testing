@@ -16,6 +16,20 @@ def split_platforms(value):
                              re.split(r'[;,/|、\r\n]+', text) if clean_type(part)))
 
 
+def dedicated_card_types(data):
+    result = {}
+    for card, declared in data.get('explicitCardTypes', {}).items():
+        types = frozenset(split_platforms(declared))
+        if types != {'共享类型'}:
+            result[card] = types
+    return result
+
+
+def card_type_allows(restrictions, card, machine_type):
+    allowed = restrictions.get(card)
+    return allowed is None or machine_type in allowed
+
+
 def normalize_platforms(data):
     """Return a copy with platform names resolved to the effective EQP types.
 

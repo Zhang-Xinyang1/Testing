@@ -3,7 +3,7 @@
 import json, os, re, math, tempfile, urllib.request
 from datetime import datetime, timedelta
 from data_sources import oracle_settings, read_oracle
-from platforms import clean_type, normalize_platforms, split_platforms
+from platforms import card_type_allows, clean_type, dedicated_card_types, normalize_platforms, split_platforms
 from input_rules import CST, base_ppn, flow_product, identifier, parse_datetime, resolve_wip, row_key
 from scheduler import calendar_issues
 
@@ -546,6 +546,7 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
 def validate_schedule(data, *, allow_partial=False):
     """Validate business references and occupied resource calendars, without Excel writes."""
     data = normalize_platforms(data)
+    card_restrictions = dedicated_card_types(data)
     def require(condition, message):
         if not condition:
             raise ValueError(message)
@@ -756,6 +757,9 @@ def validate_schedule(data, *, allow_partial=False):
                     'CP 在制工序仅允许 CP1、CP2、CP3、CP4')
             card = w.get('card') or machines[eqp].get('card')
             require(bool(card), 'CP 在制需要针卡类型')
+            if w.get('card') and not w.get('cardInferred'):
+                require(card_type_allows(card_restrictions, card, machines[eqp]['type']),
+                        'CP 在制实装针卡与明确 TYPE 声明冲突：%s / %s' % (eqp, card))
             if not w.get('card'):
                 w['cardInferred'] = True
             w['card'] = card
