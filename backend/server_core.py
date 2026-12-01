@@ -19,6 +19,7 @@ PRODUCTION_OPTIONS = {
     'gaMonthEndRefinement': True, 'gaMonthEndCrossPolicy': True, 'gaMonthEndPolish': True,
     'gaCpReassignment': True, 'gaCpBlocks': True, 'gaCpStartRefinement': True,
     'gaCpCrossPlatformExchange': True, 'gaCpCrossPlatformBudget': 900,
+    'gaCpIterativeRefinement': True, 'gaCp1DeadlineRefinement': False,
 }
 
 

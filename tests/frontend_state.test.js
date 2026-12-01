@@ -295,3 +295,29 @@ test('the MPS view reports joint transfers separately from complete GA decodes',
   assert.match(view.innerHTML, /跨机型联合移机 · 复算 900 组 · 6.07 秒/);
   assert.match(view.innerHTML, /已采用 2 道跨机型工序/);
 });
+
+test('the final local stage and its fallback history survive the diagnostic export', () => {
+  const env = environment(), app = env.app, view = {};
+  app.$ = selector => selector === '#view-mps' ? view : null;
+  app.state.data = {meta: {}, lots: [], mps: []};
+  const baseline = {minProductRate: 1, completedWafers: 200, changeovers: 6};
+  const before = {completedWafers: 200, changeovers: 6, wholeScheduleChangeovers: 9};
+  const optimization = {evaluations: 16, baseline, selected: {...baseline, changeovers: 5},
+    selectedPlanStage: 'cp-same-machine-merge', cpCrossPlatformSecondRound: {
+      graphEvaluations: 450, runtimeMs: 1000, applied: false, skipReason: 'no-protected-improvement', before, after: before
+    }, cpSameMachineMerge: {graphEvaluations: 200, runtimeMs: 700, applied: true, before,
+      after: {...before, changeovers: 5, wholeScheduleChangeovers: 8},
+      move: {moved: [{lot: '<lot>', step: 'CP1'}]}}};
+  app.state.result = {options: {strategy: 'attainment'}, lots: [],
+    metrics: {minProductRate: 1, meanProductRate: 1}, optimization};
+  vm.runInContext(env.read('mps.js'), env.context);
+  vm.runInContext(env.read('ui.js'), env.context);
+  app.renderMps();
+  assert.match(view.innerHTML, /最终采用至 同机同配方同针卡跨段合并/);
+  assert.match(view.innerHTML, /第二轮跨机型联合移机 · 复算 450 组/);
+  assert.match(view.innerHTML, /选中 &lt;lot&gt; CP1/);
+  const exported = JSON.parse(JSON.stringify(app.changeoverExportPayload(app.state.result)));
+  assert.equal(exported.optimization.selectedPlanStage, 'cp-same-machine-merge');
+  assert.equal(exported.optimization.cpCrossPlatformSecondRound.skipReason, 'no-protected-improvement');
+  assert.equal(exported.optimization.cpSameMachineMerge.move.moved[0].lot, '<lot>');
+});

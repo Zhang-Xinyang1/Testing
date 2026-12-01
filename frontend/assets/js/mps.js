@@ -88,10 +88,24 @@
       var opt = r.optimization;
       var cpStart = opt.cpStartRefinement;
       var exchange = opt.cpCrossPlatformExchange;
-      var originalPlan = (cpStart && cpStart.selected) || (exchange && exchange.applied) ? '基准方案 · ' : '';
+      var secondRound = opt.cpCrossPlatformSecondRound;
+      var merge = opt.cpSameMachineMerge;
+      var deadline = opt.cp1DeadlineRefinement;
+      var originalPlan = (cpStart && cpStart.selected) || [exchange, secondRound, merge, deadline].some(function (stage) {
+        return stage && stage.applied;
+      }) ? '基准方案 · ' : '';
       html += '<div class="note-card">已比较 '+num(opt.evaluations)+' 个候选排程。原方案 → 选中方案：最低产品达成率 '+pct(opt.baseline.minProductRate,1)+' → '+pct(opt.selected.minProductRate,1)+'；月内完成 '+num(opt.baseline.completedWafers)+' → '+num(opt.selected.completedWafers)+' wafer' +
         (Number.isFinite(opt.selected.changeovers) ? ' · 月内换线 '+num(opt.baseline.changeovers)+' → '+num(opt.selected.changeovers)+' 次' : '') +
         '。优先保障 MPS 达成，再比较换线次数。</div>';
+      var selectedStage = {
+        'diagnostic-replay': 'GA 选解及诊断回放',
+        'cp-start-refinement': 'CP 首工序定向试排',
+        'cp-cross-platform-exchange': '跨机型联合移机',
+        'cp-cross-platform-second-round': '第二轮跨机型联合移机',
+        'cp-same-machine-merge': '同机同配方同针卡跨段合并',
+        'cp1-deadline-refinement': 'CP1 最晚完工试排'
+      }[opt.selectedPlanStage];
+      if (selectedStage) html += '<div class="note-card">最终采用至 ' + esc(selectedStage) + '。</div>';
       if (opt.deliveryComparison) html += deliveryComparison(opt.deliveryComparison, opt.selectedTrial);
       if (opt.monthEndComparison) html += deliveryComparison(opt.monthEndComparison, opt.selectedTrial);
       if (opt.monthEndPolishComparison) html += deliveryComparison(opt.monthEndPolishComparison, opt.selectedTrial);
@@ -147,6 +161,9 @@
             num(exchange.before.wholeScheduleChangeovers) + ' → ' + num(exchange.after.wholeScheduleChangeovers) + ' 次。' :
             '保留基准排程。') + '</div>';
       }
+      html += cpGraphStage('第二轮跨机型联合移机', secondRound);
+      html += cpGraphStage('同机同配方同针卡跨段合并', merge);
+      html += cpGraphStage('CP1 最晚完工试排', deadline);
       if (opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
         html += '<div class="note-card">月末交付沿用常规 GA 的全部候选。分配预算时的领先方案尚无已验收的定向产品微调。</div>';
       }
@@ -164,6 +181,39 @@
       : '未提供周目标，周图只展示每周完成量，不做目标对比。';
     html += '<details class="config-details"><summary>统计口径</summary><p class="note-card">差额 = 算法完成 − Excel MPS。在制单列，不计入算法完成量。完成时间包含 QTIME；' + weeklyNote + '缺口表示当前方案未达成。</p></details>';
     $('#view-mps').innerHTML = html;
+  }
+
+  function cpGraphStage(label, stage) {
+    if (!stage) return '';
+    var reasons = {
+      'first-round-unchanged': '首轮排程未改变',
+      'incomplete-route': '路线未排完整',
+      'unresolved-wip': '有在制无法关联到已核验的资源',
+      'reference-graph-infeasible': '基准工序图未通过复算',
+      'reference-graph-mismatch': '零移动试算与基准不一致',
+      'graph-budget-exhausted': '工序图规模超过本阶段预算',
+      'no-eligible-transfers': '没有合格的转移动作',
+      'no-eligible-edit': '没有合格的试排动作',
+      'no-protected-improvement': '试排没有通过保护条件并改善结果',
+      'final-audit-failed': '最终硬约束复核未通过'
+    };
+    var note = label + ' · 复算 ' + num(stage.graphEvaluations) + ' 组 · ' +
+      ((stage.stageRuntimeMs || stage.runtimeMs || 0) / 1000).toFixed(2) + ' 秒 · ';
+    note += stage.applied ? '已采用。' : '沿用上一方案，' + (reasons[stage.skipReason] || '没有可采用的候选') + '。';
+    if (stage.before && stage.after) {
+      note += ' 月内出片 ' + num(stage.before.completedWafers) + ' → ' + num(stage.after.completedWafers) +
+        ' 片，月内换线 ' + num(stage.before.changeovers) + ' → ' + num(stage.after.changeovers) +
+        ' 次，全程换线 ' + num(stage.before.wholeScheduleChangeovers) + ' → ' +
+        num(stage.after.wholeScheduleChangeovers) + ' 次。';
+    }
+    var chosen = stage.move && (stage.move.moved || (stage.move.lotId ? [{lot: stage.move.lotId, step: 'CP1'}] : []));
+    if (!chosen && stage.movedOperations) {
+      chosen = stage.movedOperations.map(function (row) { return {lot: row.lotId, step: row.step}; });
+    }
+    if (stage.applied && chosen && chosen.length) {
+      note += ' 选中 ' + chosen.map(function (row) { return row.lot + ' ' + row.step; }).join('、') + '。';
+    }
+    return '<div class="note-card">' + esc(note) + '</div>';
   }
 
   function deliveryComparison(comparison, selectedTrial) {

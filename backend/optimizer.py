@@ -370,6 +370,10 @@ def search_schedules(data, options, windows, simulate):
         raise ValueError('gaCpCrossPlatformExchange 必须为布尔值')
     if type(cp_exchange_budget) is not int or not 1 <= cp_exchange_budget <= 6000:
         raise ValueError('跨机型工序图预算须为 1 至 6000 的整数')
+    cp_iterative = options.get('gaCpIterativeRefinement', False)
+    cp1_deadline = options.get('gaCp1DeadlineRefinement', False)
+    if type(cp_iterative) is not bool or type(cp1_deadline) is not bool:
+        raise ValueError('gaCpIterativeRefinement 与 gaCp1DeadlineRefinement 须为布尔值')
     baseline_budget = options.get('gaMonthEndBaselineBudget')
     cross_policy_slots = 2 if cross_policy else 1
     month_end_slots = cross_policy_slots + int(polish)
@@ -650,7 +654,7 @@ def search_schedules(data, options, windows, simulate):
                 month_end_comparison is not None and month_end_comparison['selected'])
     replay_options = dict(options, bakeWindowHours=best_window, explainChanges=True,
                           _reassignCpAfterDecode=reassign, _reassignCpBlocksAfterDecode=algorithm == 'ga' and cp_blocks,
-                          _captureDecodedContext=algorithm == 'ga' and cp_exchange)
+                          _captureDecodedContext=algorithm == 'ga' and (cp_exchange or cp_iterative or cp1_deadline))
     selected = simulate(data, replay_options, best_policy)
     selected_score = objective(selected)
     reassignment = selected.pop('cpReassignment', None)
@@ -690,7 +694,7 @@ def search_schedules(data, options, windows, simulate):
     best = selected
     best['trials'] = trials
     best['optimization'] = {
-        'algorithm': algorithm, 'version': 12,
+        'algorithm': algorithm, 'version': 13,
         'gaDeliveryProtection': protect_delivery if algorithm == 'ga' else None,
         'gaDualReference': dual_reference if algorithm == 'ga' else None,
         'deliveryComparison': delivery_comparison,
@@ -712,6 +716,8 @@ def search_schedules(data, options, windows, simulate):
         'gaCpStartRefinement': cp_start_refinement if algorithm == 'ga' else None,
         'cpStartRefinement': cp_start_report,
         'gaCpCrossPlatformExchange': cp_exchange if algorithm == 'ga' else None,
+        'gaCpIterativeRefinement': cp_iterative if algorithm == 'ga' else None,
+        'gaCp1DeadlineRefinement': cp1_deadline if algorithm == 'ga' else None,
         'objective': 'leximin-attainment, wafers, scheduled-lots, changeovers, preparation-time, makespan',
         'evaluations': len(trials), 'decodes': len(trials) + 1, 'evaluationBudget': budget,
         'totalDecodes': len(trials) + 1 + (cp_start_report['extraDecodes'] if cp_start_report else 0),

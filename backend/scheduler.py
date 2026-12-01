@@ -1536,7 +1536,7 @@ def run(data, options=None):
     best = search_schedules(data, options, windows, simulate)
     decoded = best.pop('_decodedContext', None)
     if decoded is not None:
-        best = apply_cp_exchange(best, decoded, options)
+        best = apply_cp_delivery_stages(best, decoded, options)
     best['runMs'] = int((time.monotonic() - started) * 1000)
     best['changeovers']['inputSha256'] = input_fingerprint(data)
     best['runAt'] = datetime.now(timezone.utc).isoformat(
@@ -1546,24 +1546,59 @@ def run(data, options=None):
 
 def apply_cp_exchange(incumbent, decoded, options):
     from cp_exchange import exchange_cp
+
+    result, _ = _apply_protected_cp_stage(
+        incumbent, decoded, 'cpCrossPlatformExchange', 'cp-cross-platform-exchange',
+        exchange_cp, evaluation_budget=options.get('gaCpCrossPlatformBudget', 1600))
+    return result
+
+
+def apply_cp_delivery_stages(incumbent, decoded, options):
+    from cp_delivery import advance_cp1_deadlines, merge_cp_campaigns
+    from cp_exchange import exchange_cp
+
+    if options.get('gaCpCrossPlatformExchange'):
+        incumbent, decoded = _apply_protected_cp_stage(
+            incumbent, decoded, 'cpCrossPlatformExchange', 'cp-cross-platform-exchange',
+            exchange_cp, evaluation_budget=options.get('gaCpCrossPlatformBudget', 1600))
+        if options.get('gaCpIterativeRefinement') and incumbent['optimization']['cpCrossPlatformExchange']['applied']:
+            incumbent, decoded = _apply_protected_cp_stage(
+                incumbent, decoded, 'cpCrossPlatformSecondRound', 'cp-cross-platform-second-round',
+                exchange_cp, evaluation_budget=450)
+        elif options.get('gaCpIterativeRefinement'):
+            incumbent['optimization']['cpCrossPlatformSecondRound'] = {
+                'applied': False, 'graphEvaluations': 0, 'runtimeMs': 0, 'skipReason': 'first-round-unchanged'}
+    if options.get('gaCpIterativeRefinement'):
+        incumbent, decoded = _apply_protected_cp_stage(
+            incumbent, decoded, 'cpSameMachineMerge', 'cp-same-machine-merge', merge_cp_campaigns)
+    if options.get('gaCp1DeadlineRefinement'):
+        incumbent, decoded = _apply_protected_cp_stage(
+            incumbent, decoded, 'cp1DeadlineRefinement', 'cp1-deadline-refinement', advance_cp1_deadlines)
+    return incumbent
+
+
+def _apply_protected_cp_stage(incumbent, decoded, report_key, stage, search, **search_options):
     from diagnostics import inspect_run
     from optimizer import _delivery_shortfalls, _schedule_ends, _whole_schedule_changeovers, summary
 
+    started = time.perf_counter()
     working = copy.deepcopy(decoded)
-    report = exchange_cp(working, gap, evaluation_budget=options.get('gaCpCrossPlatformBudget', 1600))
+    report = search(working, gap, **search_options)
     optimization = incumbent['optimization']
-    optimization['cpCrossPlatformExchange'] = report
+    optimization[report_key] = report
     if 'before' in report:
         report['before']['preparationWindowMinutes'] = incumbent['metrics']['preparationWindowMinutes']
         report['after']['preparationWindowMinutes'] = incumbent['metrics']['preparationWindowMinutes']
     if not report['applied']:
-        return incumbent
+        report['stageRuntimeMs'] = round(1000 * (time.perf_counter() - started), 2)
+        return incumbent, decoded
     improved = render_decoded_schedule(working, report['after']['occupiedThrough'], True)
     check, _ = inspect_run({'input': working['data'], 'result': improved})
     hard = [item for item in check if item['code'].startswith('R')]
     report['hardViolations'] = hard
     before, after = _schedule_ends(incumbent), _schedule_ends(improved)
     types = {machine['id']: machine['type'] for machine in improved['machines']}
+    report['stageRuntimeMs'] = round(1000 * (time.perf_counter() - started), 2)
     if (hard or _delivery_shortfalls(improved, incumbent) or
             any(task['type'] != types[task['machine']] for task in improved['cpTasks']) or
             any(after[key] > value for key, value in before.items()) or
@@ -1572,11 +1607,11 @@ def apply_cp_exchange(incumbent, decoded, options):
             _whole_schedule_changeovers(improved) != report['after']['wholeScheduleChangeovers'] or
             improved['metrics']['unscheduledLots'] != incumbent['metrics']['unscheduledLots']):
         report.update(applied=False, skipReason='final-audit-failed', trialAfter=report['after'], after=report['before'])
-        return incumbent
+        return incumbent, decoded
     report['after']['preparationWindowMinutes'] = improved['metrics']['preparationWindowMinutes']
     improved.update(optimization=optimization, trials=incumbent['trials'])
-    optimization.update(selected=summary(improved), selectedPlanStage='cp-cross-platform-exchange')
-    return improved
+    optimization.update(selected=summary(improved), selectedPlanStage=stage)
+    return improved, working
 
 
 run_schedule = run

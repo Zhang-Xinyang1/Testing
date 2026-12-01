@@ -41,6 +41,10 @@ def main():
                         help='保留原 GA 和成组重排，跳过额外的 CP 首工序定向试排')
     parser.add_argument('--ga-cp-cross-platform-exchange', action='store_true', help='在选定方案上试排跨机型联合移机')
     parser.add_argument('--ga-cp-cross-platform-budget', type=int, default=900, help='跨机型联合移机的工序图评估上限')
+    parser.add_argument('--ga-cp-iterative-refinement', action='store_true',
+                        help='在选定方案上增加第二轮跨型和一轮同机跨段合并')
+    parser.add_argument('--ga-cp1-deadline-refinement', action='store_true',
+                        help='试排按最晚完工时刻提前 CP1')
     parser.add_argument('--ga-month-end-baseline-budget', type=int,
                         help='先完整运行指定候选数的参考 GA，再用总预算剩余名额试排')
     parser.add_argument('--changeovers-output', type=Path, help='换线诊断 JSON 导出')
@@ -71,6 +75,8 @@ def main():
                            'gaCpBlocks': not args.no_ga_cp_blocks,
                            'gaCpCrossPlatformExchange': args.ga_cp_cross_platform_exchange,
                            'gaCpCrossPlatformBudget': args.ga_cp_cross_platform_budget,
+                           'gaCpIterativeRefinement': args.ga_cp_iterative_refinement,
+                           'gaCp1DeadlineRefinement': args.ga_cp1_deadline_refinement,
                            'gaMonthEndBaselineBudget': args.ga_month_end_baseline_budget}
                 if args.no_ga_cp_start_refinement:
                     options['gaCpStartRefinement'] = False
