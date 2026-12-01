@@ -27,6 +27,34 @@ function environment() {
   return {app, context, read, pending, records, result, messages};
 }
 
+test('production opens pending import and replaces old browser scheduling options', async () => {
+  const env = environment(), app = env.app, elements = new Map();
+  app.$ = selector => {
+    if (!elements.has(selector)) elements.set(selector, {style: {}, textContent: ''});
+    return elements.get(selector);
+  };
+  app.$$ = () => [];
+  app.bindShell = () => {};
+  app.syncNav = () => {};
+  env.context.location = {hash: '#mps'};
+  app.state.options = {algorithm: 'greedy', evaluationBudget: 1};
+  const options = {algorithm: 'ga', evaluationBudget: 16, seed: 73129, gaMonthEndPolish: true};
+  env.context.window.DataLoader = {load: async () => ({
+    mode: 'server', data: {importRequired: true, meta: {}, lots: [], mps: []},
+    config: {production: true, schedulerOptions: options}
+  })};
+  let runs = 0;
+  app.runSchedule = () => { runs++; };
+  app.boot();
+  await Promise.resolve();
+  assert.equal(runs, 0);
+  assert.equal(app.state.view, 'inputs');
+  assert.deepEqual(JSON.parse(JSON.stringify(app.state.options)), options);
+  assert.equal(app.$('#btn-settings').style.display, 'none');
+  assert.equal(app.$('#btn-run').disabled, true);
+  assert.equal(app.$('#run-chip').textContent, '待导入');
+});
+
 test('a slower previous request cannot overwrite the current result or hide its loading indicator', async () => {
   const {app, pending, result, records} = environment();
   const first = app.runSchedule();

@@ -86,6 +86,7 @@
   }
 
   function openSettings() {
+    if (A.state.config && A.state.config.production) return;
     A.state.draft = JSON.parse(JSON.stringify(A.state.options));
     var options = A.state.options;
     var choices = [['ga', '遗传算法'], ['search', '原多策略搜索'], ['greedy', '原贪心派工']];
@@ -105,8 +106,10 @@
       '<option value="off">关闭</option><option value="single"' +
       (options.gaMonthEndRefinement && !options.gaMonthEndCrossPolicy ? ' selected' : '') +
       '>单策略试排（占 1 个候选）</option><option value="cross"' +
-      (options.gaMonthEndCrossPolicy ? ' selected' : '') +
-      '>双策略保护（占 2 个候选，开启双参考）</option></select></label>' +
+      (options.gaMonthEndCrossPolicy && !options.gaMonthEndPolish ? ' selected' : '') +
+      '>双策略保护（占 2 个候选，开启双参考）</option><option value="polish"' +
+      (options.gaMonthEndPolish ? ' selected' : '') +
+      '>双策略后试排（占 3 个候选，开启双参考）</option></select></label>' +
       '<p>先比较各 PPN 月内达成率和预计完成片数，再比较月内换线。仅换 Recipe 或仅换卡默认准备 120 分钟，两者同换默认 240 分钟。</p>';
     $('#modal-body').innerHTML = html;
     $('#modal').classList.add('open');
@@ -117,6 +120,7 @@
     $('#modal').setAttribute('aria-hidden', 'true');
   }
   function applySettings() {
+    if (A.state.config && A.state.config.production) return;
     var seed = $('#solver-seed').valueAsNumber;
     var budget = $('#solver-budget').valueAsNumber;
     if (!Number.isInteger(seed) || seed < 0 || seed > 4294967295 ||
@@ -126,17 +130,19 @@
     }
     var algorithm = $('#solver-algorithm').value;
     var monthEndMode = $('#solver-month-end-refinement').value;
-    var crossPolicy = monthEndMode === 'cross';
+    var polish = monthEndMode === 'polish';
+    var crossPolicy = monthEndMode === 'cross' || polish;
     var dualReference = $('#solver-dual-reference').checked || crossPolicy;
     var monthEndRefinement = monthEndMode !== 'off';
-    var minimumBudget = crossPolicy ? 15 : 12 + Number(dualReference) + Number(monthEndRefinement);
+    var minimumBudget = crossPolicy ? 15 + Number(polish) : 12 + Number(dualReference) + Number(monthEndRefinement);
     if (algorithm === 'ga' && (dualReference || monthEndRefinement) && budget < minimumBudget) {
       A.toast('当前 GA 模式须分配至少 ' + minimumBudget + ' 个候选');
       return;
     }
     A.state.options = Object.assign({}, A.state.options, {
       algorithm: algorithm, seed: seed, evaluationBudget: budget,
-      gaDualReference: dualReference, gaMonthEndRefinement: monthEndRefinement, gaMonthEndCrossPolicy: crossPolicy
+      gaDualReference: dualReference, gaMonthEndRefinement: monthEndRefinement, gaMonthEndCrossPolicy: crossPolicy,
+      gaMonthEndPolish: polish
     });
     closeModal();
     A.runSchedule();

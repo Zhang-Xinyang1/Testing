@@ -82,9 +82,19 @@
       A.state.config = res.config;
       A.state.mode = res.mode;
       A.state.loadError = res.error;
+      if (res.config && res.config.production) {
+        A.state.options = Object.assign({}, res.config.schedulerOptions);
+        A.$('#btn-settings').style.display = 'none';
+      }
+      if (res.data.importRequired) A.state.view = 'inputs';
       A.updateSourceCard();
       A.syncNav();
-      if (res.mode !== 'server' && window.DEMO_RESULT) {
+      if (res.data.importRequired) {
+        A.hideLoading();
+        A.$('#btn-run').disabled = true;
+        A.$('#run-chip').textContent = '待导入';
+        A.renderView();
+      } else if (res.mode !== 'server' && window.DEMO_RESULT) {
         A.state.result = window.DEMO_RESULT;
         if (!A.state.gantt.anchor) A.state.gantt.anchor = A.state.result.start;
         A.hideLoading();
@@ -109,10 +119,18 @@
   A.updateSourceCard = function () {
     var d = A.state.data, meta = d.meta || {};
     var name = A.$('#source-name'), sub = A.$('#source-meta'), status = A.$('#source-status'), note = A.$('#source-note');
+    if (d.importRequired) {
+      if (name) name.textContent = '待导入生产工作簿';
+      if (sub) sub.textContent = '';
+      if (status) status.textContent = '待导入';
+      if (note) note.textContent = '本机 Excel 数据源';
+      return;
+    }
     if (name) name.textContent = (meta.source || '内置算例').split(/[\\/]/).pop();
     if (sub) sub.textContent = (meta.month || '') + ' · ' + A.num(d.mps.reduce(function(s,m){return s+m.mps;},0)) + ' wafer / ' + A.num(d.lots.length) + ' lots · ' + (A.state.mode === 'server' ? '服务端数据' : '内置数据');
     if (status) status.textContent = A.state.mode === 'server' ? 'Excel 数据源已连接' : '本地内置数据';
-    if (note) note.textContent = A.state.mode === 'server' ? '参考数据只读' : '内置算例';
+    if (note) note.textContent = A.state.config && A.state.config.production ? '现场 GA · 16 候选'
+      : A.state.mode === 'server' ? '参考数据只读' : '内置算例';
   };
 
   A.bindShell = function () {
@@ -172,7 +190,7 @@
       JSON.stringify(cached.options) === JSON.stringify(options));
   };
   A.runSchedule = async function (cached) {
-    if (!A.state.data) return;
+    if (!A.state.data || A.state.data.importRequired) return;
     if (A.state.mode !== 'server') {
       A.toast('静态模式不执行排产，请启动 Python 服务');
       return;
@@ -225,7 +243,9 @@
     if (A.state.view === 'inputs' && A.state.data && A.state.mode === 'server') { A.renderInputs(); return; }
     if (!A.state.result) {
       var el = A.$('#view-' + A.state.view);
-      if (el && A.state.mode !== 'server') {
+      if (el && A.state.data && A.state.data.importRequired) {
+        el.innerHTML = '<div class="note-card">请在数据配置中导入生产工作簿并选择计划月份。</div>';
+      } else if (el && A.state.mode !== 'server') {
         el.innerHTML = '<div class="error-box"><b>静态模式仅展示内置数据</b>' +
           '\n排产由 Python 后端执行。请运行 <code>python3 run.py</code>，' +
           '然后访问 <code>http://127.0.0.1:8080</code>。</div>';

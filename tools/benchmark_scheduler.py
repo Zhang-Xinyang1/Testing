@@ -32,6 +32,9 @@ def main():
                         help='配对比较 GA 双参考和月末交付试排，预算至少为 14')
     parser.add_argument('--ga-month-end-cross-policy', action='store_true',
                         help='配对比较双参考和月末双策略保护，预算至少为 15')
+    parser.add_argument('--ga-month-end-polish', action='store_true', help='额外运行双策略后试排')
+    parser.add_argument('--compare-prior-month-end', action='store_true',
+                        help='使用相同预算复跑上一版月末试排')
     parser.add_argument('--ga-month-end-baseline-budget', type=int,
                         help='指定试排前完整复跑的双参考 GA 候选数')
     parser.add_argument('--ga-only', action='store_true', help='只运行 GA 及指定的 GA 对照')
@@ -50,10 +53,15 @@ def main():
         parser.error('--ga-month-end-refinement 须分配至少 14 个候选')
     if args.ga_month_end_cross_policy and args.evaluation_budget < 15:
         parser.error('--ga-month-end-cross-policy 须分配至少 15 个候选')
+    cross = args.ga_month_end_cross_policy or args.ga_month_end_polish
+    month_end = args.ga_month_end_refinement or cross
+    if args.ga_month_end_polish and args.evaluation_budget < 16:
+        parser.error('--ga-month-end-polish 须分配至少 16 个候选')
+    if args.compare_prior_month_end and not month_end:
+        parser.error('--compare-prior-month-end 须指定至少一种月末试排模式')
     if args.ga_month_end_baseline_budget is not None and (
-            not (args.ga_month_end_refinement or args.ga_month_end_cross_policy)
-            or not 13 <= args.ga_month_end_baseline_budget <= args.evaluation_budget - (
-                2 if args.ga_month_end_cross_policy else 1)):
+            not month_end or not 13 <= args.ga_month_end_baseline_budget <= args.evaluation_budget - (
+                (2 if cross else 1) + int(args.ga_month_end_polish))):
         parser.error('--ga-month-end-baseline-budget 须至少为 13，且总预算须留出月末试排名额')
     if not 1 <= args.stagger_release_step_hours <= 48:
         parser.error('--stagger-release-step-hours 须为 1 至 48 的整数')
@@ -105,24 +113,31 @@ def main():
         if args.compare_prior_ga:
             policies.append(('priorGa', 'ga', True))
         policies.append(('ga', 'ga', True))
-        if args.ga_dual_reference or args.ga_month_end_refinement or args.ga_month_end_cross_policy:
+        if args.ga_dual_reference or month_end:
             policies.append(('dualGa', 'ga', True))
         if args.ga_month_end_refinement:
             policies.append(('monthEndGa', 'ga', True))
         if args.ga_month_end_cross_policy:
             policies.append(('monthEndCrossGa', 'ga', True))
+        if args.compare_prior_month_end:
+            policies.append(('priorMonthEndGa', 'ga', True))
+        if args.ga_month_end_polish:
+            policies.append(('monthEndPolishGa', 'ga', True))
         for label, algorithm, recipe_optimization in policies:
+            uses_month_end = label in ('monthEndGa', 'monthEndCrossGa', 'monthEndPolishGa', 'priorMonthEndGa')
+            uses_cross = label in ('monthEndCrossGa', 'monthEndPolishGa') or (label == 'priorMonthEndGa' and cross)
             budget = (args.ga_month_end_baseline_budget if label == 'dualGa'
                       and args.ga_month_end_baseline_budget is not None else args.evaluation_budget)
             result = run(data, {'algorithm': algorithm, 'recipeOptimization': recipe_optimization,
                                 'evaluationBudget': budget, 'seed': args.seed,
                                 'gaRefinement': label != 'baselineGa',
                                 'gaDeliveryProtection': label not in ('baselineGa', 'priorGa'),
-                                'gaDualReference': label in ('dualGa', 'monthEndGa', 'monthEndCrossGa'),
-                                'gaMonthEndRefinement': label in ('monthEndGa', 'monthEndCrossGa'),
-                                'gaMonthEndCrossPolicy': label == 'monthEndCrossGa',
-                                'gaMonthEndBaselineBudget': args.ga_month_end_baseline_budget
-                                if label in ('monthEndGa', 'monthEndCrossGa') else None})
+                                'gaDualReference': label == 'dualGa' or uses_month_end,
+                                'gaMonthEndRefinement': uses_month_end,
+                                'gaMonthEndCrossPolicy': uses_cross,
+                                'gaMonthEndPolish': label == 'monthEndPolishGa',
+                                'gaCpReassignment': label != 'priorMonthEndGa',
+                                'gaMonthEndBaselineBudget': args.ga_month_end_baseline_budget if uses_month_end else None})
             findings, _ = inspect_run({'input': data, 'result': result})
             violations = [finding for finding in findings if finding['code'].startswith('R')]
             if violations:
@@ -147,6 +162,9 @@ def main():
                                    deliveryComparison=result['optimization']['deliveryComparison'],
                                    monthEndComparison=result['optimization']['monthEndComparison'],
                                    monthEndBudget=result['optimization']['monthEndBudget'],
+                                   monthEndPolishComparison=result['optimization']['monthEndPolishComparison'],
+                                   cpReassignment=result['optimization']['cpReassignment'],
+                                   cpGraphEvaluations=result['optimization']['cpGraphEvaluations'],
                                    productPredictions={p['ppn']: p['predicted'] for p in result['productStats']},
                                    ruleViolations=0)
             print('%dd %s: %d wafer, min %.2f%%, %d changeovers, %d ms' % (
@@ -167,10 +185,10 @@ def main():
                     continue
                 case[candidate + 'Vs' + label[0].upper() + label[1:]] = {
                     p: qty - reference[p] for p, qty in case[candidate]['productPredictions'].items()}
-        for candidate in ('monthEndGa', 'monthEndCrossGa'):
+        for candidate in ('monthEndGa', 'monthEndCrossGa', 'monthEndPolishGa'):
             if candidate not in case:
                 continue
-            for label in ('dualGa', 'search'):
+            for label in ('dualGa', 'search', 'priorMonthEndGa'):
                 if label not in case:
                     continue
                 reference = case[label]['productPredictions']

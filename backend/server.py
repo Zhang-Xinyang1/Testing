@@ -7,7 +7,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, unquote
 
 from server_core import (ROOT, DEFAULT_CONFIG, load_config, public_config,
-                         build_payload, read_workbook, validate_schedule)
+                         build_payload, configured_payload, read_workbook, validate_schedule,
+                         PRODUCTION_OPTIONS, production_mode, remote_source)
 from data_sources import oracle_settings
 from diagnostics import history, record_run
 from scheduler import compact_result, run_schedule
@@ -29,15 +30,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
-        self.send_header('Access-Control-Allow-Origin', '*')
+        if not production_mode():
+            self.send_header('Access-Control-Allow-Origin', '*')
         self.end_headers()
         self.wfile.write(body)
 
     def do_OPTIONS(self):
         self.send_response(204)
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', '*')
+        if not production_mode():
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Access-Control-Allow-Methods', 'GET, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers', '*')
         self.end_headers()
 
     def do_GET(self):
@@ -48,7 +51,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/config':
                 return self._json(public_config(self.server.config_path))
             if path == '/api/data':
-                return self._json(build_payload(self.server.config_path, allow_partial=True))
+                return self._json(configured_payload(self.server.config_path, allow_partial=True))
             if path == '/api/runs':
                 return self._json({'runs': history(self.server.config_path)})
             return self.serve_static(path)
@@ -75,10 +78,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('请求大小无效')
             update = json.loads(self.rfile.read(length))
             if endpoint == '/api/runs':
+                if production_mode() and isinstance(update, dict):
+                    update['options'] = dict(PRODUCTION_OPTIONS)
                 return self._json({'ok': True, 'report': record_run(self.server.config_path, update)})
             if endpoint == '/api/schedule':
                 return self.schedule(update)
             if endpoint == '/api/oracle/config':
+                if production_mode():
+                    return self._json({'ok': False, 'error': '现场模式使用本机 Excel 数据源'}, 404)
                 settings = oracle_settings(update)
                 with CONFIG_LOCK:
                     cfg = load_config(self.server.config_path)
@@ -89,6 +96,18 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('不支持的配置字段')
             with CONFIG_LOCK:
                 cfg = load_config(self.server.config_path)
+                if production_mode() and 'dataSource' in update:
+                    source = update['dataSource']
+                    if not isinstance(source, dict) or not isinstance(source.get('path'), str):
+                        raise ValueError('请选择本机 Excel 工作簿')
+                    path = source['path']
+                    if remote_source(path):
+                        raise ValueError('请通过页面上传本机工作簿')
+                    if path != cfg.get('dataSource', {}).get('path'):
+                        uploads = os.path.realpath(os.path.join(os.path.dirname(self.server.config_path), 'uploads'))
+                        candidate = os.path.realpath(path)
+                        if os.path.normcase(os.path.dirname(candidate)) != os.path.normcase(uploads):
+                            raise ValueError('请通过页面上传本机工作簿')
                 cfg.update(update)
                 payload = build_payload(self.server.config_path, config=cfg, allow_partial=True)
                 if endpoint == '/api/preview':
@@ -104,7 +123,7 @@ class Handler(BaseHTTPRequestHandler):
         """Run the Python scheduling engine for the current or supplied input."""
         if not isinstance(body, dict):
             raise ValueError('排产请求必须是 JSON 对象')
-        options = body.get('options') or {}
+        options = dict(PRODUCTION_OPTIONS) if production_mode() else body.get('options') or {}
         if not isinstance(options, dict):
             raise ValueError('排产选项必须是 JSON 对象')
         data = body.get('data')
@@ -112,7 +131,9 @@ class Handler(BaseHTTPRequestHandler):
         if type(allow_partial) is not bool:
             raise ValueError('allowPartial 必须为布尔值')
         if data is None:
-            data = build_payload(self.server.config_path, allow_partial=allow_partial)
+            data = configured_payload(self.server.config_path, allow_partial=allow_partial)
+            if data.get('importRequired'):
+                return self._json({'ok': False, 'error': '请先导入 Excel 并选择计划月份'}, 409)
         if not isinstance(data, dict):
             raise ValueError('排产数据必须是 JSON 对象')
         missing = [key for key in ('meta', 'mps', 'eqp', 'flows', 'recipes', 'lots')
@@ -167,6 +188,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in ('', '/'):
             path = '/index.html'
         if path in ('/config.json', '/config/config.json'):
+            if production_mode():
+                return self._json(public_config(self.server.config_path))
             target = self.server.config_path
             root_abs = None
         else:
@@ -205,7 +228,7 @@ def main():
     ap.add_argument('--port', type=int, default=None)
     args = ap.parse_args()
     cfg = load_config(args.config)
-    host = args.host or cfg.get('server', {}).get('host', '0.0.0.0')
+    host = args.host or ('127.0.0.1' if production_mode() else cfg.get('server', {}).get('host', '0.0.0.0'))
     port = args.port or cfg.get('server', {}).get('port', 8080)
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.config_path = os.path.abspath(args.config)

@@ -31,6 +31,10 @@ def main():
                         help='开启分批投料的月末交付试排，双参考时预算至少为 14')
     parser.add_argument('--ga-month-end-cross-policy', action='store_true',
                         help='开启月末双策略保护，含双参考，预算至少为 15')
+    parser.add_argument('--ga-month-end-polish', action='store_true',
+                        help='开启双策略后试排，至少 16 个候选')
+    parser.add_argument('--no-ga-cp-reassignment', action='store_true',
+                        help='关闭根据工序依赖和资源日历的 CP 局部重排')
     parser.add_argument('--ga-month-end-baseline-budget', type=int,
                         help='先完整运行指定候选数的参考 GA，再用总预算剩余名额试排')
     parser.add_argument('--changeovers-output', type=Path, help='换线诊断 JSON 导出')
@@ -50,19 +54,23 @@ def main():
                       'importDiagnostics': data.get('importDiagnostics'),
                       'planIssues': data['planIssues']}
             if args.command == 'solve':
+                cross = args.ga_month_end_cross_policy or args.ga_month_end_polish
                 options = {'algorithm': args.algorithm, 'seed': args.seed, 'populationSize': args.population_size,
                            'gaRefinement': not args.no_ga_refinement,
                            'gaDeliveryProtection': not args.no_ga_delivery_protection,
-                           'gaDualReference': args.ga_dual_reference or args.ga_month_end_cross_policy,
-                           'gaMonthEndRefinement': args.ga_month_end_refinement or args.ga_month_end_cross_policy,
-                           'gaMonthEndCrossPolicy': args.ga_month_end_cross_policy,
+                           'gaDualReference': args.ga_dual_reference or cross,
+                           'gaMonthEndRefinement': args.ga_month_end_refinement or cross,
+                           'gaMonthEndCrossPolicy': cross, 'gaMonthEndPolish': args.ga_month_end_polish,
+                           'gaCpReassignment': not args.no_ga_cp_reassignment,
                            'gaMonthEndBaselineBudget': args.ga_month_end_baseline_budget}
                 if args.evaluation_budget is not None:
                     options['evaluationBudget'] = args.evaluation_budget
                 elif args.ga_month_end_baseline_budget is not None:
                     options['evaluationBudget'] = args.ga_month_end_baseline_budget + (
-                        2 if args.ga_month_end_cross_policy else 1)
-                elif args.ga_month_end_cross_policy:
+                        (2 if cross else 1) + int(args.ga_month_end_polish))
+                elif args.ga_month_end_polish:
+                    options['evaluationBudget'] = 16
+                elif cross:
                     options['evaluationBudget'] = 15
                 elif args.ga_month_end_refinement:
                     options['evaluationBudget'] = 14 if args.ga_dual_reference else 13

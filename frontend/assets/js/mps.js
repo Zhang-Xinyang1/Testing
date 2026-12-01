@@ -91,6 +91,16 @@
         '。优先保障 MPS 达成，再比较换线次数。</div>';
       if (opt.deliveryComparison) html += deliveryComparison(opt.deliveryComparison, opt.selectedTrial);
       if (opt.monthEndComparison) html += deliveryComparison(opt.monthEndComparison, opt.selectedTrial);
+      if (opt.monthEndPolishComparison) html += deliveryComparison(opt.monthEndPolishComparison, opt.selectedTrial);
+      if (opt.cpReassignment && opt.cpReassignment.applied) {
+        var cp = opt.cpReassignment;
+        var graph = opt.cpGraphEvaluations;
+        html += '<div class="note-card">CP 局部重排 · 选解时评估 ' + num(graph.candidates) +
+          ' 份工序排序 · 诊断回放评估 ' + num(graph.diagnosticReplay) +
+          ' 份 · 最终采用 ' + num(cp.acceptedMoves) + ' 次调整 · 月内少 ' + num(cp.monthlySavings) +
+          ' 次换线 · 全排程少 ' + num(cp.wholeScheduleSavings) + ' 次 · 回放局部计算 ' +
+          cp.runtimeMs.toFixed(1) + ' ms。</div>';
+      }
       if (opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
         html += '<div class="note-card">月末交付沿用常规 GA 的全部候选。分配预算时的领先方案尚无已验收的定向产品微调。</div>';
       }
@@ -117,7 +127,8 @@
       'whole-schedule-changeovers-increased': '全排程换线增加',
       'joint-regression': '月内出片减少且换线增加', objective: '原方案评分更高'};
     var labels = {'ga-delivery': '分批投料交付保护', 'ga-dual-delivery': '分批投料双参考保护',
-      'ga-month-end': '月末交付试排', 'ga-month-end-cross-policy': '月末双策略交付保护'};
+      'ga-month-end': '月末交付试排', 'ga-month-end-cross-policy': '月末双策略交付保护',
+      'ga-month-end-polish': '双策略后试排'};
     function referenceDetail(comparison) {
       var reason = comparison.rejection || comparison.selectionRejection;
       return '<p>候选 ' +
@@ -141,6 +152,8 @@
         ' 调整派工优先级 · 参考工序 ' + num(comparison.referenceOperationCount) + ' 道' +
         (comparison.additionalLotCount == null ? '' : ' · 补足需求 ' + num(comparison.additionalLotCount) + ' Lot') +
         '</p>') +
+      (comparison.targetLots == null ? '' : '<p>为 ' + num(comparison.targetLots.length) +
+        ' 个参考方案中跨月 48 小时内完工的 Lot 提高派工优先级。</p>') +
       referenceDetail(comparison) +
       (comparison.additionalReference ? referenceDetail(comparison.additionalReference) : '') + '</details>';
   }

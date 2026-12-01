@@ -5,7 +5,7 @@ import unittest
 
 from test_scheduler import fixture
 from diagnostics import inspect_run
-from optimizer import _late_lot_credits, objective, search_schedules
+from optimizer import _late_lot_credits, _month_end_polish, objective, search_schedules
 from scheduler import DAY, parse_date, run
 
 
@@ -263,6 +263,21 @@ class OptimizerTests(unittest.TestCase):
         credits = _late_lot_credits(reference, {'P': 35})
         self.assertEqual(list(credits), ['25', '10'])
         self.assertEqual(sum(int(key) for key in credits), 35)
+
+    def test_polish_targets_complete_lots_at_the_48_hour_boundary(self):
+        end = 30 * DAY
+        ref = {'monthEnd': end, 'lots': [
+            {'key': key, 'complete': complete, 'routeTasks': [
+                {'opIndex': 0, 'start': end - DAY, 'blockStart': end - 2 * DAY}]}
+            for key, complete in (('early', end - 1), ('close', end), ('edge', end + 2 * DAY),
+                                  ('late', end + 2 * DAY + 1), ('unplanned', None))]}
+        parent = {'monthEndRouteTailMs': {('early', 0): DAY}, 'monthEndLotCredits': {}}
+        candidate, targets = _month_end_polish(ref, parent)
+        self.assertEqual([lot['key'] for lot in targets], ['close', 'edge'])
+        self.assertEqual(candidate['monthEndLotCredits'], {'close': 0.15, 'edge': 0.15})
+        self.assertEqual(candidate['monthEndRouteTailMs'], {
+            ('early', 0): DAY, ('close', 0): 2 * DAY, ('edge', 0): 4 * DAY})
+        self.assertEqual(parent['monthEndLotCredits'], {})
 
     def test_month_end_cross_policy_protects_both_charged_references(self):
         data = congested_case()

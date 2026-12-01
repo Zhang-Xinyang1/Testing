@@ -196,8 +196,10 @@ def evolve(data, windows, seed, population_size, budget, evaluate, refine=True, 
         nonlocal evaluated, budget, review_budget
         # Decide before the first terminal trial diverges from the full GA path.
         if review_budget is not None and budget - evaluated <= 2:
-            budget = review_budget(budget)
-            review_budget = None
+            revised = review_budget(budget)
+            if revised == budget:
+                review_budget = None
+            budget = revised
         remaining = budget - evaluated
         if not refine or generation < 2 or remaining not in (1, 2):
             return False

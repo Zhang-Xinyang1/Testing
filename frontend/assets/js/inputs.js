@@ -14,6 +14,10 @@
 
   function renderInputs() {
     var d = A.state.data, meta = d.meta || {};
+    if (d.importRequired) {
+      $('#view-inputs').innerHTML = A.configurationHTML();
+      return;
+    }
     var sheets = sheetList();
     if (!sheets.some(function (s) { return s.name === A.state.inputs.sheet; }) && sheets.length) A.state.inputs.sheet = sheets[0].name;
     var html = '<div class="source-hero"><div><div class="source-title">' + esc((meta.source || '内置算例').split(/[\\/]/).pop()) + '</div>' +

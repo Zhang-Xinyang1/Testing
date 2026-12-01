@@ -47,12 +47,25 @@
       '<label class="config-field">Excel 导入（.xlsx）<input class="input" id="cfg-file" type="file" accept=".xlsx" disabled><span class="config-hint">当前为内置算例静态模式，无法上传。请启动后端服务（<code>python3 run.py</code>）后访问 <code>http://127.0.0.1:8080</code>。</span></label>' +
       '<div class="note-card">当前页面未连接后端，仅展示内置算例；导入、保存和重新排产不可用。</div></div></div>';
     var c = A.state.config, d = A.state.data, bake = d.bakeResources || {machines:7, chambers:4};
+    if (d.importRequired) {
+      return '<div class="card production-config"><div class="card-head"><div><h3>导入生产工作簿</h3>' +
+        '<p>选择本机 Excel 和计划月份，保存后用现场 GA 排产。</p></div></div><div class="card-body">' +
+        '<div class="config-grid"><label class="config-field">Excel 工作簿' +
+        '<input class="input" id="cfg-file" type="file" accept=".xlsx"><span id="cfg-file-status">' +
+        esc(pendingUpload ? pendingUpload.name : '未选择') + '</span></label>' +
+        input('month', '计划月份', c.dataSource.month, 'month') +
+        input('bake-machines', 'BAKE 台数（EQP 无 OVEN 时必填）', '', 'number') +
+        input('bake-chambers', '每台 BAKE 腔体数', 4, 'number') +
+        '</div>' + jsonBox('source', 'Sheet 设置', {sheetMap:c.dataSource.sheetMap, headerRow:c.dataSource.headerRow}) +
+        jsonBox('fields', '字段映射', c.fieldMap) +
+        '<button class="btn primary" id="cfg-save">保存并排产</button><div id="cfg-result" role="status"></div></div></div>';
+    }
     var selectedPath = pendingUpload ? pendingUpload.path : c.dataSource.path;
     var selectedName = pendingUpload ? pendingUpload.name : c.dataSource.displayName || selectedPath.split(/[\\/]/).pop();
     var borrow = d.borrow;
     return '<div class="card production-config"><div class="card-head"><div><h3>生产配置</h3><p>保存后自动重排，不修改 Excel。</p></div></div><div class="card-body">' +
       '<div class="config-grid">' + '<label class="config-field">Excel 导入（.xlsx）<input class="input" id="cfg-file" type="file" accept=".xlsx"><span id="cfg-file-status">' + esc(selectedName) + '</span><span class="config-hint">' + (pendingUpload ? '新文件已上传，等待保存。' : '') + '选择新文件后点击下方“保存并排产”；如需沿用新文件内的机台与计划，再点击“恢复参考配置”。</span><input id="cfg-path" type="hidden" value="' + esc(selectedPath) + '"></label>' + input('month', '计划月份', c.dataSource.month, 'month') + input('bake-machines', 'BAKE 台数', bake.machines, 'number') + input('bake-chambers', '每台 BAKE 腔体数', bake.chambers, 'number') + '</div>' +
-      '<details class="config-details"><summary>Oracle 数据源 · 预留</summary><p>仅保存连接配置，当前不连接数据库。</p><div class="config-grid">' + input('oracle-host', '主机', (c.oracle || {}).host) + input('oracle-port', '端口', (c.oracle || {}).port || 1521, 'number') + input('oracle-service', 'Service Name', (c.oracle || {}).service) + input('oracle-user', '只读用户名', (c.oracle || {}).user) + input('oracle-env', '密码环境变量名', (c.oracle || {}).passwordEnv || 'ORACLE_PASSWORD') + '</div>' + jsonBox('oracle-views', '业务视图映射', (c.oracle || {}).views || {}) + '<button class="btn ghost" id="cfg-oracle-save">保存 Oracle 配置</button><div id="cfg-oracle-status" role="status"></div></details>' +
+      (c.production ? '' : '<details class="config-details"><summary>Oracle 数据源 · 预留</summary><p>仅保存连接配置，当前不连接数据库。</p><div class="config-grid">' + input('oracle-host', '主机', (c.oracle || {}).host) + input('oracle-port', '端口', (c.oracle || {}).port || 1521, 'number') + input('oracle-service', 'Service Name', (c.oracle || {}).service) + input('oracle-user', '只读用户名', (c.oracle || {}).user) + input('oracle-env', '密码环境变量名', (c.oracle || {}).passwordEnv || 'ORACLE_PASSWORD') + '</div>' + jsonBox('oracle-views', '业务视图映射', (c.oracle || {}).views || {}) + '<button class="btn ghost" id="cfg-oracle-save">保存 Oracle 配置</button><div id="cfg-oracle-status" role="status"></div></details>') +
       jsonBox('source', 'Sheet 设置', {sheetMap:c.dataSource.sheetMap, headerRow:c.dataSource.headerRow}) + jsonBox('fields', '字段映射', c.fieldMap) +
       jsonBox('card-setup', '换入卡的调整时间（分钟）', d.cardSetupMinutes || {}) +
       '<p class="config-hint">输入如 {"CARD-01": 30}，该卡作为新卡时替代 120 分钟的针卡调整项。Recipe 改变另计 120 分钟。借机与 PM 的可调整开始时间为当地 08:00–15:00。</p>' +
@@ -71,6 +84,17 @@
   };
   function draft() {
     var src = Object.assign({}, A.state.config.dataSource, JSON.parse(A.$('#cfg-source').value)), scheduling = Object.assign({}, A.state.config.scheduling || {});
+    if (A.state.data.importRequired) {
+      var month = A.$('#cfg-month').value;
+      if (!pendingUpload) throw new Error('请先选择 Excel 工作簿');
+      if (!month) throw new Error('请选择计划月份');
+      var machines = A.$('#cfg-bake-machines').value;
+      if (machines) {
+        scheduling.bakeResources = {machines:Number(machines), chambers:Number(A.$('#cfg-bake-chambers').value)};
+      }
+      Object.assign(src, {type:'excel', path:pendingUpload.path, displayName:pendingUpload.name, month:month});
+      return {dataSource:src, fieldMap:JSON.parse(A.$('#cfg-fields').value), scheduling:scheduling};
+    }
     src.path = pendingUpload ? pendingUpload.path : A.$('#cfg-path').value.trim();
     src.displayName = pendingUpload ? pendingUpload.name : A.$('#cfg-file-status').textContent;
     src.type = 'excel';
@@ -137,7 +161,9 @@
       var pathInput = A.$('#cfg-path'), status = A.$('#cfg-file-status'), output = A.$('#cfg-result');
       if (pathInput) pathInput.value = result.path;
       if (status) status.textContent = result.name;
-      if (output) output.textContent = '已上传 ' + result.name + '。点击保存生效；如需沿用新文件中的机台和计划，请选择“恢复参考配置”。';
+      if (output) output.textContent = A.state.data.importRequired
+        ? '已上传 ' + result.name + '。请选择计划月份并保存排产。'
+        : '已上传 ' + result.name + '。点击保存生效；如需沿用新文件中的机台和计划，请选择“恢复参考配置”。';
     } catch (err) { A.toast(err.message); event.target.value = ''; }
     finally { setBusy(false); }
   });
@@ -149,8 +175,10 @@
     var id = event.target.id;
     if (['cfg-save', 'cfg-add', 'cfg-excel', 'cfg-recommend', 'cfg-oracle-save'].indexOf(id) < 0) return;
     try {
-      var cfg = draft(), kind = A.$('#cfg-kind').value, eqp = A.$('#cfg-machine').value;
-      var proposal = (id === 'cfg-add' || id === 'cfg-recommend') ? plan(eqp) : null;
+      var cfg = draft();
+      var editingPlan = id === 'cfg-add' || id === 'cfg-recommend';
+      var proposal = editingPlan ? plan(A.$('#cfg-machine').value) : null;
+      var kind = editingPlan ? A.$('#cfg-kind').value : '';
       setBusy(true);
       if (id === 'cfg-oracle-save') {
         var oracle = {host:A.$('#cfg-oracle-host').value.trim(), port:Number(A.$('#cfg-oracle-port').value), service:A.$('#cfg-oracle-service').value.trim(), user:A.$('#cfg-oracle-user').value.trim(), passwordEnv:A.$('#cfg-oracle-env').value.trim(), views:JSON.parse(A.$('#cfg-oracle-views').value)};

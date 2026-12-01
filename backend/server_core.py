@@ -13,6 +13,16 @@ sys.path.insert(0, os.path.join(ROOT, 'tools'))
 from build_data import read_workbook, clean_rows, column_name, num  # noqa: E402
 
 DEFAULT_CONFIG = os.path.join(ROOT, 'config', 'config.json')
+PRODUCTION_DEFAULTS = os.path.join(ROOT, 'config', 'production-defaults.json')
+PRODUCTION_OPTIONS = {
+    'algorithm': 'ga', 'seed': 73129, 'evaluationBudget': 16, 'gaDualReference': True,
+    'gaMonthEndRefinement': True, 'gaMonthEndCrossPolicy': True, 'gaMonthEndPolish': True,
+    'gaCpReassignment': True,
+}
+
+
+def production_mode():
+    return os.path.isfile(PRODUCTION_DEFAULTS)
 EMPTY_OPTIONAL_SHEETS = {'pm', 'borrow', 'constraints', 'wip', 'weekly', 'params', 'actuals', 'downtime'}
 
 
@@ -56,8 +66,14 @@ def route_patterns():
 
 
 def load_config(path=DEFAULT_CONFIG):
+    if production_mode() and not os.path.exists(path) and os.path.abspath(path) == DEFAULT_CONFIG:
+        path = PRODUCTION_DEFAULTS
     with open(path, 'r', encoding='utf-8') as f:
         return json.load(f)
+
+
+def remote_source(path):
+    return path.lower().startswith(('http://', 'https://', '//')) or path.startswith(chr(92) * 2)
 
 
 def read_source(path):
@@ -130,32 +146,52 @@ def public_config(config_path=DEFAULT_CONFIG):
     src = cfg.get('dataSource', {})
     path = src.get('path', '')
     exists = None
-    if path and not path.startswith('http'):
+    if path and not remote_source(path):
         exists = os.path.exists(path if os.path.isabs(path) else os.path.join(ROOT, path))
     return {
         'configPath': display_path(config_path),
         'dataSource': src,
         'fieldMap': cfg.get('fieldMap', {}),
         'scheduling': cfg.get('scheduling', {}),
-        'oracle': oracle_settings(cfg.get('oracle', {})),
+        'oracle': {} if production_mode() else oracle_settings(cfg.get('oracle', {})),
         'serverMode': True,
         'sourceExists': exists,
+        'production': production_mode(),
+        'schedulerOptions': dict(PRODUCTION_OPTIONS) if production_mode() else None,
     }
+
+
+def configured_payload(config_path=DEFAULT_CONFIG, *, allow_partial=False):
+    cfg = load_config(config_path)
+    source = cfg.get('dataSource') or {}
+    if production_mode() and not source.get('path'):
+        return {'importRequired': True, 'meta': {'month': source.get('month', ''), 'source': ''},
+                'mps': [], 'lots': [], 'eqp': [], 'recipes': [], 'flows': {}}
+    return build_payload(config_path, config=cfg, allow_partial=allow_partial)
 
 
 def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=False):
     cfg = config if config is not None else load_config(config_path)
     src = cfg.get('dataSource', {})
+    production = production_mode()
+    if production and src.get('type', 'excel') != 'excel':
+        raise ValueError('现场模式使用本机 Excel 数据源')
     if src.get('type', 'excel') == 'oracle':
         read_oracle(cfg.get('oracle', {}))
     if src.get('type', 'excel') != 'excel':
         raise ValueError('不支持的数据源类型')
-    oracle_settings(cfg.get('oracle', {}))
+    if not production:
+        oracle_settings(cfg.get('oracle', {}))
     smap = dict(src.get('sheetMap', {}))
     fm = dict(cfg.get('fieldMap', {}))
     source_path = src.get('path', '')
     if not source_path:
-        raise ValueError('dataSource.path is empty in config.json')
+        raise ValueError('请选择本机 Excel 工作簿' if production else 'dataSource.path is empty in config.json')
+    if production and remote_source(source_path):
+        raise ValueError('现场模式只读取本机工作簿，请通过页面上传副本')
+    month = src.get('month') or ('' if production else '2026-09')
+    if not isinstance(month, str) or not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month):
+        raise ValueError('请选择有效的计划月份（YYYY-MM）')
     filename = read_source(source_path)
     try:
         wb = read_workbook(filename)
@@ -173,6 +209,22 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
             'eqp': ('EQPID', '机台'), 'start': ('开始时间', 'Start'), 'end': ('结束时间', 'End'),
         }),
     }
+    if production:
+        optional_tables['lots'] = (('Lot明细', '生产Lot', 'Lot', 'Lots'), {
+            'lotId': ('LotID', 'Lot ID'), 'ppn': ('PROD', 'PPN'), 'platform': ('Platform', 'TYPE'),
+            'wafer': ('Wafer Qty', 'Wafer Quantity', '片数'), 'release': ('Release Time', 'Release', '放行时间'),
+            'week': ('Target Week', '周次'), 'weeklyDue': ('Weekly Due', '周交期'),
+            'monthlyDue': ('Monthly Due', '月交期'), 'priority': ('Priority', '优先级'),
+        })
+        optional_tables.update({
+            'borrow': (('借机计划', 'Borrow'), {
+                'date': 'DATE', 'eqp': 'EQPID', 'hours': ('借机时数', 'Hours'), 'start': ('Start', '指定开始')}),
+            'pm': (('PM计划', 'PM'), {
+                'eqp': ('EQP ID', 'EQPID'), 'early': 'Early Due', 'due': 'Due Date', 'over': 'Over Due',
+                'hours': ('Estimated Hours', 'Hours'), 'start': ('Start', '指定开始')}),
+            'constraints': (('约束条件', 'Constraints'), {
+                'type': 'TYPE', 'eqp': 'EQPID', 'recipe': ('Constraint Recipe', 'Recipe')}),
+        })
     for key, (names, fields) in optional_tables.items():
         if key not in smap:
             accepted = {norm_key(name) for name in names}
@@ -388,7 +440,6 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
     _, lot_rows = rows_of('lots')
     if smap.get('lots') and not lot_rows and any(m['mps'] for m in mps):
         raise ValueError('已配置 Lot 明细表，但没有有效记录；请补齐明细或移除 lots 映射后使用默认拆批。')
-    month = src.get('month') or '2026-09'
     y, mo = [int(x) for x in month.split('-')[:2]]
     month_start = '%04d-%02d-01' % (y, mo)
     ny, nm = (y + 1, 1) if mo == 12 else (y, mo + 1)
@@ -474,6 +525,8 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
             payload[key] = overrides[key]
     payload = normalize_platforms(payload)
     ovens = [e for e in payload['eqp'] if 'OVEN' in e['type'].upper()]
+    if production and not ovens and not overrides.get('bakeResources'):
+        raise ValueError('请选择实际 BAKE 台数和每台腔体数，或在 EQP 中提供 OVEN 机台')
     payload['bakeResources'] = {'machines': len(ovens), 'chambers': 4, 'ids': [e['id'] for e in ovens]} if ovens else overrides.get('bakeResources', {'machines': 7, 'chambers': 4})
     payload['schemaVersion'] = 'confirmed-2026-11-06'
     payload = validate_schedule(payload, allow_partial=allow_partial)

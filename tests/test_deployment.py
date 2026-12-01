@@ -53,6 +53,24 @@ class DeploymentContractTests(unittest.TestCase):
             self.assertEqual(manager.backend_problems(root), [])
 
 
+class WindowsStopTests(unittest.TestCase):
+    def test_detached_service_retries_only_after_rechecking_identity(self):
+        record = {'pid': 6789, 'config': 'site.json', 'created': 'check'}
+        results = [manager.subprocess.CompletedProcess([], 1), manager.subprocess.CompletedProcess([], 0)]
+        with tempfile.TemporaryDirectory() as directory:
+            pidfile = Path(directory) / 'process.json'
+            pidfile.touch()
+            with patch.object(manager, 'PIDFILE', pidfile), patch.object(manager.platform, 'system', return_value='Windows'), \
+                    patch.object(manager, 'running', return_value=record) as identity, \
+                    patch.object(manager, 'windows_process', return_value=None), \
+                    patch.object(manager.subprocess, 'run', side_effect=results) as execute:
+                manager.stop()
+            self.assertFalse(pidfile.exists())
+        self.assertEqual(identity.call_count, 3)
+        self.assertEqual([call.args[0] for call in execute.call_args_list],
+                         [['taskkill', '/PID', '6789'], ['taskkill', '/PID', '6789', '/F']])
+
+
 class HealthReportTests(unittest.TestCase):
     def serve(self, frontend=True, data=True):
         class Handler(http.server.BaseHTTPRequestHandler):

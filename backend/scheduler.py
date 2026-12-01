@@ -482,10 +482,12 @@ def calendar_issues(data):
 
 
 def simulate(data, options, policy=None):
+    reassign_after_decode = options.get('_reassignCpAfterDecode', False)
     start = parse_date(data['meta']['start'])
     month_end = start + data['meta']['days'] * DAY
     ctx = {
-        'data': data, 'options': options, 'start': start, 'monthEnd': month_end,
+        'data': data, 'options': {key: value for key, value in options.items() if key != '_reassignCpAfterDecode'},
+        'start': start, 'monthEnd': month_end,
         'horizonEnd': month_end, 'horizonDays': data['meta']['days'],
         'weekMeta': {}, 'weekEndByProd': {}, 'prodMps': {}, 'prodPlatform': {},
         'platformMps': {}, 'eqpByType': {}, 'machineMap': {}, 'machines': [],
@@ -941,6 +943,16 @@ def simulate(data, options, policy=None):
         if not math.isfinite(lot['complete']):
             lot['status'] = 'unscheduled'
 
+    reassignment = None
+    if reassign_after_decode:
+        from cp_reassignment import reassign_cp
+
+        started = time.perf_counter()
+        reassignment = reassign_cp(ctx, gap)
+        reassignment['runtimeMs'] = round(1000 * (time.perf_counter() - started), 2)
+        if reassignment['applied']:
+            now = reassignment['horizonEnd']
+
     for machine in ctx['machines']:
         machine.pop('homeRecipes')
         machine.pop('recipe')
@@ -951,6 +963,8 @@ def simulate(data, options, policy=None):
     ctx['horizonDays'] = (ctx['horizonEnd'] - start) / DAY
 
     result = finalize(ctx)
+    if reassignment is not None:
+        result['cpReassignment'] = reassignment
     result['schemaVersion'] = 'pdf-ga-2026-12-01'
     result['productStats'] = []
     completed_by_product = defaultdict(list)

@@ -22,7 +22,8 @@ PIDFILE = STATE / 'process.json'
 LOG = STATE / 'server.log'
 SERVER = BACKEND / 'server.py'
 REQUIRED_BACKEND = ('server.py', 'server_core.py', 'data_sources.py', 'diagnostics.py',
-                    'scheduler.py', 'optimizer.py', 'platforms.py', 'input_rules.py')
+                    'scheduler.py', 'optimizer.py', 'genetic.py', 'changeovers.py', 'cp_reassignment.py',
+                    'platforms.py', 'input_rules.py')
 REQUIRED_FRONTEND = (
     'index.html',
     'assets/styles.css',
@@ -55,9 +56,12 @@ def fail(message):
 
 
 def settings():
-    config = Path(os.environ.get('CONFIG', str(ROOT / 'config/config.json'))).expanduser().resolve()
+    default = ROOT / 'config/config.json'
+    profile = ROOT / 'config/production-defaults.json'
+    config = Path(os.environ.get('CONFIG', str(default))).expanduser().resolve()
+    source = profile if profile.is_file() and config == default.resolve() and not config.exists() else config
     try:
-        with config.open(encoding='utf-8') as f:
+        with source.open(encoding='utf-8') as f:
             cfg = json.load(f)
     except FileNotFoundError:
         fail('配置文件不存在：' + str(config))
@@ -70,7 +74,8 @@ def settings():
     server = cfg.get('server') or {}
     if not isinstance(server, dict):
         fail('config/server 必须是 JSON 对象：' + str(config))
-    host = str(os.environ.get('HOST', server.get('host', '0.0.0.0'))).strip()
+    default_host = '127.0.0.1' if profile.is_file() else server.get('host', '0.0.0.0')
+    host = str(os.environ.get('HOST', default_host)).strip()
     if not host:
         fail('监听地址不能为空；请检查 HOST 或 config/server.host。')
     try:
@@ -92,7 +97,9 @@ def backend_problems(root=None):
 
 def frontend_problems(root=None):
     base = Path(root or FRONTEND)
-    problems = ['frontend/' + name for name in REQUIRED_FRONTEND if not (base / name).is_file()]
+    production = (base.parent / 'config/production-defaults.json').is_file()
+    problems = ['frontend/' + name for name in REQUIRED_FRONTEND
+                if not (production and name == 'assets/data.js') and not (base / name).is_file()]
     index = base / 'index.html'
     if index.is_file():
         try:
@@ -113,7 +120,7 @@ def data_problems(data):
             problems.append('数据字段 %s 不是列表' % key)
     if not isinstance(data.get('flows'), dict):
         problems.append('数据字段 flows 不是对象')
-    if not isinstance(data.get('meta'), dict) or not data['meta'].get('month'):
+    if not isinstance(data.get('meta'), dict) or (not data.get('importRequired') and not data['meta'].get('month')):
         problems.append('数据字段 meta.month 缺失')
     return problems
 
@@ -137,9 +144,9 @@ def check():
     except OSError as error:
         fail('运行目录不可写：%s（%s）' % (STATE, error))
     sys.path.insert(0, str(BACKEND))
-    from server_core import build_payload
+    from server_core import configured_payload, production_mode
     try:
-        data = build_payload(str(config))
+        data = configured_payload(str(config), allow_partial=production_mode())
     except Exception as error:
         fail('读取数据源失败：' + str(error))
     issues = data_problems(data)
@@ -148,7 +155,10 @@ def check():
     print('环境：%s / %s / Python %s' % (platform.system(), platform.machine(), platform.python_version()))
     print('Python：%s\n配置：%s\n监听：%s:%d' % (sys.executable, config, host, port))
     print('前端：frontend/index.html 及 %d 个静态资源；后端：backend/server.py' % (len(REQUIRED_FRONTEND) - 1))
-    print('输入：%d wafer / %d lot / %d 台 CP；前端与 API 由同一服务同源提供。' % (sum(l[3] for l in data['lots']), len(data['lots']), len([e for e in data['eqp'] if 'OVEN' not in e['type'].upper()])))
+    if data.get('importRequired'):
+        print('待导入生产工作簿。请在网页选择 Excel 和计划月份。')
+    else:
+        print('输入：%d wafer / %d lot / %d 台 CP；前端与 API 由同一服务同源提供。' % (sum(l[3] for l in data['lots']), len(data['lots']), len([e for e in data['eqp'] if 'OVEN' not in e['type'].upper()])))
     if data.get('planIssues'):
         print('注意：当前计划存在 %d 项冲突，启动后请在页面修正。' % len(data['planIssues']))
     return config, host, port
@@ -255,7 +265,8 @@ def health_report(host, port):
     try:
         status, body = http_get(url + '/api/data', timeout=8)
         data = json.loads(body.decode('utf-8'))
-        report['data'] = status == 200 and bool(data.get('mps')) and bool(data.get('lots')) and bool(data.get('eqp'))
+        report['data'] = status == 200 and (data.get('importRequired') is True or
+                                           bool(data.get('mps') and data.get('lots') and data.get('eqp')))
     except Exception as error:
         report['error'] = '数据接口未通过：' + str(error)
         return report
@@ -346,13 +357,16 @@ def start():
     if report['ok']:
         print('启动成功：PID %d\n访问：%s\n日志：%s' % (process.pid, base_url(host, port), LOG))
         print('前后端已联通：首页、/api/health、/api/data。')
-        print('仅限受控内网；本脚本不修改防火墙，也不配置认证或 HTTPS。')
-        try:
-            addresses = sorted({entry[4][0] for entry in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)})
-            for address in addresses:
-                print('候选访问地址：http://%s:%d' % (address, port))
-        except OSError:
-            pass
+        if host in ('127.0.0.1', 'localhost', '::1'):
+            print('当前仅监听本机回环地址。')
+        else:
+            print('仅限受控内网；本脚本不修改防火墙，也不配置认证或 HTTPS。')
+            try:
+                addresses = sorted({entry[4][0] for entry in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)})
+                for address in addresses:
+                    print('候选访问地址：http://%s:%d' % (address, port))
+            except OSError:
+                pass
         open_browser(host, port)
         return
     terminate_process(process)
@@ -368,10 +382,24 @@ def stop():
         return
     if platform.system() == 'Windows':
         # Revalidate creation time immediately before terminating the process.
-        running()
-        result = subprocess.run(['taskkill', '/PID', str(record['pid'])], capture_output=True)
+        current = running()
+        if current != record:
+            if current is None:
+                print('已停止。')
+                return
+            fail('进程身份已变化，不会终止；请人工核对。')
+        command = ['taskkill', '/PID', str(record['pid'])]
+        result = subprocess.run(command, capture_output=True)
         if result.returncode:
-            fail('停止失败，请通过任务管理器核对本应用进程。')
+            # Background Python has no window to close. Verify identity again
+            # before taskkill falls back to terminating the detached instance.
+            current = running()
+            if current is not None:
+                if current != record:
+                    fail('进程身份已变化，不会终止；请人工核对。')
+                result = subprocess.run(command + ['/F'], capture_output=True)
+                if result.returncode and windows_process(record['pid']):
+                    fail('停止失败，请通过任务管理器核对本应用进程。')
         for _ in range(20):
             if not windows_process(record['pid']):
                 PIDFILE.unlink(missing_ok=True)

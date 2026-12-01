@@ -311,3 +311,30 @@ python tools/benchmark_scheduler.py --days 30 --ga-only --stagger-release --stag
 python tools/benchmark_scheduler.py --days 30 --ga-only --stagger-release --ga-month-end-cross-policy --seed 73130 --evaluation-budget 15 --output month-end-budget15.json
 python tools/benchmark_scheduler.py --days 30 --ga-only --stagger-release --ga-month-end-cross-policy --ga-month-end-baseline-budget 15 --seed 73130 --evaluation-budget 17 --output month-end-baseline15.json
 ```
+
+
+
+## 双策略后试排与 CP 局部重排
+
+月末双策略通过交付验收后，额外候选可给参考中跨月 48 小时内完工的 Lot 提高优先级。该候选占一次完整解码，再按有向工序依赖和机台日历做有界局部重排，最后与双策略参考逐 PPN 比较。月内出片、未排批次、月内和全程换线均通过原有保护条件时才采用。图计算单独计数。
+
+局部重排保留所有 Lot 工艺、BAKE 批组及炉腔顺序。尝试把 CP 工序插到邻近的同 Recipe 同针卡段内，跨机改派检查平台及禁加工规则。按放行、前序、PM、借机和停机阻挡重新计算 CP 准备与加工时间、BAKE 放行与冷却占腔，以及 QTIME。循环、交付减量、换线增加或整单完工更晚的候选被拒绝。存在 WIP 或路线未排完整时保留解码结果。应用后按最终时间重建机台、批次、Lot 和换线记录。
+
+| 验证组 | 同预算候选 | 月内预计 / 计划 | 月内 / 全程换线 | 选解 / 回放图评估 | 5c9a68c → 本轮耗时（秒） |
+|---|---:|---:|---:|---:|---:|---:|
+| 九波 73129 单策略 | 14 | 10,244 / 11,000 | 457 / 533 → 434 / 510 | 0 / 243 | 24.67 → 24.88 |
+| 九波 73129 双策略 | 15 | 10,237 / 11,000 | 455 / 549 → 428 / 524 | 0 / 245 | 31.08 → 30.84 |
+| 九波 73129 双策略后试排 | 16 | 10,237 → 10,319 / 11,000 | 455 / 549 → 443 / 522 | 256 / 256 | 33.28 → 34.88 |
+| 九波 73130 | 16 | 10,107 / 11,000 | 504 / 585 | 0 / 0 | 33.58 → 31.56 |
+| 五波 20261202 | 16 | 9,943 / 11,000 | 611 / 727 | 0 / 0 | 28.03 → 27.25 |
+| 随包一次投料 20261201 | 16 | 10,133 / 11,000 | 535 / 638 | 0 / 0 | 32.48 → 30.84 |
+
+九波主种子 16 候选的最后一轮原始解码为 10,294 片、464 / 543 次。图重排采纳 21 次，补回 PPN64 的 25 片，成为 10,319 片、443 / 522 次。相对上一版双策略，PPN03 +11、PPN12 +16、PPN15 +14、PPN21 +16、PPN33 +19、PPN36 +6，其余 66 个 PPN 持平。逐 PPN 同时达到此前 14 候选单策略和 15 候选双策略的较高值。14 和 15 候选只在最终回放加图重排，GA 候选及每道 CP 的 Recipe、针卡、加工时长与对照一致，各 PPN 持平。16 候选中第 16 次解码和最终诊断各执行一遍图重排。未采纳的图评估与单次诊断回放均计入报告。
+
+```bash
+python tools/benchmark_scheduler.py --days 30 --ga-only --stagger-release --ga-month-end-polish --compare-prior-month-end --seed 73129 --evaluation-budget 16 --output round-5.json
+python tools/schedule_demo.py solve --ga-month-end-cross-policy --no-ga-cp-reassignment --evaluation-budget 15
+python tools/build_production_package.py
+```
+
+首条命令的 `priorMonthEndGa` 复现同预算旧双策略。现场 ZIP 锁定 16 候选与种子 73129，首次开机待导入。开发仓库仍保留样本和对照入口。
