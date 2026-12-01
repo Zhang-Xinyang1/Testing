@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(ROOT, 'tools'))
 from build_data import read_workbook, clean_rows, column_name, num  # noqa: E402
 
 DEFAULT_CONFIG = os.path.join(ROOT, 'config', 'config.json')
-EMPTY_OPTIONAL_SHEETS = {'pm', 'borrow', 'constraints', 'wip', 'weekly', 'params'}
+EMPTY_OPTIONAL_SHEETS = {'pm', 'borrow', 'constraints', 'wip', 'weekly', 'params', 'actuals', 'downtime'}
 
 
 def norm_key(value):
@@ -151,8 +151,8 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
     if src.get('type', 'excel') != 'excel':
         raise ValueError('不支持的数据源类型')
     oracle_settings(cfg.get('oracle', {}))
-    smap = src.get('sheetMap', {})
-    fm = cfg.get('fieldMap', {})
+    smap = dict(src.get('sheetMap', {}))
+    fm = dict(cfg.get('fieldMap', {}))
     source_path = src.get('path', '')
     if not source_path:
         raise ValueError('dataSource.path is empty in config.json')
@@ -162,6 +162,27 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
     finally:
         if source_path.startswith(('http://', 'https://')):
             os.unlink(filename)
+
+    optional_tables = {
+        'actuals': (('实际完成', 'Actuals'), {
+            'id': ('记录ID', 'Record ID', 'ID'), 'ppn': ('PPN',),
+            'completedAt': ('完成时间', 'Completed At'), 'wafers': ('实际完成片数', 'Wafers'),
+            'source': ('来源', 'Source'),
+        }),
+        'downtime': (('CP宕机', 'CP Downtime'), {
+            'eqp': ('EQPID', '机台'), 'start': ('开始时间', 'Start'), 'end': ('结束时间', 'End'),
+        }),
+    }
+    for key, (names, fields) in optional_tables.items():
+        if key not in smap:
+            accepted = {norm_key(name) for name in names}
+            found = [name for name, _ in wb if norm_key(name) in accepted]
+            if len(found) > 1:
+                raise ValueError('请明确配置数据表：' + '、'.join(found))
+            if found:
+                smap[key] = found[0]
+        if smap.get(key) and not any(norm_key(smap[key]) == norm_key(name) for name in fm):
+            fm[smap[key]] = fields
 
     sheet_headers = {}
 
@@ -205,6 +226,8 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
             'cards': ('recipe', 'cards'), 'flow': ('prod', 'step', 'recipe', 'time'),
             'borrow': ('date', 'eqp', 'hours'), 'pm': ('eqp', 'early', 'due', 'over', 'hours'),
             'lots': ('lotId', 'wafer'), 'wip': ('lotId',),
+            'actuals': ('id', 'ppn', 'completedAt', 'wafers'),
+            'downtime': ('eqp', 'start', 'end'),
         }
         for logical in required.get(key, ()):
             column = mapping.get(logical)
@@ -434,8 +457,21 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
         if key in overrides:
             payload[key] = overrides[key]
     _, wip_rows = rows_of('wip')
-    wip = [{key: get(r, 'wip', key, '') for key in ('lotId', 'lotKey', 'eqp', 'chamber', 'card', 'recipe', 'start', 'end')} for r in wip_rows]
+    wip = [{key: get(r, 'wip', key, '') for key in ('lotId', 'lotKey', 'eqp', 'chamber', 'card', 'recipe', 'step', 'start', 'end')} for r in wip_rows]
     payload['wip'] = overrides.get('wip', wip)
+    if smap.get('actuals'):
+        _, actual_rows = rows_of('actuals')
+        payload['actuals'] = [{'id': get(r, 'actuals', 'id'), 'ppn': get(r, 'actuals', 'ppn'),
+                               'completedAt': get(r, 'actuals', 'completedAt'),
+                               'wafers': getn(r, 'actuals', 'wafers', None),
+                               'source': get(r, 'actuals', 'source') or smap['actuals']} for r in actual_rows]
+    if smap.get('downtime'):
+        _, downtime_rows = rows_of('downtime')
+        payload['downtime'] = [{key: get(r, 'downtime', key) for key in ('eqp', 'start', 'end')}
+                               for r in downtime_rows]
+    for key in ('actuals', 'downtime', 'utilizationWindow'):
+        if key in overrides:
+            payload[key] = overrides[key]
     payload = normalize_platforms(payload)
     ovens = [e for e in payload['eqp'] if 'OVEN' in e['type'].upper()]
     payload['bakeResources'] = {'machines': len(ovens), 'chambers': 4, 'ids': [e['id'] for e in ovens]} if ovens else overrides.get('bakeResources', {'machines': 7, 'chambers': 4})
@@ -480,6 +516,9 @@ def validate_schedule(data, *, allow_partial=False):
     for e in data['eqp']:
         require(bool(e.get('type')), '机台 TYPE 不能为空')
         require(len(split_platforms(e['type'])) == 1, '每台设备只能填写一个 TYPE：' + e['id'])
+        if 'cardEmpty' in e:
+            require(type(e['cardEmpty']) is bool and not (e['cardEmpty'] and e.get('card')),
+                    '已知空机标记与初始针卡冲突：' + e['id'])
     cp_types = {e['type'] for e in data['eqp'] if 'OVEN' not in e['type'].upper()}
 
     def validate_platform(value, label):
@@ -604,6 +643,34 @@ def validate_schedule(data, *, allow_partial=False):
         week_spans[weekly['week']] = span
     spans = sorted(week_spans.values())
     require(all(spans[i][0] >= spans[i - 1][1] for i in range(1, len(spans))), '不同 Week 的日期范围不能重叠')
+    if 'actuals' in data:
+        actuals = data['actuals']
+        require(actuals is None or isinstance(actuals, list), '实际完成量必须为记录列表')
+        actual_ids = set()
+        for row in actuals or []:
+            require(isinstance(row, dict), '实际完成量记录必须为对象')
+            key, product = identifier(row.get('id')), base_ppn(row.get('ppn'))
+            require(key and key not in actual_ids and product, '实际完成记录 ID 必须唯一且包含 PPN')
+            actual_ids.add(key)
+            quantity = row.get('wafers')
+            require(number(quantity) and quantity >= 0 and quantity == int(quantity),
+                    '实际完成片数必须为非负整数：' + key)
+            date(row.get('completedAt'))
+            row.update(id=key, ppn=product, wafers=int(quantity))
+    if 'downtime' in data:
+        require(isinstance(data['downtime'], list), 'CP 宕机必须为记录列表')
+        for row in data['downtime']:
+            require(isinstance(row, dict), 'CP 宕机记录必须为对象')
+            row['eqp'] = identifier(row.get('eqp'))
+            require(row['eqp'] in cp_ids, '宕机引用未知 CP 机台：' + row['eqp'])
+            require(date(row.get('start')) < date(row.get('end')), 'CP 宕机结束必须晚于开始')
+    if 'utilizationWindow' in data:
+        window = data['utilizationWindow']
+        require(isinstance(window, dict), '利用率统计窗必须为对象')
+        month_start = date(data['meta']['start'])
+        require(month_start <= date(window.get('start')) <= date(window.get('end'))
+                <= month_start + timedelta(days=data['meta']['days']),
+                '利用率统计窗须位于排产期间内')
     data['wip'] = resolve_wip(data)
     occupied = {}
     for w in data['wip']:
@@ -623,9 +690,15 @@ def validate_schedule(data, *, allow_partial=False):
             require(not w.get('card') and not w.get('recipe'), 'BAKE 在制不应填写 CP 针卡或 Recipe')
         else:
             require(not w.get('chamber'), 'CP 在制不应填写 BAKE 腔体')
+            require(not w.get('step') or w['step'] in ('CP1', 'CP2', 'CP3', 'CP4'),
+                    'CP 在制工序仅允许 CP1、CP2、CP3、CP4')
             card = w.get('card') or machines[eqp].get('card')
             require(bool(card), 'CP 在制需要针卡类型')
+            if not w.get('card'):
+                w['cardInferred'] = True
             w['card'] = card
+            require(not any(row['eqp'] == eqp and date(row['start']) < end and date(row['end']) > start
+                            for row in data.get('downtime', [])), 'CP 在制与宕机时间冲突：' + eqp)
         for a, b, other in occupied.get(resource, []):
             if start < b and end > a:
                 require(eqp in bake_ids and (start, end) == (a, b), '在制资源时间冲突：' + resource)

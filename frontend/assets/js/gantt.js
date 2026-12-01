@@ -17,15 +17,27 @@
     var matches = matchingMachines(result, query);
     if (!matches.length) return '<div class="note-card">未找到匹配的 CP 机台。</div>';
     return matches.map(function (m) {
-      var changes = m.recipeChanges || [];
+      var changes = m.changeoverEvents || [];
       var items = changes.map(function (change) {
-        return '<li>' + fmtDateTime(change.start) + ' · ' + esc(change.fromRecipe) + ' → ' +
-          esc(change.toRecipe) + ' · ' + esc(change.lotId) + '</li>';
+        var before = change.before, after = change.after;
+        var state = function (op) {
+          return [op.recipe || '未知 Recipe', op.card || '未知卡', op.temperature || '未知温度',
+            op.lotId || '期初状态', op.step || ''].filter(Boolean).join(' / ');
+        };
+        var label = (change.status === 'initial' ? '首笔 · ' : '') + A.changeoverLabels[change.category];
+        return '<li><b>' + A.fmtExactLocal(change.start) + ' · ' + esc(label) + '</b> · ' +
+          esc(state(before)) + ' → ' + esc(state(after)) + ' · 准备 ' +
+          (change.prepMinutes == null ? '未知' : esc(change.prepMinutes) + ' 分钟') +
+          ' · ' + esc(A.opportunityLabel(change.opportunity)) + '</li>';
       });
+      var utilization = m.utilizationDetails;
+      var details = utilization ? '<p>加工 ' + (utilization.productionMs / HOUR).toFixed(1) +
+        ' h / ' + (utilization.denominatorMs / HOUR).toFixed(1) + ' h · 宕机 ' +
+        (utilization.downtimeMs / HOUR).toFixed(1) + ' h</p>' : '';
       return '<details class="config-details"' + (matches.length === 1 ? ' open' : '') +
-        '><summary>' + esc(m.id) + ' · 月内 Recipe 换线 ' + num(changes.length) + ' 次' +
+        '><summary>' + esc(m.id) + ' · 月内换线 ' + num(m.changeoverCount || 0) + ' 次' +
         (Number.isFinite(m.utilization) ? ' · 加工利用率 ' + A.pct(m.utilization) : '') +
-        '</summary>' + (items.length ? '<ul>' + items.join('') + '</ul>' : '<p>月内无已知 Recipe 切换。</p>') + '</details>';
+        '</summary>' + details + (items.length ? '<ul>' + items.join('') + '</ul>' : '<p>月内无换线明细。</p>') + '</details>';
     }).join('');
   }
 
@@ -340,7 +352,7 @@ function ganttHit(e) {
         '<div class="tip-row"><span class="tip-muted">Recipe</span><span>' + esc(t.recipe) + '</span></div>' +
         '<div class="tip-row"><span class="tip-muted">针卡</span><span class="mono">' + esc(t.card) + '</span></div>' +
         '<div class="tip-row"><span class="tip-muted">时间</span><span>' + fmtDateTime(t.start) + ' → ' + A.SCHED.fmt(t.end, false) + '</span></div>' +
-        '<div class="tip-row"><span class="tip-muted">加工 / 换卡</span><span>' + (t.duration / 60000).toFixed(0) + ' min + ' + (t.setup / 60000).toFixed(0) + ' min</span></div>' +
+        '<div class="tip-row"><span class="tip-muted">纯加工 / 准备</span><span>' + (t.duration / 60000).toFixed(0) + ' min + ' + (t.setup / 60000).toFixed(0) + ' min</span></div>' +
         '<div class="tip-row"><span class="tip-muted">晶圆</span><span>' + t.wafer + ' pcs</span></div>';
     } else if (hit.type === 'bake') {
       var b = hit.data;

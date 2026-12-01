@@ -26,7 +26,7 @@
 
   A.state = {
     data: null, config: null, mode: 'embedded', loadError: null, result: null,
-    options: { strategy: 'attainment', borrowMode: 'reserve', bakeWindowHours: null, maxDelayHours: 0 },
+    options: { algorithm: 'ga', seed: 20261201, evaluationBudget: 12, bakeWindowHours: null },
     view: 'mps',
     mps: { q: '', platform: 'all' },
     gantt: { mode: 'all', range: '1d', anchor: 0, platform: 'all', q: '', machineQuery: '' },
@@ -37,10 +37,13 @@
   A.stateRef = A.state;
 
   A.esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); };
-  A.pct = function (v, d) { return (v * 100).toFixed(d == null ? 1 : d) + '%'; };
+  A.pct = function (v, d) { if (v == null) return '未提供'; return (v * 100).toFixed(d == null ? 1 : d) + '%'; };
   A.num = function (v) { return Math.round(v).toLocaleString('en-US'); };
   A.fmtDate = function (ms) { if (ms == null || !isFinite(ms)) return '—'; var d = new Date(ms + 8 * HOUR); return (d.getUTCMonth() + 1) + '/' + d.getUTCDate(); };
   A.fmtDateTime = function (ms) { return ms != null && isFinite(ms) ? A.fmtDate(ms) + ' ' + SCHED.fmt(ms, false) : '—'; };
+  A.fmtExactLocal = function (ms) {
+    return Number.isFinite(ms) ? new Date(ms + 8 * HOUR).toISOString().slice(0, 23).replace('T', ' ') : '—';
+  };
   A.pad2 = function (n) { return n < 10 ? '0' + n : '' + n; };
   A.bar = function (v, cls) { return '<div class="bar ' + (cls || '') + '"><span style="width:' + (Math.max(0, Math.min(1, v)) * 100).toFixed(1) + '%"></span></div>'; };
   A.pfBadge = function (p) { return '<span class="platform-badge pf-' + A.esc(p) + '">' + A.esc(p) + '</span>'; };
@@ -48,6 +51,22 @@
     if (s === 'attainment') return '产品 MPS 达成率均衡';
     if (s === 'weekly') return (A.state.result && A.state.result.weeklyHasTargets) ? '周目标优先' : '周次优先';
     return { due: '交期优先', changeover: '减少 Recipe 换线', spt: '短工序优先' }[s] || s;
+  };
+  A.changeoverLabels = {'recipe-only': '仅换 Recipe', 'card-only': '仅换卡',
+    'recipe-and-card': 'Recipe 与针卡同换', unclassified: '已确认，类型待定',
+    unknown: '变化无法确认', 'initial-install': '初装', unchanged: '状态相同'};
+  A.opportunityLabel = function (opportunity) {
+    if (!opportunity) return '无派工证据';
+    var statuses = {'review-opportunity': '可复核机会', blocked: '存在阻挡',
+      'no-ready-match': '没有就绪的同 Recipe 同卡候选', 'unknown-prior-state': '前序状态不完整'};
+    var blockers = {platform: '机台组不兼容', 'prohibited-recipe': '禁加工',
+      'card-incompatible': '针卡不兼容', 'no-continuous-slot': '连续空档不足',
+      'legacy-dispatch-order': '旧派工队列限制', 'not-released': '未就绪'};
+    var detail = Object.keys(opportunity.blockers).map(function (key) {
+      return (blockers[key] || key) + ' ' + opportunity.blockers[key];
+    });
+    if (opportunity.candidate) detail.unshift(opportunity.candidate.lotId + ' / ' + opportunity.candidate.step);
+    return (statuses[opportunity.status] || opportunity.status) + (detail.length ? ' · ' + detail.join('、') : '');
   };
   A.borrowName = function (b) { return '指定日期内安排借机'; };
 

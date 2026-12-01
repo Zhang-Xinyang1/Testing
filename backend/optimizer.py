@@ -7,6 +7,8 @@ No move edits task timestamps or bypasses resource/route constraints.
 import copy
 import math
 
+from genetic import evolve
+
 
 POLICIES = (
     {'name': 'balanced', 'workWeight': 0.20, 'tailWeight': 0.5},
@@ -32,8 +34,8 @@ def objective(result):
                  if lot.get('complete') is not None and math.isfinite(lot['complete'])]
     span = max(completed + [result['start']]) - result['start']
     return (rates, result['metrics']['completedWafers'],
-            -result['metrics']['unscheduledLots'], -result['metrics']['recipeChanges'], -span,
-            -sum(m['setupMs'] for m in result['machines']))
+            -result['metrics']['unscheduledLots'], -result['metrics']['changeovers'],
+            -result['metrics']['preparationWindowMinutes'], -span)
 
 
 def summary(result):
@@ -44,9 +46,9 @@ def summary(result):
         'completedMonth': result['metrics']['completedMonth'],
         'completedWafers': result['metrics']['completedWafers'],
         'unscheduledLots': result['metrics']['unscheduledLots'],
-        'recipeChanges': -score[3],
-        'makespanHours': -score[4] / 3600000,
-        'setupMinutes': -score[5] / 60000,
+        'changeovers': -score[3],
+        'makespanHours': -score[5] / 3600000,
+        'setupMinutes': -score[4],
     }
 
 
@@ -55,7 +57,7 @@ def _neighbors(result, policy, recipe_optimization):
     base = policy or POLICIES[0]
     weak = sorted((p for p in result['productStats'] if p['mps'] > 0 and p['rate'] < 1),
                   key=lambda p: (p['rate'], p['ppn']))
-    if not weak and recipe_optimization and result['metrics']['recipeChanges']:
+    if not weak and recipe_optimization and result['metrics']['changeovers']:
         affinity = base.get('recipeAffinity', 0)
         for amount in (-0.1, 0.1):
             weight = round(affinity + amount, 2)
@@ -81,9 +83,18 @@ def _neighbors(result, policy, recipe_optimization):
 
 
 def search_schedules(data, options, windows, simulate):
-    algorithm = options.get('algorithm', 'search')
-    if algorithm not in ('greedy', 'search'):
-        raise ValueError('algorithm 必须为 greedy 或 search')
+    algorithm = options.get('algorithm', 'ga')
+    if algorithm not in ('greedy', 'search', 'ga'):
+        raise ValueError('algorithm 必须为 ga、search 或 greedy')
+    budget = options.get('evaluationBudget', 12 if algorithm == 'ga' else 64)
+    seed = options.get('seed', 20261201)
+    population = options.get('populationSize', 5)
+    if type(budget) is not int or not 1 <= budget <= 128:
+        raise ValueError('evaluationBudget 必须为 1 至 128 的整数')
+    if type(seed) is not int or not 0 <= seed <= 2 ** 32 - 1:
+        raise ValueError('seed 必须为 0 至 4294967295 的整数')
+    if type(population) is not int or not 2 <= population <= 12:
+        raise ValueError('populationSize 必须为 2 至 12 的整数')
     iterations = options.get('searchIterations', 8)
     if type(iterations) is not int or not 0 <= iterations <= 32:
         raise ValueError('searchIterations 必须为 0 至 32 的整数')
@@ -95,43 +106,57 @@ def search_schedules(data, options, windows, simulate):
     best, best_policy, best_window = None, None, windows[0]
     trials, seen = [], set()
 
-    def evaluate(window, policy, phase, move=''):
+    def evaluate(window, policy, phase, move='', generation=None):
         nonlocal best, best_policy, best_window
+        if len(trials) >= budget:
+            return None
         # Identity excludes the human-readable name; equal neighbors are not rerun.
         identity = (window, None if policy is None else (
             policy['workWeight'], policy['tailWeight'], policy.get('recipeAffinity', 0),
-            policy.get('stageWeight', 0),
+            policy.get('stageWeight', 0), policy.get('holdHours', 0),
             tuple(sorted(policy.get('productBias', {}).items())),
-            tuple(sorted(policy.get('lotBias', {}).items()))))
+            tuple(sorted(policy.get('lotBias', {}).items())),
+            tuple(sorted(policy.get('recipeBias', {}).items())),
+            tuple(sorted(policy.get('operationBias', {}).items()))))
         if identity in seen:
-            return False
+            return None
         seen.add(identity)
-        result = simulate(data, dict(options, bakeWindowHours=window), policy)
-        accepted = best is None or objective(result) > objective(best)
+        result = simulate(data, dict(options, bakeWindowHours=window, explainChanges=False), policy)
+        score = objective(result)
+        accepted = best is None or score > objective(best)
         trials.append(dict(summary(result), phase=phase,
                            policy=policy['name'] if policy else 'legacy', move=move,
-                           bakeWindowHours=window, accepted=accepted))
+                           bakeWindowHours=window, accepted=accepted, generation=generation))
         if accepted:
             best, best_policy, best_window = result, policy, window
-        return True
+        return score
 
     # The original scheduler is always included as an incumbent. Thus search
     # cannot worsen the objective for the same input and BAKE windows.
-    for window in windows:
+    for window in (windows[:1] if algorithm == 'ga' else windows):
         evaluate(window, None, 'baseline')
     baseline = summary(best)
+    convergence = []
+    if algorithm == 'ga':
+        convergence = evolve(data, windows, seed, population, budget - len(trials), evaluate)
     if algorithm == 'search':
         cp_recipes = {op[1] for route in data.get('flows', {}).values()
                       for op in route if op[0].startswith('CP')}
-        for policy in POLICIES:
-            for window in windows:
-                evaluate(window, policy, 'multi-start')
+        policies = POLICIES
         if recipe_optimization and len(cp_recipes) > 1:
-            for policy in RECIPE_POLICIES:
-                for window in windows[:1] if policy['recipeAffinity'] >= 1 else windows:
+            policies += RECIPE_POLICIES
+        # Try the first window of every policy before spending a tight budget on
+        # additional windows. Reserve up to a third for local moves.
+        initial_limit = max(min(len(windows) + len(policies), budget),
+                            budget - min(iterations, budget // 3))
+        for window in windows:
+            for policy in policies:
+                if len(trials) >= initial_limit:
+                    break
+                if window == windows[0] or policy.get('recipeAffinity', 0) < 1:
                     evaluate(window, policy, 'multi-start')
         evaluated = 0
-        while evaluated < iterations:
+        while evaluated < iterations and len(trials) < budget:
             progressed = False
             # Freeze the parent of this neighborhood even if a move is accepted.
             parent, policy, window = best, best_policy, best_window
@@ -144,13 +169,30 @@ def search_schedules(data, options, windows, simulate):
             if not progressed:
                 break
 
+    if convergence:
+        incumbent = trials[0]
+        for generation in convergence:
+            for item in trials[:1 + generation['evaluated']]:
+                if item['accepted']:
+                    incumbent = item
+            generation['best'] = {key: incumbent[key] for key in
+                                  ('completedWafers', 'minProductRate', 'changeovers', 'setupMinutes')}
+    selected = simulate(data, dict(options, bakeWindowHours=best_window, explainChanges=True), best_policy)
+    if objective(selected) != objective(best):
+        raise AssertionError('诊断回放与所选候选评分不一致')
+    parameters = copy.deepcopy(best_policy)
+    if parameters and 'operationBias' in parameters:
+        parameters['operationBias'] = [[*key, weight] for key, weight in parameters['operationBias'].items()]
+    best = selected
     best['trials'] = trials
     best['optimization'] = {
-        'algorithm': algorithm, 'version': 2,
-        'objective': 'leximin-attainment, wafers, scheduled-lots, recipe-changes, makespan, setup-time',
-        'evaluations': len(trials), 'localSearchBudget': iterations,
-        'selectedPolicy': best_policy['name'] if best_policy else 'legacy',
-        'selectedPolicyParameters': copy.deepcopy(best_policy),
+        'algorithm': algorithm, 'version': 3,
+        'objective': 'leximin-attainment, wafers, scheduled-lots, changeovers, preparation-time, makespan',
+        'evaluations': len(trials), 'decodes': len(trials) + 1, 'evaluationBudget': budget,
+        'localSearchBudget': iterations if algorithm == 'search' else None,
+        'seed': seed if algorithm == 'ga' else None, 'populationSize': population if algorithm == 'ga' else None,
+        'convergence': convergence, 'selectedPolicy': best_policy['name'] if best_policy else 'legacy',
+        'selectedPolicyParameters': parameters,
         'baseline': baseline, 'selected': summary(best),
         'globalOptimalityProven': False,
     }

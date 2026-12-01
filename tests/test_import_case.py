@@ -147,6 +147,24 @@ class ImportCaseTests(unittest.TestCase):
         self.assertIn('C03', {f['code'] for f in findings})
         self.assertFalse([f for f in findings if f['code'].startswith('R')])
 
+    def test_optional_actual_sheet_is_detected_for_normal_excel_import(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'actuals.xlsx'
+            sheets = export_sheets() + [('Actuals', [
+                ['Record ID', 'PPN', 'Completed At', 'Wafers'],
+                ['SHIFT-1', 'ProductA', '2026-09-18', 8],
+            ])]
+            write_export(path, sheets)
+            config = load_config()
+            config['dataSource']['path'] = str(path)
+            data = build_payload(config=config)
+        result = run(data, {'evaluationBudget': 8, 'seed': 15})
+        rows = {row['ppn']: row for row in result['productStats']}
+        self.assertEqual(result['optimization']['algorithm'], 'ga')
+        self.assertEqual(rows['PRODUCTA']['actual'], 8)
+        self.assertEqual(rows['PRODUCTA']['actualRecords'][0]['source'], 'Actuals')
+        self.assertIsNone(rows['PRODUCTB']['actual'])
+
     def test_api_references_are_case_insensitive_without_mutating_input(self):
         original = platform_case()
         data = copy.deepcopy(original)

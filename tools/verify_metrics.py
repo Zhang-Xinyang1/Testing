@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
-from input_rules import card_change_minutes
+from changeovers import transition
 from scheduler import DAY, HOUR, MIN, day_key, is_plan_time, parse_date, run  # noqa: E402
 
 
@@ -51,17 +51,20 @@ def verify(data, output_dir):
     def cp_eligibility():
         for machine in result['machines']:
             installed = initial[machine['id']]
+            recipe = eqp[machine['id']].get('recipe')
             for task in sorted(machine['tasks'], key=lambda item: item['blockStart']):
                 assert eqp[task['machine']]['status'] == 'RUN'
                 assert machine['type'] in task['platform'].split(';')
                 assert task['card'] in recipes[task['recipe']]
                 assert (task['machine'], task['recipe']) not in constraints
-                unload, load = card_change_minutes(installed, task['card'], data.get('cardSetupMinutes') or {})
-                assert task['unloadMs'] == unload * MIN
-                assert task['loadMs'] == load * MIN
-                assert task['setup'] == (unload + load) * MIN
+                category, recipe_minutes, card_minutes = transition(
+                    recipe, installed, task['recipe'], task['card'], data.get('cardSetupMinutes') or {})
+                assert task['setupCategory'] == category
+                assert task['recipePrepMs'] == recipe_minutes * MIN
+                assert task['cardPrepMs'] == card_minutes * MIN
+                assert task['setup'] == (recipe_minutes + card_minutes) * MIN
                 assert task['start'] - task['blockStart'] == task['setup']
-                installed = task['card']
+                installed, recipe = task['card'], task['recipe']
                 reserve(machine['id'], task['blockStart'], task['end'])
 
     def bake_capacity():
@@ -133,12 +136,12 @@ def verify(data, output_dir):
         assert sum(product['completed'] for product in result['productStats']) \
             == metrics['completedWafers']
         completed = sum(1 for lot in result['lots']
-                        if lot['complete'] is not None and lot['complete'] <= result['monthEnd'])
+                        if lot['complete'] is not None and lot['complete'] < result['monthEnd'])
         assert metrics['completedLots'] == completed
         for product in result['productStats']:
             expected = sum(lot['wafer'] for lot in result['lots']
                            if lot['prod'] == product['ppn']
-                           and lot['complete'] is not None and lot['complete'] <= result['monthEnd'])
+                           and lot['complete'] is not None and lot['complete'] < result['monthEnd'])
             assert product['completed'] == expected
             assert product['rate'] == product['completed'] / product['mps']
         assert metrics['unscheduledLots'] == 0

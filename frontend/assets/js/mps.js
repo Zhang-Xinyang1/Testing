@@ -9,13 +9,15 @@
     var byProd = {};
     var lotProducts = {}, wipByProd = {};
     var productsByKey = {};
+    var statsByPpn = new Map((r.productStats || []).map(function (item) { return [item.ppn, item]; }));
     d.lots.forEach(function (l, i) { lotProducts[l[0]] = l[1]; productsByKey['LOT-' + String(i + 1).padStart(6, '0')] = l[1]; });
     (r.wip || []).forEach(function (w) { var p = w.lotKey ? productsByKey[w.lotKey] : lotProducts[w.lotId]; wipByProd[p] = (wipByProd[p] || 0) + 1; });
     r.lots.forEach(function (l) { (byProd[l.prod] = byProd[l.prod] || []).push(l); });
     return (d.mps || []).map(function (m) {
       var arr = byProd[m.ppn] || [];
-      var done = arr.filter(function (l) { return l.complete != null && l.complete <= r.monthEnd; });
-      var completedWafers=done.reduce(function(s,l){return s+l.wafer;},0);
+      var done = arr.filter(function (l) { return l.complete != null && l.complete >= r.start && l.complete < r.monthEnd; });
+      var stats = statsByPpn.get(m.ppn);
+      var completedWafers = stats ? stats.predicted : done.reduce(function (sum, lot) { return sum + lot.wafer; }, 0);
       var completes = arr.map(function (l) { return l.complete; }).filter(function (v) { return Number.isFinite(v); });
       var first = completes.length ? Math.min.apply(null, completes) : NaN;
       var last = completes.length ? Math.max.apply(null, completes) : NaN;
@@ -24,7 +26,7 @@
         platform: m.platform, ppn: m.ppn, mps: m.mps, lots: arr.length,
         completed: completedWafers, completedLots:done.length, delta: completedWafers - m.mps,
         rate: m.mps ? completedWafers / m.mps : 1, first: first, last: last,
-        wip: inProcess,
+        wip: inProcess, actual: stats ? stats.actual : null,
         status: completedWafers >= m.mps ? '达成' : '缺口'
       };
     });
@@ -45,15 +47,27 @@
 
     html += '<div class="kpi-grid mps-kpis">' +
       mpsKpi('blue', 'Excel MPS', num(target), 'wafer') +
-      mpsKpi('teal', '算法完成', num(completed), 'wafer') +
+      mpsKpi('teal', '排产预计', num(completed), 'wafer') +
+      (r.mpsPeriod ? mpsKpi('blue', '实际完成（有记录 PPN）',
+        r.mpsPeriod.actual == null ? '未提供' : num(r.mpsPeriod.actual), r.mpsPeriod.actual == null ? '' : 'wafer') : '') +
       mpsKpi(gap < 0 ? 'red' : 'green', '差额', (gap >= 0 ? '+' : '') + num(gap), 'wafer') +
       mpsKpi('amber', '在制另列', num(r.metrics.wipLots || 0), 'lot') +
-      (Number.isFinite(r.metrics.recipeChanges) ? mpsKpi('amber', 'CP Recipe 月内换线', num(r.metrics.recipeChanges), '次') : '') + '</div>';
-    if (Number.isFinite(r.metrics.utilizationEnd)) {
-      html += '<div class="note-card">加工利用率 · CP ' + pct(r.metrics.cpUtil) +
-        ' · BAKE ' + pct(r.metrics.bakeUtil) + ' · 统计窗口 ' +
-        A.fmtDateTime(r.metrics.utilizationStart) + ' → ' + A.fmtDateTime(r.metrics.utilizationEnd) + '</div>';
+      (r.changeovers ? mpsKpi('amber', 'CP 月内换线', num(r.changeovers.total), '次') : '') + '</div>';
+    var utilization = r.metrics.cpUtilization;
+    if (utilization) {
+      var hours = function (v) { return (v / A.HOUR).toFixed(1) + ' h'; };
+      html += '<div class="note-card">CP 利用率 ' + pct(utilization.rate) + ' · 纯加工 ' +
+        hours(utilization.productionMs) + ' / 统计分母 ' + hours(utilization.denominatorMs) +
+        ' · 记录宕机 ' + (utilization.downtimeSourceProvided ? hours(utilization.downtimeMs) : '未提供') +
+        ' · 非 RUN ' + hours(utilization.unavailableMs) + ' · PM ' + hours(utilization.maintenanceMs) +
+        ' · BAKE 加工 ' + pct(r.metrics.bakeUtil) + ' · ' +
+        A.fmtDateTime(utilization.start) + ' → ' + A.fmtDateTime(utilization.end) + '</div>';
     }
+    if (r.mpsPeriod && r.mpsPeriod.actualSourceProvided) {
+      html += '<div class="note-card">实际量覆盖 ' + num(r.mpsPeriod.actualCoverage) +
+        ' / ' + num(r.mpsPeriod.plannedProducts) + ' 个计划 PPN。逐条记录见诊断 JSON。</div>';
+    }
+    if (r.changeovers) html += changeoverReport(r);
     var imported = r.importDiagnostics || d.importDiagnostics;
     if (imported) {
       var issues = imported.excludedOrders.map(function (order) {
@@ -70,10 +84,10 @@
     html += '<div class="note-card">MPS 的 PPN 以第一个 - 前为准，- 后厂家后缀忽略；同一 PPN 多行按 PPN 汇总 wafer，Platform 合并去重。</div>';
     if (r.metrics.unscheduledLots) html += '<div class="note-card">' + num(r.metrics.unscheduledLots) + ' lot 缺少可用资源，请检查机台和针卡。</div>';
     html += '<div class="note-card">优化目标：产品 MPS 达成率均衡。最低产品达成率 '+pct(r.metrics.minProductRate,1)+'，产品达成率平均 '+pct(r.metrics.meanProductRate,1)+'。全厂总量达成率与产品均衡指标分别展示。</div>';
-    if (r.optimization && r.optimization.algorithm === 'search') {
+    if (r.optimization && r.optimization.selected) {
       var opt = r.optimization;
       html += '<div class="note-card">已比较 '+num(opt.evaluations)+' 个候选排程。原方案 → 选中方案：最低产品达成率 '+pct(opt.baseline.minProductRate,1)+' → '+pct(opt.selected.minProductRate,1)+'；月内完成 '+num(opt.baseline.completedWafers)+' → '+num(opt.selected.completedWafers)+' wafer' +
-        (Number.isFinite(opt.selected.recipeChanges) ? '；月内 Recipe 换线 '+num(opt.baseline.recipeChanges)+' → '+num(opt.selected.recipeChanges)+' 次' : '') +
+        (Number.isFinite(opt.selected.changeovers) ? ' · 月内换线 '+num(opt.baseline.changeovers)+' → '+num(opt.selected.changeovers)+' 次' : '') +
         '。优先保障 MPS 达成，再比较换线次数。</div>';
     }
     html += '<div class="dash-grid">' +
@@ -89,6 +103,36 @@
       : '未提供周目标，周图只展示每周完成量，不做目标对比。';
     html += '<details class="config-details"><summary>统计口径</summary><p class="note-card">差额 = 算法完成 − Excel MPS。在制单列，不计入算法完成量。完成时间包含 QTIME；' + weeklyNote + '缺口表示当前方案未达成。</p></details>';
     $('#view-mps').innerHTML = html;
+  }
+
+  function changeoverReport(result) {
+    var change = result.changeovers, opt = result.optimization || {};
+    var summary = Object.keys(change.categories).map(function (key) {
+      return A.changeoverLabels[key] + ' ' + num(change.categories[key]);
+    }).join(' · ');
+    var hotspots = change.hotspots.filter(function (item) { return item.count > 0; }).slice(0, 12);
+    var transitions = change.topTransitions.slice(0, 12);
+    var list = function (rows, describe) {
+      return rows.length ? '<ol>' + rows.map(function (row) { return '<li>' + esc(describe(row)) + '</li>'; }).join('') +
+        '</ol>' : '<p>本期没有匹配记录。</p>';
+    };
+    return '<div class="card"><div class="card-head"><div><h3>换线诊断</h3><p>' +
+      A.fmtDateTime(change.start) + ' → ' + A.fmtDateTime(change.end) + ' · ' +
+      (opt.algorithm === 'ga' ? '遗传算法 · 种子 ' + opt.seed : '派工策略搜索') +
+      ' · 候选 ' + opt.evaluations + ' / ' + opt.evaluationBudget + ' · 解码 ' + opt.decodes +
+      ' · 耗时 ' + (result.runMs / 1000).toFixed(2) + ' 秒</p></div>' +
+      '<button class="btn ghost small" data-export="changeovers">导出诊断 JSON</button></div>' +
+      '<div class="card-body"><p>' + esc(summary) + '</p><p>月内准备占机 ' +
+      (result.metrics.preparationWindowMinutes / 60).toFixed(1) + ' h · 首笔单列 ' + num(change.initialEvents) +
+      ' · 变化无法确认 ' + num(change.unknownEvents) + ' · 可复核机会 ' + num(change.opportunities) +
+      ' · 已知温度切换 ' + num(change.temperatureChanges) + ' · 温度信息不全 ' + num(change.unknownTemperature) +
+      '</p><p>输入摘要 <code>' + esc(change.inputSha256) + '</code></p>' +
+      '<details class="config-details" open><summary>机台热区与折返</summary>' + list(hotspots, function (row) {
+        return row.machine + ' · 换线 ' + row.count + ' · 单批短连跑 ' + row.shortRuns + ' · A→B→A ' + row.reversals;
+      }) + '</details><details class="config-details"><summary>高频 Recipe 与针卡组合</summary>' +
+      list(transitions, function (row) {
+        return row.fromRecipe + ' / ' + row.fromCard + ' → ' + row.toRecipe + ' / ' + row.toCard + ' · ' + row.count + ' 次';
+      }) + '</details><p>按机台查看前后 Lot、工序、温度和派工当时的候选证据。可复核机会仍需重新排程验证。</p></div></div>';
   }
 
   function mpsKpi(color, label, value, unit) {
@@ -129,16 +173,17 @@
         '<td><span class="id">' + esc(x.ppn) + '</span></td>' +
         '<td class="num">' + num(x.mps) + '</td>' +
         '<td class="num">' + num(x.lots) + '</td><td class="num">' + num(x.wip) + '</td>' +
-        '<td class="num">' + num(x.completed) + '</td>' +
+        '<td class="num">' + num(x.completed) + '</td><td class="num">' +
+        (x.actual == null ? '未提供' : num(x.actual)) + '</td>' +
         '<td class="num ' + (x.delta < 0 ? 'neg' : 'pos') + '">' + (x.delta >= 0 ? '+' : '') + num(x.delta) + '</td>' +
         '<td><div class="row" style="gap:7px"><span class="tiny">' + pct(x.rate, 0) + '</span><div style="width:54px">' + bar(x.rate, x.rate >= 1 ? 'teal' : 'red') + '</div></div></td>' +
         '<td class="tiny">' + fmtDate(x.first) + '</td>' +
         '<td class="tiny">' + fmtDate(x.last) + '</td>' +
         '<td>' + status + '</td></tr>';
     }).join('');
-    if (!body) body = '<tr><td colspan="' + 11 + '"><div class="empty-state">没有匹配的 PPN</div></td></tr>';
+    if (!body) body = '<tr><td colspan="' + 12 + '"><div class="empty-state">没有匹配的 PPN</div></td></tr>';
     return '<div class="table-scroll"><table class="data-table"><thead><tr>' +
-      '<th>Platform</th><th>PPN</th><th class="right">Excel MPS (wafer)</th><th class="right">待排 Lot</th><th class="right">在制 Lot</th><th class="right">算法完成 (wafer)</th><th class="right">差异 (wafer)</th><th>达成率</th><th>首件完成</th><th>末件完成</th><th>状态</th>' +
+      '<th>Platform</th><th>PPN</th><th class="right">Excel MPS (wafer)</th><th class="right">待排 Lot</th><th class="right">在制 Lot</th><th class="right">排产预计 (wafer)</th><th class="right">实际完成 (wafer)</th><th class="right">差异 (wafer)</th><th>达成率</th><th>首件完成</th><th>末件完成</th><th>状态</th>' +
       '</tr></thead><tbody>' + body + '</tbody></table></div>';
   }
 

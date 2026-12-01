@@ -32,7 +32,7 @@ python3 run.py
 
 当前仅使用 `data/Testing调度算例_新版.xlsx`。新版按 2026-11-06 逐项确认、2026-11-09 修订 CP 工时口径的业务规则重建：72 个 PPN、11,000 wafer、三个 CP 机台组、31 个 CP Recipe、62 种针卡类型、119 条借机，7 台 OVEN × 4 腔。MPS 允许同一 PPN 多行（不同厂家或重复订单）；PPN 以第一个 `-` 前为准，`-` 后厂家后缀忽略，读取时按前缀汇总 wafer、合并 Platform，并用前缀匹配 flow.PROD。每 Lot 最多 25 片；没有实际 Lot 明细时默认满 25 片加尾批，当前共 476 Lot。实际 Lot 明细优先；同一 LotID 允许多行，按 LotID 第一个 `-` 前的前缀匹配 flow，`-` 后作为厂家标识不参与路线匹配，每行独立排产。BAKE 每批最多 4 Lot，无额外 wafer 总数限制；升温 2h、加工 24h、降温/换 Lot 2h，占腔 28h，Lot 在第 26h 放行。
 
-CP 按 RUN 资格、Platform/TYPE、候选针卡及禁加工规则选机。CP 工时按 `Time`（分钟/wafer）乘以 Lot 实际片数。多起点和局部搜索优先保障 MPS 达成，再比较月内 Recipe 换线数。按机台加工顺序比较 Recipe，已知初始 Recipe 参与首笔比较。针卡拆、装默认各 120 分钟，可在生产配置中按卡号填写，例如 `{"CARD-T01": 30}`。历史约定见[业务确认清单](docs/排程业务规则_确认清单.md)，本次口径及验证结果见 [11 月 30 日排程验证](docs/technical/demo-1130.md)。
+CP 按 RUN 资格、Platform/TYPE、候选针卡及禁加工规则选机。CP 工时按 `Time`（分钟/片）乘以 Lot 实际片数。默认用遗传算法排产，先保障各 PPN 的 MPS，再比较月内换线。相邻 CP 生产的 Recipe 或针卡发生变化计一次，两者同变也只计一次。准备时长默认按仅换 Recipe 120 分钟、仅换卡 120 分钟、同换 240 分钟计算。规则、数据模板和同输入验证见[遗传算法排产、PDF 工时口径和换线诊断](docs/technical/ga-pdf-scheduling.md)。
 
 **当前工作区没有真实 72 产品表，默认文件是新规则的合成验证算例。** CP 暂保留 27 台、三个组各 9 台，路线/工时/计划逐条内容为占位。合成 MPS 的 PPN 使用 `PPNxx-1` 形式，flow 的 `PROD` 使用 `PPNxx`，用于验证 `-` 后厂家后缀忽略逻辑。验证结果不能作为现场生产承诺。真实表替换后重新运行 `python3 tools/build_data.py` 并重启服务；需要重建合成算例时运行 `python3 tools/build_case.py`。
 
@@ -41,7 +41,7 @@ CP 按 RUN 资格、Platform/TYPE、候选针卡及禁加工规则选机。CP �
 1. 打开“数据配置 → 生产配置 → Excel 导入”，选择 `.xlsx` 上传只读副本；静态打开页面时该入口不可用，需通过后端地址访问。
 2. 按需调整 Sheet/字段映射、机台、PM、借机、在制占用。
 3. 点击保存并排产。采用新文件原有资源时用“恢复参考配置”，该操作会清空手工覆盖，含在制快照。
-4. 查看 MPS 和导入排除明细。在甘特图中输入 CP 机台编号，查看月内 Recipe 换线明细及加工利用率。
+4. 在 MPS 结果查看计划、预计、实际和导入排除明细，并导出换线诊断 JSON。在甘特图中按 CP 机台查看逐次换线、派工证据及加工利用率。
 5. 排产诊断页查看问题编号、内网明细和运行对比；诊断不提供导出或外传。
 
 后端可以独立执行导入、诊断和求解。导入诊断保留原始 MPS，列出由于引用不完整而排除的需求、Lot 及原因。需要严格检查时可追加 `--strict`。
@@ -49,7 +49,7 @@ CP 按 RUN 资格、Platform/TYPE、候选针卡及禁加工规则选机。CP �
 ```bash
 python3 tools/schedule_demo.py import --workbook demo.xlsx --output input.json
 python3 tools/schedule_demo.py diagnose --workbook demo.xlsx
-python3 tools/schedule_demo.py solve --workbook demo.xlsx --output result.json
+python3 tools/schedule_demo.py solve --workbook demo.xlsx --output result.json --changeovers-output changeovers.json
 ```
 
 Oracle 配置入口和适配器已预留，但尚未连接数据库。密码只配置环境变量名称。

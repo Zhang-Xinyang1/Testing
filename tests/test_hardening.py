@@ -96,7 +96,7 @@ class HardeningTests(unittest.TestCase):
         data['wip'] = [{'lotId': 'L0', 'eqp': 'M1', 'card': 'C2',
                         'start': '2026/9/1', 'end': '2026/9/1 01:00'}]
         result = run(data, {'algorithm': 'greedy'})
-        self.assertEqual(result['cpTasks'][0]['setup'], 240 * MIN)
+        self.assertEqual(result['cpTasks'][0]['setup'], 120 * MIN)
         findings, _ = inspect_run({'input': data, 'result': result})
         self.assertNotIn('R10', {finding['code'] for finding in findings})
         result['cpTasks'][0]['blockStart'] = result['cpTasks'][0]['start']
@@ -173,7 +173,7 @@ class HardeningTests(unittest.TestCase):
                 for name, value in files.items(): archive.writestr(name, value)
             self.assertEqual(read_workbook(path)[0][1][3][0], '0.5')
 
-    def test_platform_summary_counts_restricted_lots_and_month_end_is_in_week(self):
+    def test_platform_summary_counts_restricted_lots_and_month_end_is_exclusive(self):
         data = fixture(2)
         data['lots'][0][2], data['lots'][1][2] = 'A', 'B'
         data['flows']['P'] = [['CP1', 'R', 1]]
@@ -185,8 +185,8 @@ class HardeningTests(unittest.TestCase):
         data['weekly'] = [{'ppn': 'P', 'platform': 'A;B', 'week': 'W1',
                            'start': '2026-09-01', 'end': '2026-09-01', 'target': 25}]
         result = run(data, {'algorithm': 'greedy'})
-        self.assertEqual(result['metrics']['completedWafers'], 25)
-        self.assertEqual(result['weekly'][0]['plannedWeek'], 25)
+        self.assertEqual(result['metrics']['completedWafers'], 0)
+        self.assertEqual(result['weekly'][0]['plannedWeek'], 0)
 
 
 if __name__ == '__main__':

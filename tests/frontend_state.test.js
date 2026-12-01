@@ -142,7 +142,7 @@ test('an uploaded workbook survives view rerenders and failed saves until commit
   assert.doesNotMatch(app.configurationHTML(), /新文件已上传，等待保存/);
 });
 
-test('the Gantt machine search shows only the matched monthly recipe changes', () => {
+test('the Gantt machine search shows only the matched monthly changeovers', () => {
   const env = environment(), app = env.app;
   const view = {};
   app.$ = selector => selector === '#view-gantt' ? view : null;
@@ -153,18 +153,37 @@ test('the Gantt machine search shows only the matched monthly recipe changes', (
   app.state.result = {
     start: 1788192000000, monthEnd: 1790784000000, chambers: [],
     machines: [
-      {id: 'CP-01', type: 'A', utilization: 0.25, recipeChanges: [
-        {start: 1788192000000, fromRecipe: 'R1', toRecipe: 'R2', lotId: '<LOT>'}
+      {id: 'CP-01', type: 'A', utilization: 0.25, changeoverCount: 1, changeoverEvents: [
+        {start: 1788192000000, category: 'recipe-only', status: 'counted',
+          before: {recipe: 'R1', card: 'C1', temperature: 'X1', lotId: 'P0', step: 'CP1'},
+          after: {recipe: 'R2', card: 'C1', temperature: 'X2', lotId: '<LOT>', step: 'CP2'},
+          prepMinutes: 120, opportunity: {status: 'review-opportunity', blockers: {}}}
       ]},
-      {id: 'CP-02', type: 'A', utilization: 0, recipeChanges: []}
+      {id: 'CP-02', type: 'A', utilization: 0, changeoverCount: 0, changeoverEvents: []}
     ]
   };
   vm.runInContext(env.read('gantt.js'), env.context);
   app.searchGanttMachine('ｃｐ-01');
   assert.equal(app.state.gantt.mode, 'cp');
-  assert.match(view.innerHTML, /CP-01 · 月内 Recipe 换线 1 次 · 加工利用率 25.0%/);
-  assert.match(view.innerHTML, /R1 → R2 · &lt;LOT&gt;/);
+  assert.match(view.innerHTML, /CP-01 · 月内换线 1 次 · 加工利用率 25.0%/);
+  assert.match(view.innerHTML, /R1 \/ C1 \/ X1 \/ P0 \/ CP1 → R2 \/ C1 \/ X2 \/ &lt;LOT&gt; \/ CP2/);
+  assert.match(view.innerHTML, /可复核机会/);
   assert.doesNotMatch(view.innerHTML, /CP-02 · 月内/);
   app.searchGanttMachine('missing');
   assert.match(view.innerHTML, /未找到匹配的 CP 机台/);
+});
+
+test('the diagnostic export preserves every counted event and MPS actual source', () => {
+  const env = environment();
+  env.context.window.addEventListener = () => {};
+  vm.runInContext(env.read('ui.js'), env.context);
+  const events = [{counted: false}, {counted: true, category: 'recipe-and-card'}];
+  const payload = env.app.changeoverExportPayload({
+    changeovers: {total: 1, categories: {'recipe-and-card': 1}, events},
+    productStats: [{actual: 0, actualRecords: [{id: 'source-row'}]}]
+  });
+  const parsed = JSON.parse(JSON.stringify(payload));
+  assert.equal(parsed.changeovers.total, parsed.changeovers.events.filter(row => row.counted).length);
+  assert.equal(parsed.productStats[0].actualRecords[0].id, 'source-row');
+  assert.equal(parsed.productStats[0].actual, 0);
 });

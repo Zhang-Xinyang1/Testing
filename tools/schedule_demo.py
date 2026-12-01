@@ -19,7 +19,11 @@ def main():
     parser.add_argument('--workbook', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--strict', action='store_true')
-    parser.add_argument('--algorithm', choices=('greedy', 'search'), default='search')
+    parser.add_argument('--algorithm', choices=('ga', 'greedy', 'search'), default='ga')
+    parser.add_argument('--seed', type=int, default=20261201)
+    parser.add_argument('--evaluation-budget', type=int)
+    parser.add_argument('--population-size', type=int, default=5)
+    parser.add_argument('--changeovers-output', type=Path, help='换线诊断 JSON 导出')
     args = parser.parse_args()
 
     try:
@@ -36,7 +40,14 @@ def main():
                       'importDiagnostics': data.get('importDiagnostics'),
                       'planIssues': data['planIssues']}
             if args.command == 'solve':
-                result = run(data, {'algorithm': args.algorithm})
+                options = {'algorithm': args.algorithm, 'seed': args.seed, 'populationSize': args.population_size}
+                if args.evaluation_budget is not None:
+                    options['evaluationBudget'] = args.evaluation_budget
+                result = run(data, options)
+                if args.changeovers_output:
+                    from changeovers import diagnostic_export
+                    args.changeovers_output.write_text(json.dumps(diagnostic_export(result),
+                        ensure_ascii=False, allow_nan=False, indent=2) + '\n', encoding='utf-8')
                 body = {'input': data, 'result': result}
                 output.update(result=result, findings=inspect_run(body)[0])
         encoded = json.dumps(output, ensure_ascii=False, allow_nan=False, indent=2)

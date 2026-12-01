@@ -3,10 +3,10 @@
   'use strict';
   var A = window.TSApp, esc = A.esc, busy = false, pendingUpload = null;
   var schemas = {
-    eqp: [['id', 'EQPID'], ['type', 'TYPE'], ['card', 'Current ProbeCard'], ['recipe', 'Current Recipe'], ['status', 'status', 'status']],
-    borrow: [['eqp', '机台', 'machine'], ['date', '借机日期', 'date'], ['hours', '连续小时', 'number']],
+    eqp: [['id', 'EQPID'], ['type', 'TYPE'], ['card', 'Current ProbeCard'], ['recipe', 'Current Recipe'], ['cardEmpty', '确认空机', 'checkbox'], ['status', 'status', 'status']],
+    borrow: [['eqp', '机台', 'machine'], ['date', '借机日期', 'date'], ['hours', '连续小时', 'number'], ['start', '指定开始（可留空）', 'datetime-local']],
     pm: [['eqp', '固定机台', 'resource'], ['early', '最早日期', 'date'], ['due', '期望日期', 'date'], ['over', '最迟完成日期', 'date'], ['hours', '连续小时', 'number'], ['start', '指定开始（可留空）', 'datetime-local']],
-    wip: [['lotId', '在制 LotID'], ['lotKey', '行键（同名 Lot 必填）'], ['eqp', '占用机台（等待可空）', 'resource'], ['chamber', 'BAKE 腔体（CP 留空）'], ['card', '占用针卡（BAKE 留空）'], ['recipe', '已知 CP Recipe（可留空）'], ['start', '占用开始', 'datetime-local'], ['end', '预计释放', 'datetime-local']]
+    wip: [['lotId', '在制 LotID'], ['lotKey', '行键（同名 Lot 必填）'], ['eqp', '占用机台（等待可空）', 'resource'], ['chamber', 'BAKE 腔体（CP 留空）'], ['card', '占用针卡（BAKE 留空）'], ['recipe', '已知 CP Recipe（可留空）'], ['step', '已知 CP 工序（可留空）'], ['start', '占用开始', 'datetime-local'], ['end', '预计释放', 'datetime-local']]
   };
   function localTime(value) {
     if (!value) return '';
@@ -29,6 +29,8 @@
       var field = col[0], type = col[2] || 'text', value = row[field] == null ? '' : row[field];
       if (type === 'datetime-local') value = localTime(value);
       var attrs = ' data-field="' + field + '" aria-label="' + esc(col[1]) + '"';
+      if (type === 'checkbox') return '<td><input type="checkbox"' + attrs + (value ? ' checked' : '') + '></td>';
+      if (field === 'card' && row.cardInferred) value = '';
       if (['status', 'machine', 'resource'].indexOf(type) >= 0) {
         var values = type === 'status' ? ['', 'RUN', 'LOST'] : [''].concat(resources(type === 'resource'));
         if (values.indexOf(value) < 0) values.push(value);
@@ -52,8 +54,8 @@
       '<div class="config-grid">' + '<label class="config-field">Excel 导入（.xlsx）<input class="input" id="cfg-file" type="file" accept=".xlsx"><span id="cfg-file-status">' + esc(selectedName) + '</span><span class="config-hint">' + (pendingUpload ? '新文件已上传，等待保存。' : '') + '选择新文件后点击下方“保存并排产”；如需沿用新文件内的机台与计划，再点击“恢复参考配置”。</span><input id="cfg-path" type="hidden" value="' + esc(selectedPath) + '"></label>' + input('month', '计划月份', c.dataSource.month, 'month') + input('bake-machines', 'BAKE 台数', bake.machines, 'number') + input('bake-chambers', '每台 BAKE 腔体数', bake.chambers, 'number') + '</div>' +
       '<details class="config-details"><summary>Oracle 数据源 · 预留</summary><p>仅保存连接配置，当前不连接数据库。</p><div class="config-grid">' + input('oracle-host', '主机', (c.oracle || {}).host) + input('oracle-port', '端口', (c.oracle || {}).port || 1521, 'number') + input('oracle-service', 'Service Name', (c.oracle || {}).service) + input('oracle-user', '只读用户名', (c.oracle || {}).user) + input('oracle-env', '密码环境变量名', (c.oracle || {}).passwordEnv || 'ORACLE_PASSWORD') + '</div>' + jsonBox('oracle-views', '业务视图映射', (c.oracle || {}).views || {}) + '<button class="btn ghost" id="cfg-oracle-save">保存 Oracle 配置</button><div id="cfg-oracle-status" role="status"></div></details>' +
       jsonBox('source', 'Sheet 设置', {sheetMap:c.dataSource.sheetMap, headerRow:c.dataSource.headerRow}) + jsonBox('fields', '字段映射', c.fieldMap) +
-      jsonBox('card-setup', '针卡单次拆装分钟数 · 按卡号配置', d.cardSetupMinutes || {}) +
-      '<p class="config-hint">每张卡的配置同时用于拆卸和安装，例如 {"CARD-01": 30}。未配置时单次为 120 分钟。借机与 PM 的可调整开始时间为当地 08:00–15:00。</p>' +
+      jsonBox('card-setup', '换入卡的调整时间（分钟）', d.cardSetupMinutes || {}) +
+      '<p class="config-hint">输入如 {"CARD-01": 30}，该卡作为新卡时替代 120 分钟的针卡调整项。Recipe 改变另计 120 分钟。借机与 PM 的可调整开始时间为当地 08:00–15:00。</p>' +
       '<p class="config-hint">同一 TYPE 可有多台设备，EQPID 必须唯一。Platform 可用分号填写多个 TYPE，匹配时忽略大小写、空白和全半角格式差异；产品、工序、Recipe、针卡及机台编号的关联也忽略大小写；针卡列表支持逗号、分号和换行。</p>' +
       (d.meta.eqpSource === 'override' ? '<div class="note-card">当前使用手工机台配置，会覆盖 Excel 的 EQP 表。上传新文件后，请核对下方 TYPE；“恢复参考配置”会清空机台、PM、借机和在制的全部手工覆盖。</div>' : '') +
       table('eqp', 'CP 机台', d.eqp) + table('pm', 'PM 计划', d.pm) + table('borrow', '借机计划', borrow) +
@@ -68,7 +70,7 @@
       '<div class="source-actions config-actions"><button class="btn ghost" id="cfg-recommend">试排并推荐</button><button class="btn primary" id="cfg-add">添加计划并保存</button></div><div id="cfg-result" class="note-card" role="status">推荐后点击添加保存。</div></div></div>';
   };
   function draft() {
-    var src = Object.assign({}, A.state.config.dataSource, JSON.parse(A.$('#cfg-source').value)), scheduling = {};
+    var src = Object.assign({}, A.state.config.dataSource, JSON.parse(A.$('#cfg-source').value)), scheduling = Object.assign({}, A.state.config.scheduling || {});
     src.path = pendingUpload ? pendingUpload.path : A.$('#cfg-path').value.trim();
     src.displayName = pendingUpload ? pendingUpload.name : A.$('#cfg-file-status').textContent;
     src.type = 'excel';
@@ -76,7 +78,7 @@
     Object.keys(schemas).forEach(function (key) {
       scheduling[key] = A.$$('#cfg-table-' + key + ' tbody tr').map(function (tr) {
         var row = {};
-        A.$$('[data-field]', tr).forEach(function (el) { var v = el.value.trim(); row[el.dataset.field] = el.type === 'number' ? Number(v) : el.type === 'datetime-local' ? iso(v) : v; });
+        A.$$('[data-field]', tr).forEach(function (el) { var v = el.value.trim(); row[el.dataset.field] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(v) : el.type === 'datetime-local' ? iso(v) : v; });
         if (key === 'borrow') { row.date = row.date || (row.start || '').slice(0, 10); delete row.generatedAt; }
         return row;
       });

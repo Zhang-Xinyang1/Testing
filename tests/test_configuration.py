@@ -140,8 +140,8 @@ class ConfigurationTests(unittest.TestCase):
                                  len(self.data['lots']))
                 self.assertEqual(scheduled['result']['metrics']['totalWafers'], 11000)
                 self.assertGreater(scheduled['result']['metrics']['completedWafers'], 0)
-                self.assertEqual(scheduled['result']['metrics']['recipeChanges'],
-                                 sum(m['recipeChangeCount'] for m in scheduled['result']['machines']))
+                self.assertEqual(scheduled['result']['metrics']['changeovers'],
+                                 sum(m['changeoverCount'] for m in scheduled['result']['machines']))
                 self.assertEqual(scheduled['result']['metrics']['completedWafers'],
                                  sum(p['completed'] for p in scheduled['result']['productStats']))
                 # Exercise actual XLSX upload -> mapped preview -> scheduling,

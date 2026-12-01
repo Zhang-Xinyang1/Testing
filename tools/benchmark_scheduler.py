@@ -21,7 +21,10 @@ def main():
     parser.add_argument('--days', nargs='+', type=int, default=[30, 10, 7])
     parser.add_argument('--config', type=Path, default=Path(DEFAULT_CONFIG))
     parser.add_argument('--workbook', type=Path)
-    parser.add_argument('--compare-legacy-search', action='store_true')
+    parser.add_argument('--compare-legacy-search', action='store_true',
+                        help='额外重跑禁用 Recipe 连排的旧派工')
+    parser.add_argument('--evaluation-budget', type=int, default=12)
+    parser.add_argument('--seed', type=int, default=20261201)
     parser.add_argument('--output', type=Path, default=ROOT / 'output/算法搜索对比.json')
     args = parser.parse_args()
     if any(day < 1 for day in args.days):
@@ -46,6 +49,7 @@ def main():
                   'recipes': len(source['recipes']), 'flowPrefixes': len(source['flows']),
                   'pm': len(source['pm']), 'borrow': len(source['borrow']),
                   'constraints': len(source['constraints'])},
+        'evaluationBudget': args.evaluation_budget, 'seed': args.seed,
         'cases': [],
     }
     for days in args.days:
@@ -56,9 +60,10 @@ def main():
         policies = [('greedy', 'greedy', False)]
         if args.compare_legacy_search:
             policies.append(('legacySearch', 'search', False))
-        policies.append(('search', 'search', True))
+        policies.extend([('search', 'search', True), ('ga', 'ga', True)])
         for label, algorithm, recipe_optimization in policies:
-            result = run(data, {'algorithm': algorithm, 'recipeOptimization': recipe_optimization})
+            result = run(data, {'algorithm': algorithm, 'recipeOptimization': recipe_optimization,
+                                'evaluationBudget': args.evaluation_budget, 'seed': args.seed})
             findings, _ = inspect_run({'input': data, 'result': result})
             violations = [finding for finding in findings if finding['code'].startswith('R')]
             if violations:
@@ -67,17 +72,27 @@ def main():
             case[label] = dict(result['optimization']['selected'],
                                    cardSetups=result['metrics']['setups'],
                                    canceledBorrow=result['metrics']['borrowCanceled'],
-                                   machineRecipeChanges={m['id']: m['recipeChangeCount'] for m in result['machines']},
+                                   plannedWafers=result['metrics']['totalWafers'],
+                                   attainment=result['metrics']['completionRate'],
+                                   inputSha256=result['changeovers']['inputSha256'],
+                                   categories=result['changeovers']['categories'],
+                                   machineChangeovers={m['id']: m['changeoverCount'] for m in result['machines']},
+                                   decodes=result['optimization']['decodes'],
+                                   budget=result['optimization']['evaluationBudget'],
+                                   seed=result['optimization']['seed'],
+                                   convergence=result['optimization']['convergence'],
                                    runMs=result['runMs'],
                                    evaluations=result['optimization']['evaluations'],
                                    selectedPolicy=result['optimization']['selectedPolicy'],
                                    ruleViolations=0)
-            print('%dd %s: %d wafer, min %.2f%%, %d Recipe changes, %d ms' % (
+            print('%dd %s: %d wafer, min %.2f%%, %d changeovers, %d ms' % (
                 days, label, case[label]['completedWafers'], case[label]['minProductRate'] * 100,
-                case[label]['recipeChanges'], result['runMs']), flush=True)
+                case[label]['changeovers'], result['runMs']), flush=True)
         assert objective(results['search']) >= objective(results['greedy'])
         case['waferGain'] = case['search']['completedWafers'] - case['greedy']['completedWafers']
         case['searchTrials'] = results['search']['trials']
+        case['gaTrials'] = results['ga']['trials']
+        assert results['search']['changeovers']['inputSha256'] == results['ga']['changeovers']['inputSha256']
         report['cases'].append(case)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

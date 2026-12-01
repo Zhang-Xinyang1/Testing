@@ -12,9 +12,10 @@ from datetime import datetime, timezone, timedelta
 from server_core import merge_mps
 from scheduler import DAY, is_plan_time, local_day
 from platforms import normalize_platforms, split_platforms
-from input_rules import card_change_minutes, parse_datetime, resolve_wip, row_key
+from input_rules import parse_datetime, resolve_wip, row_key
+from changeovers import CHANGE_TYPES, transition
 
-VERSION = 'diag-5-demo'
+VERSION = 'diag-6-pdf-ga'
 LOCK = threading.Lock()
 CATALOG = {
     'R01': ('机台重叠', '已确认', '查看冲突时段，核对资源占用。'),
@@ -29,7 +30,7 @@ CATALOG = {
     'R10': ('换卡计时异常', '已确认', '核对初始针卡、在制释放后的针卡类型和拆装时长。'),
     'C03': ('输入有排除项', '已确认', '查看原始 MPS、排除片数、订单与 Lot 明细。'),
     'C04': ('借机未安排', '已确认', '查看取消原因和原机台备选时段。'),
-    'R11': ('Recipe 换线计数异常', '已确认', '核对月内加工顺序与机台初始 Recipe。'),
+    'R11': ('换线计数异常', '已确认', '核对月内加工顺序、完整 Recipe 和针卡。'),
     'C01': ('无可用资源', '待核查', '核对工艺、机台 TYPE 和候选针卡。'),
     'C02': ('RUN 缺快照', '已确认', '补充在制资源占用和预计释放时间。'),
     'P01': ('月度未达成', '已确认', '当前方案存在缺口，不等于已证明无解。'),
@@ -141,22 +142,27 @@ def inspect_run(body):
             add('R08', t['lotId']+'/'+t['step'])
         by_lot.setdefault(task_key, []).append(t)
     for eqp_id, machine in eqps.items():
-        installed = machine.get('card')
+        installed, recipe = machine.get('card'), machine.get('recipe')
+        empty = machine.get('cardEmpty', False)
         changes = [(ms(w['end']), 0, w) for w in wip if w.get('eqp') == eqp_id
-                   and not w.get('chamber') and ms(w['end']) > ms(data['meta']['start'])]
+                   and not w.get('chamber') and ms(w['end']) >= ms(data['meta']['start'])]
         changes += [(t['blockStart'], 1, t) for t in tasks
                     if t['machine'] == eqp_id and 'blockStart' in t]
         for _, kind, item in sorted(changes, key=lambda change: change[:2]):
             if kind == 0:
-                installed = item.get('card') or machine.get('card')
+                installed, recipe = (None if item.get('cardInferred') else item.get('card')), item.get('recipe')
             else:
-                unload, load = card_change_minutes(installed, item['card'], data.get('cardSetupMinutes') or {})
-                expected = (unload + load) * 60000
-                bad_parts = 'loadMs' in item and (item['loadMs'] != load * 60000
-                                                  or item.get('unloadMs') != unload * 60000)
-                if bad_parts or abs(item['start'] - item['blockStart'] - expected) > 0.01:
+                category, recipe_minutes, card_minutes = transition(
+                    recipe, installed, item['recipe'], item['card'], data.get('cardSetupMinutes') or {}, empty)
+                expected = (recipe_minutes + card_minutes) * 60000
+                parts = {'recipePrepMs': recipe_minutes * 60000, 'cardPrepMs': card_minutes * 60000,
+                         'setupCategory': category}
+                bad_parts = any(item[key] != value for key, value in parts.items() if key in item)
+                # Historical snapshots have a different PDF-preparation contract.
+                if 'setupCategory' in item and (bad_parts or abs(item['start'] - item['blockStart'] - expected) > 0.01):
                     add('R10', item['lotId'] + '/' + item['step'])
-                installed = item['card']
+                installed, recipe = item['card'], item['recipe']
+            empty = False
     for steps in by_lot.values():
         steps.sort(key=lambda task: task.get('opIndex', task['start']))
         for a, b in zip(steps, steps[1:]):
@@ -193,33 +199,62 @@ def inspect_run(body):
                                   or local_day(b['start']) != local_day(ms(request['date']))):
                     add('R05', b['id'] + '：开始时间越窗')
             reserve('machine:' + b['eqp'], b['start'], b['end'], b['id'], 'borrow')
+    for row in data.get('downtime', []):
+        resource = 'machine:' + row['eqp']
+        start, end = ms(row['start']), ms(row['end'])
+        for other_start, other_end, label, kind in calendar.get(resource, []):
+            if start < other_end and end > other_start:
+                add('R01', '%s 宕机与 %s %s 冲突' % (row['eqp'], kind, label))
     for key, entries in calendar.items():
         overlaps(key, entries)
     completed = {}
     month_end = ms(data['meta']['start']) + data['meta']['days'] * 86400000
-    if 'recipeChanges' in result.get('metrics', {}):
+    report = result.get('changeovers')
+    if report:
         by_equipment = defaultdict(list)
         start = ms(data['meta']['start'])
-        for t in tasks:
-            by_equipment[t['machine']].append((t['start'], t['recipe'], t['lotKey']))
+        for task in tasks:
+            by_equipment[task['machine']].append(
+                (task['start'], task['recipe'], task['card'], task['lotKey']))
         for w in wip:
-            if not w.get('chamber') and w.get('eqp') and ms(w['end']) > start:
-                by_equipment[w['eqp']].append(
-                    (ms(w['start']), w.get('recipe'), w['lotKey']))
-        total = 0
-        for machine in result.get('machines', []):
+            if not w.get('chamber') and w.get('eqp') and ms(w['end']) >= start:
+                card = w.get('card') if not w.get('cardInferred') else None
+                by_equipment[w['eqp']].append((ms(w['start']), w.get('recipe'), card, w['lotKey']))
+        counted_events = defaultdict(list)
+        for event in report.get('events', []):
+            if event['counted']:
+                counted_events[event['machine']].append(
+                    (event['start'], event['category'], event['after']['lotKey']))
+        total = dict.fromkeys(CHANGE_TYPES, 0)
+        reported_machines = {machine['id']: machine for machine in result.get('machines', [])}
+        for eqp, equipment in eqps.items():
+            if 'OVEN' in equipment['type']:
+                continue
             expected = []
-            previous = eqps.get(machine['id'], {}).get('recipe')
-            for instant, recipe, key in sorted(by_equipment[machine['id']], key=lambda op: op[0]):
-                if start <= instant < month_end and previous and recipe and previous != recipe:
-                    expected.append((instant, previous, recipe, key))
-                previous = recipe
-            reported = [(change['start'], change['fromRecipe'], change['toRecipe'], change['lotKey'])
-                        for change in machine['recipeChanges']]
-            if reported != expected or machine['recipeChangeCount'] != len(expected):
-                add('R11', machine['id'])
-            total += len(expected)
-        if result['metrics']['recipeChanges'] != total:
+            previous = None
+            counts = dict.fromkeys(CHANGE_TYPES, 0)
+            for instant, recipe, card, key in sorted(by_equipment[eqp], key=lambda op: op[0]):
+                if start <= instant < month_end and previous:
+                    recipe_diff = recipe and previous[0] and recipe != previous[0]
+                    card_diff = card and previous[1] and card != previous[1]
+                    if recipe_diff or card_diff:
+                        if all((*previous, recipe, card)):
+                            category = ('recipe-and-card' if recipe_diff and card_diff else
+                                        'recipe-only' if recipe_diff else 'card-only')
+                        else:
+                            category = 'unclassified'
+                        expected.append((instant, category, key))
+                        counts[category] += 1
+                        total[category] += 1
+                previous = recipe, card
+            machine = reported_machines.get(eqp, {})
+            if (counted_events[eqp] != expected or machine.get('changeoverCounts') != counts
+                    or machine.get('changeoverCount') != sum(counts.values())):
+                add('R11', eqp)
+        reported_total = sum(len(items) for items in counted_events.values())
+        if (report['categories'] != total or report['total'] != sum(total.values())
+                or report['total'] != reported_total
+                or result.get('metrics', {}).get('changeovers', report['total']) != report['total']):
             add('R11', '全厂合计')
     flows = data.get('flows', {})
     for lot in result.get('lots', []):
@@ -228,7 +263,7 @@ def inspect_run(body):
             add('R06', lot['id'])
         if lot.get('unscheduledReason'):
             add('C01', lot['id'] + '：' + lot['unscheduledReason'])
-        if lot.get('complete') is not None and lot['complete'] <= month_end:
+        if lot.get('complete') is not None and lot['complete'] < month_end:
             completed[lot['prod']] = completed.get(lot['prod'], 0) + wafer_by_lot.get(key, lot.get('wafer', 0))
         route=lot.get('routeTasks', [])
         expected=flows.get(lot['prod'], [])

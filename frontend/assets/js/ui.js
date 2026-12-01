@@ -38,7 +38,7 @@
         '<div class="detail-stat"><span>完工</span><b>' + fmtDateTime(lot.complete) + '</b></div></div></div>';
     html += '<div class="timeline"><div class="timeline-title">实际工序顺序</div>';
     (lot.routeTasks||[]).forEach(function(t){
-      html += '<div class="timeline-item"><div class="timeline-dot">'+esc(t.step)+'</div><div class="timeline-main"><b>'+esc(t.recipe)+'</b><span>'+esc(t.machine||t.chamber||'不占资源等待')+(t.card?' · 针卡类型 '+esc(t.card):'')+(t.setupChanged?' · 拆 '+(t.unloadMs/60000)+' / 装 '+(t.loadMs/60000)+' 分钟':'')+'</span><div class="timeline-time">'+fmtDateTime(t.start)+' → '+fmtDateTime(t.end)+(t.resourceEnd?' · 腔体释放 '+fmtDateTime(t.resourceEnd):'')+'</div></div></div>';
+      html += '<div class="timeline-item"><div class="timeline-dot">'+esc(t.step)+'</div><div class="timeline-main"><b>'+esc(t.recipe)+'</b><span>'+esc(t.machine||t.chamber||'不占资源等待')+(t.card?' · 针卡类型 '+esc(t.card):'')+(t.setup?' · 准备 '+(t.setup/60000)+' 分钟':'')+'</span><div class="timeline-time">'+fmtDateTime(t.start)+' → '+fmtDateTime(t.end)+(t.resourceEnd?' · 腔体释放 '+fmtDateTime(t.resourceEnd):'')+'</div></div></div>';
     });
     html += '</div>';
     openDrawer('LOT DETAIL', lot.id, html);
@@ -87,7 +87,18 @@
 
   function openSettings() {
     A.state.draft = JSON.parse(JSON.stringify(A.state.options));
-    var html = '<p>优先保障各 PPN 月内达成率，再比较月内 Recipe 换线。针卡拆、装默认各 120 分钟，可按卡号配置。</p><p>系统比较多种派工顺序，并针对低达成率产品和延期 Lot 重新排程，保留综合目标最好的方案。可跨组产品按每道 CP 的资源可用情况选机。</p><p>BAKE 每腔最多 4 Lot，升温 2h、Recipe 加工 24h、降温/换 Lot 2h，共占腔 28h，Lot 在第 26h 放行。算法比较立即开批与等待 4h、8h 的方案。</p><p>可调整的借机与 PM 每日 08:00–15:00 开始。指定时刻沿用原输入。</p>';
+    var options = A.state.options;
+    var choices = [['ga', '遗传算法'], ['search', '原多策略搜索'], ['greedy', '原贪心派工']];
+    var html = '<div class="config-grid"><label class="config-field">算法<select class="select" id="solver-algorithm">' +
+      choices.map(function (item) {
+        return '<option value="' + item[0] + '"' + ((options.algorithm || 'ga') === item[0] ? ' selected' : '') +
+          '>' + item[1] + '</option>';
+      }).join('') + '</select></label><label class="config-field">遗传算法随机种子' +
+      '<input class="input" id="solver-seed" type="number" min="0" max="4294967295" step="1" value="' +
+      esc(options.seed == null ? 20261201 : options.seed) + '"></label><label class="config-field">候选评估上限' +
+      '<input class="input" id="solver-budget" type="number" min="1" max="128" step="1" value="' +
+      esc(options.evaluationBudget || 12) + '"></label></div>' +
+      '<p>先比较各 PPN 月内达成率和预计完成片数，再比较月内换线。仅换 Recipe 或仅换卡默认准备 120 分钟，两者同换默认 240 分钟。</p>';
     $('#modal-body').innerHTML = html;
     $('#modal').classList.add('open');
     $('#modal').setAttribute('aria-hidden', 'false');
@@ -97,7 +108,16 @@
     $('#modal').setAttribute('aria-hidden', 'true');
   }
   function applySettings() {
-    A.state.options = {strategy:'attainment',borrowMode:'reserve',bakeWindowHours:null};
+    var seed = $('#solver-seed').valueAsNumber;
+    var budget = $('#solver-budget').valueAsNumber;
+    if (!Number.isInteger(seed) || seed < 0 || seed > 4294967295 ||
+        !Number.isInteger(budget) || budget < 1 || budget > 128) {
+      A.toast('请输入有效的整数种子及 1–128 的候选评估上限');
+      return;
+    }
+    A.state.options = Object.assign({}, A.state.options, {
+      algorithm: $('#solver-algorithm').value, seed: seed, evaluationBudget: budget
+    });
     closeModal();
     A.runSchedule();
   }
@@ -166,13 +186,18 @@
   }
 
   function exportCsv(kind) {
-    var lines = [], filename = '';
+    var lines = [], filename = '', result = A.state.result;
+    var month = A.state.data.meta.month || '';
+    if (kind === 'changeovers') {
+      downloadFile('changeovers_' + month + '.json', JSON.stringify(A.changeoverExportPayload(result), null, 2), 'application/json');
+      return;
+    }
     if (kind === 'mps') {
       var rows = A.mpsRows();
-      lines.push(['Platform', 'PPN', 'MPS_Target_Wafers', 'Lot_Count', 'WIP_Excluded_Lots', 'Completed_Wafers', 'Delta_Wafers', 'Achievement',
+      lines.push(['Platform', 'PPN', 'MPS_Target_Wafers', 'Lot_Count', 'WIP_Excluded_Lots', 'Predicted_Wafers', 'Actual_Wafers', 'Delta_Wafers', 'Achievement',
         'First_Completion', 'Last_Completion', 'Status'].map(csvCell).join(','));
       rows.forEach(function (x) {
-        lines.push([x.platform, x.ppn, x.mps, x.lots, x.wip, x.completed, x.delta, pct(x.rate, 2),
+        lines.push([x.platform, x.ppn, x.mps, x.lots, x.wip, x.completed, x.actual, x.delta, pct(x.rate, 2),
           fmtDateTime(x.first), fmtDateTime(x.last), x.status].map(csvCell).join(','));
       });
       filename = 'MPS_comparison_' + (A.state.data.meta.month || '') + '.csv';
@@ -185,7 +210,19 @@
       });
       filename = 'schedule_lots_' + (A.state.data.meta.month || '') + '.csv';
     }
-    var blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    downloadFile(filename, '\ufeff' + lines.join('\n'), 'text/csv;charset=utf-8');
+  }
+
+  A.changeoverExportPayload = function (result) {
+    var keys = ['changeovers', 'metrics', 'optimization', 'trials', 'runMs', 'runAt',
+      'mpsPeriod', 'productStats', 'weeklyRows', 'importDiagnostics'];
+    var output = {};
+    keys.forEach(function (key) { output[key] = result[key]; });
+    return output;
+  };
+
+  function downloadFile(filename, contents, mime) {
+    var blob = new Blob([contents], { type: mime });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = filename;
     document.body.appendChild(a); a.click();

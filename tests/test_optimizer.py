@@ -47,8 +47,8 @@ class OptimizerTests(unittest.TestCase):
 
     def test_local_search_improves_over_all_initial_policies(self):
         data = congested_case()
-        initial = run(data, {'searchIterations': 0})
-        improved = run(data)
+        initial = run(data, {'algorithm': 'search', 'searchIterations': 0})
+        improved = run(data, {'algorithm': 'search'})
         self.assertGreater(objective(improved), objective(initial))
         self.assertGreater(improved['metrics']['completedWafers'],
                            initial['metrics']['completedWafers'])
@@ -94,7 +94,7 @@ class OptimizerTests(unittest.TestCase):
         self.assert_feasible(data, first)
 
     def test_options_are_bounded_and_explicit_window_is_respected(self):
-        result = run(congested_case(), {'bakeWindowHours': 4, 'searchIterations': 2})
+        result = run(congested_case(), {'algorithm': 'search', 'bakeWindowHours': 4, 'searchIterations': 2})
         self.assertEqual({t['bakeWindowHours'] for t in result['trials']}, {4})
         self.assertLessEqual(result['optimization']['evaluations'], 6)
         for options in ({'algorithm': 'invalid'}, {'searchIterations': -1},

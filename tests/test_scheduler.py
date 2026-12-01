@@ -124,23 +124,26 @@ class SchedulerRuleTests(unittest.TestCase):
         data['constraints'] = [{'type': 'A', 'eqp': 'M1', 'recipe': 'R'}]
         self.assertEqual(run(data)['cpTasks'][0]['machine'], 'M2')
 
-    def test_card_load_and_unload_default_to_120_minutes_each(self):
+    def test_pdf_charges_one_recipe_component_and_one_incoming_card_component(self):
         data = fixture(1)
         data['eqp'][1]['status'] = 'LOST'
         data['flows']['P'] = [['CP1', 'R', 10], ['CP2', 'R2', 10]]
         data['recipes'].append({'recipe': 'R2', 'cards': ['C2']})
         tasks = run(data)['cpTasks']
         self.assertEqual(tasks[0]['setup'], 0)
-        self.assertEqual((tasks[1]['unloadMs'], tasks[1]['loadMs']), (120 * MIN, 120 * MIN))
+        self.assertEqual((tasks[1]['recipePrepMs'], tasks[1]['cardPrepMs']), (120 * MIN, 120 * MIN))
+        self.assertEqual(tasks[1]['setupCategory'], 'recipe-and-card')
         self.assertEqual(tasks[1]['end'] - tasks[1]['blockStart'],
                          (10 * 25 + 240) * MIN)
-        data['eqp'][0]['card'] = ''
-        data['cardSetupMinutes'] = {'c1': 30}
+        data['eqp'][0].update(card='', cardEmpty=True)
+        data['cardSetupMinutes'] = {'c1': 30, 'c2': 90}
         result = run(data)
         first, second = result['cpTasks']
-        self.assertEqual((first['unloadMs'], first['loadMs']), (0, 30 * MIN))
-        self.assertEqual((second['unloadMs'], second['loadMs']), (30 * MIN, 120 * MIN))
-        self.assertEqual(result['metrics']['setupMinutes'], 180)
+        self.assertEqual((first['recipePrepMs'], first['cardPrepMs']), (0, 30 * MIN))
+        self.assertEqual(first['setupCategory'], 'initial-install')
+        self.assertEqual((second['recipePrepMs'], second['cardPrepMs']), (120 * MIN, 90 * MIN))
+        self.assertEqual(result['metrics']['setupMinutes'], 240)
+        self.assertEqual(result['changeovers']['categories']['recipe-and-card'], 1)
 
     def test_same_card_counts_recipe_change_and_next_month_is_excluded(self):
         data = fixture(1)
@@ -152,13 +155,14 @@ class SchedulerRuleTests(unittest.TestCase):
         data['flows']['P'] = [['CP1', 'R', 1], ['CP2', 'R2', 57.6], ['CP3', 'R3', 1]]
         result = run(data)
         self.assertEqual(result['cpTasks'][2]['start'] >= result['monthEnd'], True)
-        self.assertEqual(result['metrics']['recipeChanges'], 2)
+        self.assertEqual(result['metrics']['changeovers'], 1)
         self.assertEqual(result['metrics']['setups'], 0)
-        changes = result['machines'][0]['recipeChanges']
-        self.assertEqual([(c['fromRecipe'], c['toRecipe']) for c in changes],
-                         [('R0', 'R'), ('R', 'R2')])
+        changes = result['machines'][0]['changeoverEvents']
+        self.assertEqual([(c['before']['recipe'], c['after']['recipe'], c['counted']) for c in changes],
+                         [('R0', 'R', False), ('R', 'R2', True)])
+        self.assertEqual(result['changeovers']['categories']['recipe-only'], 1)
         self.assertEqual(result['metrics']['utilizationEnd'], result['monthEnd'])
-        self.assertEqual(result['machines'][0]['utilization'], 1)
+        self.assertAlmostEqual(result['machines'][0]['utilization'], (1440 - 240) / 1440)
 
     def test_same_recipe_card_change_and_production_only_utilization(self):
         data = fixture(2)
@@ -170,7 +174,9 @@ class SchedulerRuleTests(unittest.TestCase):
         metrics = result['metrics']
         duration = metrics['utilizationEnd'] - metrics['utilizationStart']
         self.assertEqual(metrics['utilizationEnd'], max(lot['complete'] for lot in result['lots']))
-        self.assertEqual(metrics['recipeChanges'], 0)
+        self.assertEqual(metrics['changeovers'], 0)
+        self.assertEqual(result['changeovers']['events'][0]['category'], 'card-only')
+        self.assertEqual(result['changeovers']['events'][0]['prepMinutes'], 120)
         self.assertEqual(metrics['setups'], 1)
         self.assertAlmostEqual(result['machines'][0]['utilization'], 100 * MIN / duration)
         self.assertAlmostEqual(metrics['cpUtil'], 100 * MIN / (2 * duration))

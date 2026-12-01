@@ -24,7 +24,7 @@ def normalize_identifiers(data):
         'eqp': ('id', 'card', 'recipe'), 'recipes': ('recipe',),
         'pm': ('eqp',), 'borrow': ('eqp',),
         'constraints': ('eqp', 'recipe', 'type'),
-        'wip': ('lotKey', 'eqp', 'chamber', 'card', 'recipe'),
+        'wip': ('lotKey', 'eqp', 'chamber', 'card', 'recipe', 'step'),
     }
     for table, columns in fields.items():
         if table not in data:
@@ -68,13 +68,10 @@ def normalize_identifiers(data):
                 raise ValueError('针卡单次拆装时长须为 0 至 1440 分钟：' + key)
             normalized[key] = minutes
         result['cardSetupMinutes'] = normalized
+    for key in ('actuals', 'downtime'):
+        if isinstance(data.get(key), list):
+            result[key] = [dict(row) if isinstance(row, dict) else row for row in data[key]]
     return result
-
-
-def card_change_minutes(current, card, durations):
-    if current == card:
-        return 0, 0
-    return (durations.get(current, 120) if current else 0, durations.get(card, 120))
 
 
 def parse_datetime(value):
@@ -165,5 +162,6 @@ def resolve_wip(data):
         seen.add(key)
         item['lotKey'] = key
         item['lotId'] = by_key[key][0]
+        item['prod'] = by_key[key][1]
         resolved.append(item)
     return resolved
