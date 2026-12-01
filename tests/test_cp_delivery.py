@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 
 from cp_delivery import advance_cp1_deadlines, merge_cp_campaigns
+from lot_delivery_repair import repair_lot_delivery
 from scheduler import HOUR, MIN, gap, parse_date
 
 
@@ -37,6 +38,37 @@ def add_lot(ctx, *tasks):
 
 
 class CpDeliveryTests(unittest.TestCase):
+    def test_lot_repair_can_move_a_downstream_bottleneck_without_moving_cp1(self):
+        ctx = example(12)
+        start = ctx['start']
+        first = cp(ctx, 'target', 'CP1', 0, start, 2 * HOUR)
+        blocker = cp(ctx, 'incumbent', 'CP1', 0, first['end'], 9 * HOUR)
+        add_lot(ctx, blocker)
+        ctx['lots'][-1]['release'] = '2026-09-01T02:00:00+08:00'
+        last = cp(ctx, 'target', 'CP2', 1, blocker['end'], 2 * HOUR)
+        add_lot(ctx, first, last)
+        ctx['lots'][-1]['allowedTypes'] = ['A', 'B']
+        ctx['machines'].append(dict(ctx['machines'][0], id='B', type='B', tasks=[]))
+        ctx['data']['eqp'].append({'id': 'B'})
+        before = copy.deepcopy(ctx)
+
+        report = repair_lot_delivery(ctx, gap, budget=0)
+        self.assertEqual(report['skipReason'], 'graph-budget-exhausted')
+        self.assertEqual(ctx, before)
+
+        report = repair_lot_delivery(ctx, gap, budget=12)
+        self.assertTrue(report['applied'])
+        self.assertEqual(report['deliveryGainsByPpn'], {'target': 25})
+        self.assertEqual(report['move']['adjustments'][0]['step'], 'CP2')
+        self.assertEqual(report['move']['adjustments'][0]['toMachine'], 'B')
+        self.assertEqual(first['start'], before['machines'][0]['tasks'][0]['start'])
+        self.assertEqual(blocker['end'], before['machines'][0]['tasks'][1]['end'])
+        self.assertEqual(last['type'], 'B')
+        self.assertEqual(report['before']['changeovers'], report['after']['changeovers'])
+        self.assertEqual(report['lostMonthLots'], [])
+        self.assertLessEqual(report['graphEvaluations'], 12)
+        self.assertLessEqual(report['positionsChecked'], report['positionBudget'])
+
     def test_campaign_merge_crosses_two_different_states_without_changing_machine(self):
         ctx = example(24)
         at, prior = ctx['start'], 'R'

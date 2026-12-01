@@ -1,7 +1,7 @@
 """Try bounded repairs of late Lots on the incumbent operation graph."""
 import math
 import time
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from itertools import islice, zip_longest
 from typing import NamedTuple
@@ -10,10 +10,10 @@ from cp_delivery import Edit, _apply_edit, _cp1_edits
 from cp_exchange import _elapsed, _metrics
 from cp_reassignment import DAY_MS, MINUTE_MS, ScheduleGraph, _wip_protection
 
-DEFAULT_BUDGET = 960
+DEFAULT_BUDGET = 288
 MAX_WORK = 4_000_000
-MAX_POSITIONS = 72_000
-MAX_TARGETS = 20
+MAX_POSITIONS = 30_000
+MAX_TARGETS = 12
 
 
 class Slot(NamedTuple):
@@ -33,6 +33,7 @@ class RepairSearch:
         self.lots = {lot['key']: lot for lot, _ in graph.lot_routes}
         self.suffix = {}
         self.previous = {}
+        self.bake_inputs = defaultdict(set)
         for route in self.routes.values():
             total = 0
             for index in range(len(route) - 1, -1, -1):
@@ -40,10 +41,14 @@ class RepairSearch:
                 total += graph.operations[key].processing
                 self.suffix[key] = total
                 self.previous[key] = route[index - 1] if index else None
+                if index and graph.operations[key].kind == 'bake':
+                    self.bake_inputs[key].add(route[index - 1])
         self.report = {'graphEvaluations': 0, 'positionsChecked': 0, 'positionBudget': self.position_budget}
         self.rejected, self.evaluations = Counter(), Counter()
         self.best = None
+        self.winners = {}
         self.switch_only = 0
+        self.graph_seconds = 0
 
     def can_run(self, key, resource):
         graph = self.graph
@@ -59,7 +64,7 @@ class RepairSearch:
         ready = plan.end[previous] if previous is not None else self.graph.release[key]
         return max(0, plan.begin[key] - ready)
 
-    def placements(self, key, plan, due, original_limit):
+    def placements(self, key, plan, *, follow=False):
         graph = self.graph
         op = graph.operations[key]
         source = graph.assigned[key]
@@ -71,23 +76,28 @@ class RepairSearch:
         index = chain.index(key)
         remainder = chain[:index] + chain[index + 1:]
         removal = graph.insertion_cost(remainder, index, key, source)
-        choices = []
-        cursor = plan.begin[key]
-        lower = max(graph.start, ready - 2 * DAY_MS, due - 6 * DAY_MS)
-        upper = min(original_limit, max(due, cursor) + DAY_MS)
+        route = self.routes[op.task['lotKey']]
+        latest = graph.cutoff - self.suffix[key] + op.processing
+        preferred = min(latest, max(ready + op.processing, graph.cutoff - (plan.end[route[-1]] - plan.end[key])))
+        if ready + op.processing >= latest or (not follow and (self.wait(key, plan) < 30 * MINUTE_MS or
+                plan.end[key] < preferred and key != route[-1])):
+            return []
+        choices = defaultdict(list)
+        lower = max(ready - DAY_MS, preferred - 3 * DAY_MS)
+        upper = min(plan.end[key] + (4 * 60 * MINUTE_MS if follow else 0), latest - op.processing + DAY_MS / 2)
         for destination, machine in enumerate(graph.machines):
             if not self.can_run(key, destination):
                 continue
             line = remainder if source == destination else graph.chains[destination]
             clock = [plan.begin[neighbor] for neighbor in line]
-            for pos in range(bisect_left(clock, lower), len(line) + 1):
+            first = max(0, bisect_left(clock, lower) - 1)
+            last = bisect_right(clock, upper) if clock else 0
+            for pos in range(first, last + 1):
                 if self.report['positionsChecked'] >= self.position_budget:
-                    return sorted(choices)
+                    break
                 self.report['positionsChecked'] += 1
                 neighbor = line[pos] if pos < len(line) else -1
                 at = plan.begin[neighbor] if neighbor >= 0 else max(ready, plan.end[line[-1]] if line else graph.start)
-                if at > upper:
-                    break
                 prior = line[pos - 1] if pos else None
                 peer = graph.operations[neighbor] if neighbor >= 0 else None
                 anchor = graph.cp_anchors.get(destination)
@@ -97,23 +107,33 @@ class RepairSearch:
                 empty = not pos and not anchor and graph.initial_empty[machine['id']]
                 _, recipe, card = graph.setup(previous_state, op.state, empty)
                 duration = op.processing + recipe + card
-                estimated = graph.gap(machine['_blocks'], max(ready, free), duration, True)
-                penalty = abs(estimated - due) + 3 * max(0, ready - at) + 4 * max(0, estimated - due)
-                if peer and peer.state == op.state and self.can_run(neighbor, source):
-                    # Replacing like with like preserves the two resource state sequences.
-                    choices.append((penalty, Slot(key, destination, neighbor, True)))
-                match = op.state == previous_state or (peer and op.state == peer.state)
-                fits_gap = estimated + duration <= (at if peer else self.reference.span)
-                if not (match or fits_gap or destination == source):
+                estimated = graph.gap(machine['_blocks'], max(ready, free), duration, True) + duration
+                if estimated >= latest or (not follow and estimated >= plan.end[key] - 30 * MINUTE_MS):
                     continue
+                if follow and estimated > max(plan.end[key] + 60 * MINUTE_MS, preferred):
+                    continue
+                proximity = (max(0, estimated - preferred), abs(estimated - preferred))
+                match = op.state == previous_state or (peer and op.state == peer.state)
                 if destination == source and pos == index:
                     continue
-                gain = removal - graph.insertion_cost(line, pos, key, destination)
-                if gain < -1:
-                    continue
-                choices.append((penalty + (0 if fits_gap else 45 * MINUTE_MS) - gain * 90 * MINUTE_MS,
-                                Slot(key, destination, neighbor, False)))
-        return sorted(choices)
+                if match or not line or destination == source or estimated <= at:
+                    gain = removal - graph.insertion_cost(line, pos, key, destination)
+                    choices['insert'].append(((-gain, *proximity), Slot(key, destination, neighbor, False)))
+                if peer and peer.state == op.state and self.can_run(neighbor, source):
+                    # Swapping equal states preserves the two resource state sequences.
+                    peer_prev = self.previous[neighbor]
+                    peer_ready = plan.end[peer_prev] if peer_prev is not None else graph.release[neighbor]
+                    source_free = plan.end[chain[index - 1]] if index else graph.cp_anchors.get(source, (graph.start,))[0]
+                    peer_route = self.routes[peer.task['lotKey']]
+                    risk = (plan.end[peer_route[-1]] < graph.cutoff and
+                            max(source_free, peer_ready) + self.suffix[neighbor] >= graph.cutoff)
+                    choices['swap'].append(((int(risk), *proximity), Slot(key, destination, neighbor, True)))
+        return [sorted(family) for family in choices.values()]
+
+    def slots(self, operations, plan, *, follow=False):
+        groups = [family for key in operations for family in self.placements(key, plan, follow=follow)]
+        for rank in zip_longest(*groups):
+            yield from (slot for _, slot in sorted(pair for pair in rank if pair is not None))
 
     def edit(self, slot):
         graph = self.graph
@@ -143,7 +163,9 @@ class RepairSearch:
     def evaluate(self, edit, kind, root, prefix=None):
         graph = self.graph
         prior = _apply_edit(graph, edit)
+        started = time.perf_counter()
         result = graph.calculate()
+        self.graph_seconds += time.perf_counter() - started
         _apply_edit(graph, prior)
         self.evaluations[kind] += 1
         self.report['graphEvaluations'] += 1
@@ -161,15 +183,18 @@ class RepairSearch:
         if result.span > self.reference.span or actual_last > self.last:
             failures.append('end-boundary')
         self.rejected.update(failures)
-        combined = [prefix, edit] if prefix is not None else [edit]
+        combined = (prefix or []) + [edit]
         if not failures:
             if delivery > 0:
                 score = (-delivery, result.monthly, result.whole, actual_last, result.span, len(combined))
+                winner = (score, result, combined, actual_last, root)
                 if self.best is None or score < self.best[0]:
-                    self.best = (score, result, combined, actual_last, root)
+                    self.best = winner
+                if root not in self.winners or score < self.winners[root][0]:
+                    self.winners[root] = winner
             elif result.monthly < self.monthly or result.whole < self.whole:
                 self.switch_only += 1
-        if prefix is None and (result.end[self.routes[root][-1]] < self.reference.end[self.routes[root][-1]]):
+        if not prefix and failures and result.end[self.routes[root][-1]] < self.reference.end[self.routes[root][-1]]:
             # Keep advancing partials even if they displace protected work. Only the terminal graph is eligible.
             return (result, edit, root, lost, actual_last, delivery)
         return None
@@ -180,23 +205,43 @@ class RepairSearch:
         return (bool(late), sum(lost.values()), max(0, plan.whole-self.whole) + max(0, plan.monthly-self.monthly),
                 late, max(0, end-self.last), -gain)
 
-    def followups(self, plan, root):
+    def followups(self, plan, root, edited):
         graph = self.graph
         victims = [key for key, route in self.routes.items()
                    if plan.end[route[-1]] >= graph.cutoff > self.reference.end[route[-1]]]
         victims.sort(key=lambda key: (plan.end[self.routes[key][-1]], -self.lots[key]['wafer'], key))
-        offered = []
         for key in [*victims[:2], root]:
             route = self.routes[key]
-            cp = [op for op in route if graph.operations[op].kind == 'cp']
+            cp = [op for op in route if graph.operations[op].kind == 'cp' and op not in edited]
             cp.sort(key=lambda op: (-max(0, self.wait(op, plan) - self.wait(op, self.reference)),
                                     -self.wait(op, plan), -route.index(op)))
-            for operation in cp[:3]:
-                due = min(graph.cutoff - self.suffix[operation], plan.begin[operation] -
-                          max(0, plan.end[route[-1]] - graph.cutoff + 1))
-                upper = max(self.reference.begin[operation], plan.begin[operation]) + DAY_MS
-                offered.append([slot for _, slot in self.placements(operation, plan, due, upper)[:8]])
-        yield from (slot for group in zip_longest(*offered) for slot in group if slot is not None)
+            yield from islice(self.slots(cp[:3], plan, follow=True), 6 if key != root else 14)
+
+    def batch_blockers(self, route):
+        plan = self.reference
+        for previous, key in zip(route, route[1:]):
+            if key not in self.bake_inputs:
+                continue
+            for peer in sorted(self.bake_inputs[key] - {previous}):
+                if (plan.end[peer] == plan.begin[key] and plan.end[peer] > plan.end[previous] and
+                        self.graph.operations[peer].kind == 'cp'):
+                    yield peer
+
+    def combine_winners(self):
+        graph = self.graph
+        winners = sorted(self.winners.values(), key=lambda row: row[0])[:4]
+        for index, (_, _, first, _, root) in enumerate(winners):
+            first_resources = {resource for edit in first for resource in edit.chains}
+            for _, _, second, _, _ in winners[index + 1:]:
+                if self.report['graphEvaluations'] >= self.graph_budget:
+                    return
+                if first_resources.intersection(resource for edit in second for resource in edit.chains):
+                    continue
+                edits = first + second
+                undo = [_apply_edit(graph, edit) for edit in edits[:-1]]
+                self.evaluate(edits[-1], 'combined', root, edits[:-1])
+                for edit in reversed(undo):
+                    _apply_edit(graph, edit)
 
     def run(self):
         graph, reference = self.graph, self.reference
@@ -207,42 +252,43 @@ class RepairSearch:
         self.report.update(lateTargets=len(late), selectedTargets=len(targets))
         if not targets or not self.graph_budget:
             return
-        per_target = max(1, min(36, (self.graph_budget * 3 // 5) // len(targets)))
+        per_target = max(1, min(14, (self.graph_budget * 2 // 3) // len(targets)))
         catalog = defaultdict(list)
-        for edit in _cp1_edits(graph, {}):
+        catalog_report = {}
+        for edit in _cp1_edits(graph, catalog_report):
             key = edit.detail['lotKey']
-            if key in targets and len(catalog[key]) < 4:
+            if key in targets and len(catalog[key]) < 2:
                 catalog[key].append(edit)
+        self.report['cp1CatalogPositionsChecked'] = catalog_report['positionsChecked']
+        self.report['cp1CatalogPositionBudget'] = catalog_report['positionBudget']
         beam = []
         for root in targets:
             route = self.routes[root]
-            offers = []
-            for key in route:
-                if graph.operations[key].kind != 'cp':
-                    continue
-                due = min(graph.cutoff - self.suffix[key], reference.begin[key] -
-                          max(0, reference.end[route[-1]] - graph.cutoff + 1))
-                offers.append([slot for _, slot in self.placements(key, reference, due, reference.begin[key])[:12]])
-            primary = (self.edit(slot) for row in zip_longest(*offers) for slot in row if slot is not None)
-            choices = [*catalog[root], *islice(primary, max(0, per_target-len(catalog[root])))]
+            cp = [key for key in route if graph.operations[key].kind == 'cp']
+            cp.extend(islice(self.batch_blockers(route), 2))
+            choices = [self.edit(slot) for slot in islice(self.slots(cp, reference), per_target)]
+            choices.extend(catalog[root])
             candidates = []
             for edit in choices:
                 if self.report['graphEvaluations'] >= self.graph_budget:
                     break
-                partial = self.evaluate(edit, 'cp1' if edit.detail.get('step', 'CP1') == 'CP1' else 'downstream', root)
+                kind = ('bake-teammate' if edit.detail['lotKey'] != root else
+                        'cp1' if edit.detail.get('step', 'CP1') == 'CP1' else 'downstream')
+                partial = self.evaluate(edit, kind, root)
                 if partial is not None:
                     candidates.append(partial)
-            beam.extend(sorted(candidates, key=self.priority)[:3])
+            beam.extend(sorted(candidates, key=self.priority)[:2])
 
-        for plan, prefix, root, _, _, _ in sorted(beam, key=self.priority):
-            if self.report['graphEvaluations'] >= self.graph_budget:
+        for plan, prefix, root, _, _, _ in sorted(beam, key=self.priority)[:5]:
+            if self.report['graphEvaluations'] >= self.graph_budget - 6:
                 break
             original = _apply_edit(graph, prefix)
-            for slot in islice(self.followups(plan, root), 24):
-                if self.report['graphEvaluations'] >= self.graph_budget:
+            for slot in islice(self.followups(plan, root, prefix.assignments), 14):
+                if self.report['graphEvaluations'] >= self.graph_budget - 6:
                     break
-                self.evaluate(self.edit(slot), 'joint', root, prefix)
+                self.evaluate(self.edit(slot), 'joint', root, [prefix])
             _apply_edit(graph, original)
+        self.combine_winners()
 
 
 def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET):
@@ -260,17 +306,24 @@ def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET):
     graph = ScheduleGraph(ctx, gap, locked, anchors)
     credited, monthly, whole, last = graph.original_score()
     occupied = max([last] + [op.task['end'] for op in graph.operations])
+    calibration_started = time.perf_counter()
     reference = graph.calculate()
-    report.update(calibrationEvaluations=1, before=_metrics(credited, monthly, whole, last, occupied))
+    report.update(calibrationEvaluations=1, calibrationMs=_elapsed(calibration_started),
+                  before=_metrics(credited, monthly, whole, last, occupied))
     report['after'] = dict(report['before'])
     if (reference is None or (reference.completed, reference.monthly, reference.whole, reference.span) !=
             (credited, monthly, whole, occupied) or max(reference.end[route[-1]] for _, route in graph.lot_routes) != last):
         return dict(report, skipReason='reference-graph-mismatch', runtimeMs=_elapsed(started))
     cap = min(budget, MAX_WORK // len(graph.operations))
+    if not cap:
+        return dict(report, skipReason='graph-budget-exhausted', runtimeMs=_elapsed(started))
     search = RepairSearch(graph, reference, cap)
+    search_started = time.perf_counter()
     search.run()
     report.update(search.report, evaluationBudget=cap, graphEvaluationsByPhase=dict(search.evaluations),
-                  rejected=dict(search.rejected), protectedSwitchOnly=search.switch_only)
+                  rejected=dict(search.rejected), protectedSwitchOnly=search.switch_only,
+                  graphEvaluationMs=round(1000 * search.graph_seconds, 2),
+                  candidateGenerationAndScoringMs=max(0, round(_elapsed(search_started) - 1000 * search.graph_seconds, 2)))
     if search.best is None:
         return dict(report, skipReason='no-protected-delivery-gain', runtimeMs=_elapsed(started))
     _, winner, moves, new_last, root = search.best
