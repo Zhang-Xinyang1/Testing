@@ -5,8 +5,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 
-from cp_delivery import advance_cp1_deadlines, merge_cp_campaigns
-from lot_delivery_repair import repair_lot_delivery
+from cp_delivery import _apply_edit, advance_cp1_deadlines, merge_cp_campaigns
+from cp_reassignment import ScheduleGraph
+from late_route_repair import LateRouteRepair
+from lot_delivery_repair import RepairSearch, repair_lot_delivery
 from scheduler import HOUR, MIN, gap, parse_date
 
 
@@ -68,6 +70,39 @@ class CpDeliveryTests(unittest.TestCase):
         self.assertEqual(report['lostMonthLots'], [])
         self.assertLessEqual(report['graphEvaluations'], 12)
         self.assertLessEqual(report['positionsChecked'], report['positionBudget'])
+
+    def test_planned_bake_moves_on_its_chamber_after_fixed_downtime_and_keeps_cooling(self):
+        ctx = example(81)
+        start = ctx['start']
+        first = cp(ctx, 'target', 'CP1', 0, start, HOUR)
+        blocker = cp(ctx, 'long', 'CP1', 0, first['end'], 35 * HOUR)
+        batches = []
+        for lot, cp_task, begin in (('long', blocker, blocker['end']), ('target', first, start + 64 * HOUR)):
+            batch_id = 'B-' + lot
+            release = begin + 26 * HOUR
+            batches.append({'id': batch_id, 'start': begin, 'processStart': begin + 2 * HOUR,
+                            'release': release, 'end': release + 2 * HOUR})
+            add_lot(ctx, cp_task, {'step': 'BAKE', 'batchId': batch_id, 'opIndex': 1, 'start': begin, 'end': release})
+        ctx['chambers'].append({'id': 'OVEN-C1', '_blocks': [[start + 3 * HOUR, start + 4 * HOUR]], 'batches': batches})
+        graph = ScheduleGraph(ctx, gap)
+        original = graph.calculate()
+        search = RepairSearch(graph, original, 20)
+        candidate = LateRouteRepair(search)
+        fixed = copy.deepcopy(ctx['chambers'][0]['_blocks'])
+        target, previous = search.routes['target'][-1], search.routes['long'][-1]
+        edit = candidate.bake_slot(original, target)
+        self.assertEqual(edit.detail['beforeBatchId'], 'B-long')
+        self.assertEqual(edit.detail['toMachine'], 'OVEN-C1')
+        assigned = graph.assigned[:]
+        _apply_edit(graph, edit)
+        updated = graph.calculate()
+        self.assertEqual(graph.assigned, assigned)
+        self.assertEqual(ctx['chambers'][0]['_blocks'], fixed)
+        self.assertEqual(updated.begin[target], start + 4 * HOUR)
+        self.assertEqual(updated.end[target] - updated.begin[target], 26 * HOUR)
+        self.assertEqual(graph.operations[target].cooldown, 2 * HOUR)
+        self.assertGreaterEqual(updated.begin[previous], updated.end[target] + graph.operations[target].cooldown)
+        self.assertEqual(updated.completed, {'long': 25, 'target': 25})
 
     def test_campaign_merge_crosses_two_different_states_without_changing_machine(self):
         ctx = example(24)

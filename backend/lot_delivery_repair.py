@@ -180,7 +180,7 @@ class RepairSearch:
                   'neighborLotId': peer.get('lotId'), 'neighborStep': peer.get('step')}
         return Edit({source: left, slot.destination: right}, assignments, detail, tuple(slot))
 
-    def evaluate(self, edit, kind, root, prefix=None):
+    def trial(self, edit, kind):
         graph = self.graph
         prior = _apply_edit(graph, edit)
         started = time.perf_counter()
@@ -189,9 +189,11 @@ class RepairSearch:
         _apply_edit(graph, prior)
         self.evaluations[kind] += 1
         self.report['graphEvaluations'] += 1
+        return result
+
+    def assess(self, result):
         if result is None:
-            self.rejected['cycle-or-frozen-resource'] += 1
-            return None
+            return None, None, None, ['cycle-or-frozen-resource']
         lost = self.baseline - result.completed
         actual_last = max(result.end[r[-1]] for r in self.routes.values())
         delivery = sum(result.completed.values()) - sum(self.baseline.values())
@@ -202,16 +204,26 @@ class RepairSearch:
             failures.append('changeovers')
         if result.span > self.reference.span or actual_last > self.last or self.last_resource_end(result) > self.resource_end:
             failures.append('end-boundary')
+        return lost, actual_last, delivery, failures
+
+    def register(self, result, combined, root, actual_last, delivery):
+        score = (-delivery, result.monthly, result.whole, actual_last, result.span, len(combined))
+        winner = (score, result, combined, actual_last, root)
+        if self.best is None or score < self.best[0]:
+            self.best = winner
+        if root not in self.winners or score < self.winners[root][0]:
+            self.winners[root] = winner
+
+    def evaluate(self, edit, kind, root, prefix=None):
+        graph = self.graph
+        result = self.trial(edit, kind)
+        lost, actual_last, delivery, failures = self.assess(result)
         self.rejected.update(failures)
-        combined = (prefix or []) + [edit]
+        if result is None:
+            return None
         if not failures:
             if delivery > 0:
-                score = (-delivery, result.monthly, result.whole, actual_last, result.span, len(combined))
-                winner = (score, result, combined, actual_last, root)
-                if self.best is None or score < self.best[0]:
-                    self.best = winner
-                if root not in self.winners or score < self.winners[root][0]:
-                    self.winners[root] = winner
+                self.register(result, (prefix or []) + [edit], root, actual_last, delivery)
             elif result.monthly < self.monthly or result.whole < self.whole:
                 self.switch_only += 1
         finish = result.end[self.routes[root][-1]]
@@ -335,7 +347,7 @@ class RepairSearch:
                 and plan.span <= self.reference.span and self.last_resource_end(plan) <= self.resource_end)
 
 
-def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET):
+def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET, continue_route=True):
     started = time.perf_counter()
     report = {'applied': False, 'graphEvaluations': 0, 'calibrationEvaluations': 0, 'extraFullDecodes': 0}
     if not ctx['lots'] or any(not math.isfinite(lot['complete']) or not lot['routeTasks'] for lot in ctx['lots']):
@@ -354,6 +366,8 @@ def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET):
     reference = graph.calculate()
     report.update(calibrationEvaluations=1, calibrationMs=_elapsed(calibration_started),
                   before=_metrics(credited, monthly, whole, last, occupied))
+    report['before']['lastResourceEnd'] = max((op.task['end'] for op in graph.operations if op.kind != 'qtime'),
+                                              default=graph.start)
     report['after'] = dict(report['before'])
     if (reference is None or (reference.completed, reference.monthly, reference.whole, reference.span) !=
             (credited, monthly, whole, occupied) or max(reference.end[route[-1]] for _, route in graph.lot_routes) != last):
@@ -364,6 +378,10 @@ def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET):
     search = RepairSearch(graph, reference, cap)
     search_started = time.perf_counter()
     search.run()
+    if continue_route and search.best is None:
+        from late_route_repair import LateRouteRepair
+
+        search.report['routeContinuation'] = LateRouteRepair(search).run()
     report.update(search.report, evaluationBudget=cap, graphEvaluationsByPhase=dict(search.evaluations),
                   rejected=dict(search.rejected), protectedSwitchOnly=search.switch_only,
                   graphEvaluationMs=round(1000 * search.graph_seconds, 2),
@@ -386,4 +404,5 @@ def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET):
                   newMonthLots=entered, lostMonthLots=exited, deliveryGainsByPpn=dict(winner.completed - credited),
                   after=_metrics(winner.completed, winner.monthly, winner.whole, new_last, winner.span),
                   runtimeMs=_elapsed(started))
+    report['after']['lastResourceEnd'] = search.last_resource_end(winner)
     return report
