@@ -23,6 +23,7 @@ def main():
     parser.add_argument('--seed', type=int, default=20261201)
     parser.add_argument('--evaluation-budget', type=int)
     parser.add_argument('--population-size', type=int, default=5)
+    parser.add_argument('--no-ga-refinement', action='store_true', help='关闭 GA 末次候选微调，复跑原 GA')
     parser.add_argument('--changeovers-output', type=Path, help='换线诊断 JSON 导出')
     args = parser.parse_args()
 
@@ -40,7 +41,8 @@ def main():
                       'importDiagnostics': data.get('importDiagnostics'),
                       'planIssues': data['planIssues']}
             if args.command == 'solve':
-                options = {'algorithm': args.algorithm, 'seed': args.seed, 'populationSize': args.population_size}
+                options = {'algorithm': args.algorithm, 'seed': args.seed, 'populationSize': args.population_size,
+                           'gaRefinement': not args.no_ga_refinement}
                 if args.evaluation_budget is not None:
                     options['evaluationBudget'] = args.evaluation_budget
                 result = run(data, options)

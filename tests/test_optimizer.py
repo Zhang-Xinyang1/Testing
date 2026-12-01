@@ -93,11 +93,33 @@ class OptimizerTests(unittest.TestCase):
         json.dumps(first, allow_nan=False)
         self.assert_feasible(data, first)
 
+    def test_partial_ga_refines_only_the_final_candidate(self):
+        data = congested_case()
+        data['meta']['days'] = 6
+        data['recipes'].extend([{'recipe': 'R2', 'cards': ['C1']}, {'recipe': 'R3', 'cards': ['C2']}])
+        for ops, initial, final in zip(data['flows'].values(), ('R', 'R2', 'R3'), ('R3', 'R', 'R2')):
+            ops[0][1], ops[-1][1] = initial, final
+
+        for seed, move in ((15, 'favor-remaining-work'), (60, 'increase-recipe-continuity')):
+            with self.subTest(seed=seed):
+                options = {'evaluationBudget': 12, 'seed': seed}
+                original = run(data, dict(options, gaRefinement=False))
+                refined = run(data, options)
+                self.assertEqual(original['trials'][:-1], refined['trials'][:-1])
+                self.assertNotEqual(original['trials'][-1]['phase'], 'ga-refinement')
+                self.assertEqual(refined['trials'][-1]['phase'], 'ga-refinement')
+                self.assertEqual(refined['trials'][-1]['move'], move)
+                self.assertEqual(refined['optimization']['evaluations'], 12)
+                self.assertEqual(refined['optimization']['decodes'], 13)
+                self.assertEqual(refined['metrics']['totalWafers'], 300)
+                self.assertGreaterEqual(objective(refined), objective(original))
+                self.assert_feasible(data, refined)
+
     def test_options_are_bounded_and_explicit_window_is_respected(self):
         result = run(congested_case(), {'algorithm': 'search', 'bakeWindowHours': 4, 'searchIterations': 2})
         self.assertEqual({t['bakeWindowHours'] for t in result['trials']}, {4})
         self.assertLessEqual(result['optimization']['evaluations'], 6)
-        for options in ({'algorithm': 'invalid'}, {'searchIterations': -1},
+        for options in ({'algorithm': 'invalid'}, {'searchIterations': -1}, {'gaRefinement': 1},
                         {'searchIterations': True}, {'searchIterations': 33},
                         {'bakeWindowHours': float('nan')}, {'bakeWindowHours': -1},
                         {'bakeWindowHours': list(range(9))}):

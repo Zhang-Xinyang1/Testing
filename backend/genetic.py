@@ -138,7 +138,20 @@ def _directed_moves(candidate, feedback):
                 yield 'adjust-state-hold', candidate._replace(hold=hold)
 
 
-def evolve(data, windows, seed, population_size, budget, evaluate):
+def _refine_partial_schedule(candidate, feedback):
+    if not feedback.weak_products or not feedback.changeovers:
+        return None
+    if candidate.products or candidate.operations:
+        # Preserve the targeted biases and modestly favor longer remaining routes.
+        if candidate.tail < 1:
+            return 'favor-remaining-work', candidate._replace(tail=min(1, round(candidate.tail + 0.05, 2)))
+    if 0 < candidate.affinity < 0.65:
+        return 'increase-recipe-continuity', candidate._replace(
+            affinity=min(0.65, round(candidate.affinity + 0.02, 2)))
+    return None
+
+
+def evolve(data, windows, seed, population_size, budget, evaluate, refine=True):
     rng = random.Random(seed)
     flows = data.get('flows') or {}
     products, recipes, operations = set(), set(), []
@@ -178,6 +191,18 @@ def evolve(data, windows, seed, population_size, budget, evaluate):
         convergence.append({'generation': 0, 'evaluated': evaluated})
     seen = {candidate for _, candidate, _ in population}
 
+    def refine_last_candidate():
+        # Replace one existing candidate after the exploratory generation.
+        # Earlier trials and the shared selection objective stay intact.
+        if not refine or generation < 2 or evaluated + 1 != budget:
+            return False
+        _, incumbent, feedback = max(population, key=lambda item: item[0])
+        proposed = _refine_partial_schedule(incumbent, feedback)
+        if proposed is None:
+            return False
+        move, candidate = proposed
+        return candidate not in seen and record(candidate, 'ga-refinement', move)
+
     def select(parents):
         return max(rng.sample(parents, min(3, len(parents))), key=lambda item: item[0])[1]
 
@@ -193,6 +218,8 @@ def evolve(data, windows, seed, population_size, budget, evaluate):
             for move, candidate in _directed_moves(elite, feedback):
                 if evaluated >= budget or len(population) >= population_size or directed == 2:
                     break
+                if refine_last_candidate():
+                    break
                 if candidate in seen:
                     continue
                 seen.add(candidate)
@@ -200,6 +227,8 @@ def evolve(data, windows, seed, population_size, budget, evaluate):
                     directed += 1
         trials = 0
         while evaluated < budget and len(population) < population_size and trials < population_size * 20:
+            if refine_last_candidate():
+                break
             trials += 1
             first = select(parents)
             alternatives = [item for item in parents if item[1] != first]

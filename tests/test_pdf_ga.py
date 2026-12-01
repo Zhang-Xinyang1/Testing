@@ -179,6 +179,9 @@ class PdfRulesTests(unittest.TestCase):
         self.assertEqual(report['total'], sum(row['count'] for row in report['hotspots']))
         self.assertEqual(report['total'], sum(event['counted'] for event in report['events']))
         self.assertEqual(payload['productStats'][0]['predicted'], 100)
+        unrefined = run(validate_schedule(data), dict(options, gaRefinement=False))
+        self.assertEqual(result['trials'], unrefined['trials'])
+        self.assertEqual(result['cpTasks'], unrefined['cpTasks'])
 
 
 if __name__ == '__main__':

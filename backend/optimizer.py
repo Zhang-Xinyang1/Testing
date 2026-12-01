@@ -98,6 +98,9 @@ def search_schedules(data, options, windows, simulate):
     iterations = options.get('searchIterations', 8)
     if type(iterations) is not int or not 0 <= iterations <= 32:
         raise ValueError('searchIterations 必须为 0 至 32 的整数')
+    refine = options.get('gaRefinement', True)
+    if type(refine) is not bool:
+        raise ValueError('gaRefinement 必须为布尔值')
     recipe_optimization = options.get('recipeOptimization', True)
     if type(recipe_optimization) is not bool:
         raise ValueError('recipeOptimization 必须为布尔值')
@@ -138,7 +141,7 @@ def search_schedules(data, options, windows, simulate):
     baseline = summary(best)
     convergence = []
     if algorithm == 'ga':
-        convergence = evolve(data, windows, seed, population, budget - len(trials), evaluate)
+        convergence = evolve(data, windows, seed, population, budget - len(trials), evaluate, refine=refine)
     if algorithm == 'search':
         cp_recipes = {op[1] for route in data.get('flows', {}).values()
                       for op in route if op[0].startswith('CP')}
@@ -186,7 +189,8 @@ def search_schedules(data, options, windows, simulate):
     best = selected
     best['trials'] = trials
     best['optimization'] = {
-        'algorithm': algorithm, 'version': 4,
+        'algorithm': algorithm, 'version': 5,
+        'gaRefinement': refine if algorithm == 'ga' else None,
         'objective': 'leximin-attainment, wafers, scheduled-lots, changeovers, preparation-time, makespan',
         'evaluations': len(trials), 'decodes': len(trials) + 1, 'evaluationBudget': budget,
         'localSearchBudget': iterations if algorithm == 'search' else None,

@@ -23,6 +23,7 @@ def main():
     parser.add_argument('--workbook', type=Path)
     parser.add_argument('--compare-legacy-search', action='store_true',
                         help='额外重跑禁用 Recipe 连排的旧派工')
+    parser.add_argument('--compare-baseline-ga', action='store_true', help='额外对照关闭末次候选微调的原 GA')
     parser.add_argument('--evaluation-budget', type=int, default=12)
     parser.add_argument('--seed', type=int, default=20261201)
     parser.add_argument('--output', type=Path, default=ROOT / 'output/算法搜索对比.json')
@@ -60,10 +61,13 @@ def main():
         policies = [('greedy', 'greedy', False)]
         if args.compare_legacy_search:
             policies.append(('legacySearch', 'search', False))
+        if args.compare_baseline_ga:
+            policies.append(('baselineGa', 'ga', True))
         policies.extend([('search', 'search', True), ('ga', 'ga', True)])
         for label, algorithm, recipe_optimization in policies:
             result = run(data, {'algorithm': algorithm, 'recipeOptimization': recipe_optimization,
-                                'evaluationBudget': args.evaluation_budget, 'seed': args.seed})
+                                'evaluationBudget': args.evaluation_budget, 'seed': args.seed,
+                                'gaRefinement': label != 'baselineGa'})
             findings, _ = inspect_run({'input': data, 'result': result})
             violations = [finding for finding in findings if finding['code'].startswith('R')]
             if violations:
@@ -92,6 +96,9 @@ def main():
         case['waferGain'] = case['search']['completedWafers'] - case['greedy']['completedWafers']
         case['searchTrials'] = results['search']['trials']
         case['gaTrials'] = results['ga']['trials']
+        if args.compare_baseline_ga:
+            case['baselineGaTrials'] = results['baselineGa']['trials']
+            assert results['baselineGa']['changeovers']['inputSha256'] == results['ga']['changeovers']['inputSha256']
         assert results['search']['changeovers']['inputSha256'] == results['ga']['changeovers']['inputSha256']
         report['cases'].append(case)
     args.output.parent.mkdir(parents=True, exist_ok=True)
