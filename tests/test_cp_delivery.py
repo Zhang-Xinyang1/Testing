@@ -17,14 +17,16 @@ def example(hours):
             'chambers': [], 'lots': [], 'data': {'eqp': [{'id': 'M'}]}}
 
 
-def cp(ctx, lot_id, step, index, begin, duration, recipe='R', prior='R'):
+def cp(ctx, lot_id, step, index, begin, duration, recipe='R', prior='R', machine=None):
+    if machine is None:
+        machine = ctx['machines'][0]
     prep = 4 * HOUR if recipe != prior else 0
     task = {'kind': 'cp', 'lotKey': lot_id, 'lotId': lot_id, 'prod': lot_id, 'opIndex': index, 'step': step,
             'duration': duration, 'blockStart': begin, 'start': begin + prep, 'end': begin + prep + duration,
-            'type': 'A', 'machine': 'M', 'eqp': 'M', 'recipe': recipe, 'card': recipe + '1',
+            'type': machine['type'], 'machine': machine['id'], 'eqp': machine['id'], 'recipe': recipe, 'card': recipe + '1',
             'fromRecipe': prior, 'fromCard': prior + '1', 'setup': prep,
             'setupCategory': 'recipe-and-card' if prep else 'unchanged'}
-    ctx['machines'][0]['tasks'].append(task)
+    machine['tasks'].append(task)
     return task
 
 
@@ -74,6 +76,57 @@ class CpDeliveryTests(unittest.TestCase):
         self.assertEqual((report['before']['completedWafers'], report['after']['completedWafers']), (25, 50))
         self.assertLessEqual(report['graphEvaluations'], report['evaluationBudget'])
         self.assertLessEqual(report['positionsChecked'], report['positionBudget'])
+
+    def test_same_state_reuse_can_reduce_changes_for_a_lot_that_still_finishes_late(self):
+        ctx = example(12)
+        start = ctx['start']
+        first = cp(ctx, 'first', 'CP1', 0, start, HOUR)
+        add_lot(ctx, first)
+        other = cp(ctx, 'other', 'CP1', 0, first['end'], HOUR, 'X')
+        add_lot(ctx, other)
+        late = cp(ctx, 'late', 'CP1', 0, other['end'], HOUR, 'R', 'X')
+        released = late['end'] + 26 * HOUR
+        batch = {'id': 'B', 'start': late['end'], 'processStart': late['end'] + 2 * HOUR,
+                 'release': released, 'end': released + 2 * HOUR}
+        ctx['chambers'].append({'id': 'OVEN-C1', '_blocks': [], 'batches': [batch]})
+        bake = {'step': 'BAKE', 'batchId': 'B', 'opIndex': 1, 'start': late['end'], 'end': released}
+        add_lot(ctx, late, bake)
+        report = advance_cp1_deadlines(ctx, gap)
+        self.assertTrue(report['applied'])
+        self.assertEqual(report['move']['tier'], 'setup-reuse')
+        self.assertGreater(report['move']['candidateCp1End'], report['move']['latestCp1EndExclusive'])
+        self.assertGreater(report['move']['candidateLotComplete'], ctx['monthEnd'])
+        self.assertEqual(report['before']['completedWafers'], report['after']['completedWafers'])
+        self.assertEqual((report['before']['changeovers'], report['after']['changeovers']), (2, 1))
+
+    def test_twenty_four_lots_at_strict_cutoff_do_not_displace_a_deliverable_cp1_target(self):
+        for companions in (0, 24):
+            with self.subTest(companions=companions):
+                ctx = example(24)
+                start = ctx['start']
+                blocker = cp(ctx, 'incumbent', 'CP1', 0, start, 12 * HOUR)
+                add_lot(ctx, blocker)
+                target = cp(ctx, 'zz-target', 'CP1', 0, blocker['end'], 12 * HOUR)
+                add_lot(ctx, target)
+                ctx['lots'][-1]['allowedTypes'] = ['A', 'B']
+                base = ctx['machines'][0]
+                ctx['machines'].append(dict(base, id='B', type='B', tasks=[]))
+                ctx['data']['eqp'].append({'id': 'B'})
+                for index in range(companions):
+                    name = 'S%02d' % index
+                    machine = dict(base, id=name, type=name, tasks=[])
+                    ctx['machines'].append(machine)
+                    ctx['data']['eqp'].append({'id': name})
+                    due = cp(ctx, name, 'CP1', 0, start, 24 * HOUR, machine=machine)
+                    add_lot(ctx, due)
+                    ctx['lots'][-1]['allowedTypes'] = [name]
+                report = advance_cp1_deadlines(ctx, gap)
+                self.assertEqual(report['eligibleLots'], 1)
+                self.assertEqual(report['targetsByTier'], {'delivery': 1, 'setup-reuse': min(companions + 1, 24)})
+                self.assertEqual(report['deliveryGainsByPpn'], {'zz-target': 25})
+                self.assertEqual(report['move']['toMachine'], 'B')
+                self.assertEqual(report['move']['candidateCp1End'], start + 12 * HOUR)
+                self.assertLessEqual(report['positionsChecked'], report['positionBudget'])
 
 
 if __name__ == '__main__':
