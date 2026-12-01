@@ -115,3 +115,60 @@ python tools/benchmark_scheduler.py --days 30 --seed 20261201 --evaluation-budge
 python tools/benchmark_scheduler.py --days 30 --seed 20261201 --evaluation-budget 32 --compare-baseline-ga --workbook scale.xlsx --output scale-32.json
 python tools/schedule_demo.py solve --no-ga-refinement --evaluation-budget 12 --output baseline.json
 ```
+
+
+## 末次候选的两组变体复核
+
+用 `78abe01` 的同一数据导入和解码器，关闭微调复跑原 GA，再开启微调。两组各自的输入指纹和前 11 个候选逐项一致。两版各评估 12 个候选，另做 1 次诊断回放，保持 PDF 工时口径、MPS 分母和硬约束。两组均通过独立硬约束检查及换线对账。
+
+| 随包变体 | 种子 | 预计完成 / MPS（原 GA → 开启微调） | 最低 PPN 达成率 | 换线（次） |
+|---|---:|---:|---:|---:|
+| 起始 48 小时分九波投料 | 73129 | 9,972 → 9,962 / 11,000 | 68.03% → 68.03% | 590 → 604 |
+| CP 每片工时统一增加 10% | 44219 | 9,412 → 9,440 / 11,000 | 57.60% → 58.48% | 539 → 543 |
+
+- **分批投料。** 9,972 片、590 次来自双方都评估过的第 11 个候选。原第 12 个候选是 9,918 片、最低 PPN 64.10%、605 次，被拒绝。新第 12 个候选主动胜出，排序后前四项 PPN 达成率相同，第五低从 69.44% 升至 70.28%。总完成量少 10 片、换线多 14 次，均发生在已经比较出胜负之后。
+- **CP 工时压力。** 9,412 片、539 次同样来自共同的第 11 个候选。原末位候选最低 PPN 54.95%，被拒绝。新候选从排序第一项就超过领先方案，最低 PPN 高 0.88 个百分点、完成量多 28 片、换线多 4 次。
+
+在同一领先方案上离线重排了三类末位候选替代方案，包括减半当前微调、各半步联调以及改调另一项权重。没有找到同时保住原随包两档结果并改善两组变体交付和换线的替代。在分批投料中，改调 Recipe 权重可达到 10,009 片、577 次，但最低 PPN 降至 64.10%。CP 工时压力中，减半微调可把最低 PPN 提至 60.00%、换线降至 541 次，但完成量降至 9,395 片。保留 `78abe01` 的搜索策略和原选解目标。这些离线试验只用于比较方案，默认排产仍用原预算。
+
+在仓库根目录执行以下脚本即可复现。分批投料按 LotID 的 UTF-8 SHA-256 前八位十六进制值取模，覆盖 0、6、12 至 48 小时。工时压力变体仅改变 CP 工序的每片分钟数。
+
+```python
+from datetime import timedelta
+from hashlib import sha256
+import sys
+
+sys.path.insert(0, "backend")
+from diagnostics import inspect_run
+from input_rules import parse_datetime
+from optimizer import objective
+from scheduler import run
+from server_core import build_payload
+
+for staggered, seed in ((True, 73129), (False, 44219)):
+    data = build_payload()
+    if staggered:
+        start = parse_datetime(data["meta"]["start"])
+        for lot in data["lots"]:
+            bucket = int(sha256(lot[0].encode("utf-8")).hexdigest()[:8], 16) % 9
+            lot[4] = (start + timedelta(hours=6 * bucket)).isoformat()
+    else:
+        for route in data["flows"].values():
+            for op in route:
+                if op[0].startswith("CP"):
+                    op[2] = round(op[2] * 1.10, 6)
+
+    base = {"algorithm": "ga", "seed": seed, "evaluationBudget": 12}
+    old, new = [run(data, dict(base, gaRefinement=enabled)) for enabled in (False, True)]
+    assert old["trials"][:-1] == new["trials"][:-1]
+    before, after = objective(old)[0], objective(new)[0]
+    rank, first, second = next((i, a, b) for i, (a, b) in enumerate(zip(before, after), 1) if a != b)
+    print(seed, f"第 {rank} 低达成率 {first:.2%} → {second:.2%}")
+    for result in (old, new):
+        metrics, opt = result["metrics"], result["optimization"]
+        findings, _ = inspect_run({"input": data, "result": result})
+        assert not any(f["code"].startswith("R") for f in findings)
+        assert (opt["evaluations"], opt["decodes"]) == (12, 13)
+        print(metrics["completedWafers"], metrics["minProductRate"], metrics["changeovers"],
+              result["trials"][-1]["accepted"])
+```
