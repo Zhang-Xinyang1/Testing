@@ -173,6 +173,29 @@ test('the Gantt machine search shows only the matched monthly changeovers', () =
   assert.match(view.innerHTML, /未找到匹配的 CP 机台/);
 });
 
+test('the MPS view names the protected reference and explains a rejected trial', () => {
+  const env = environment(), app = env.app, view = {};
+  app.$ = selector => selector === '#view-mps' ? view : null;
+  app.state.data = {meta: {}, lots: [], mps: []};
+  const baseline = {minProductRate: 0.7, completedWafers: 200, changeovers: 6};
+  app.state.result = {
+    options: {strategy: 'attainment'}, lots: [], metrics: {minProductRate: 0.7, meanProductRate: 0.8},
+    optimization: {evaluations: 12, baseline, selected: baseline, deliveryComparison: {
+      phase: 'ga-delivery', selected: false, rejection: 'delivery-decreased', referenceTrial: 11, candidateTrial: 12,
+      referenceWafers: 200, candidateWafers: 204, referenceChangeovers: 6, candidateChangeovers: 4,
+      referenceWholeScheduleChangeovers: 10, candidateWholeScheduleChangeovers: 8,
+      improvedProducts: 1, unchangedProducts: 0, decreasedProducts: 1,
+      products: [{ppn: '<PPN>', referenceWafers: 70, candidateWafers: 69, deltaWafers: -1}]
+    }}
+  };
+  vm.runInContext(env.read('mps.js'), env.context);
+  app.renderMps();
+  assert.match(view.innerHTML, /分批投料交付保护 · 保留参考方案/);
+  assert.match(view.innerHTML, /候选 11（参考）→ 12（试排）/);
+  assert.match(view.innerHTML, /有产品月内出片减少/);
+  assert.match(view.innerHTML, /&lt;PPN&gt; · 70 → 69 片/);
+});
+
 test('the diagnostic export preserves every counted event and MPS actual source', () => {
   const env = environment();
   env.context.window.addEventListener = () => {};

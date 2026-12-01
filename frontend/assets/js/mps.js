@@ -89,6 +89,7 @@
       html += '<div class="note-card">已比较 '+num(opt.evaluations)+' 个候选排程。原方案 → 选中方案：最低产品达成率 '+pct(opt.baseline.minProductRate,1)+' → '+pct(opt.selected.minProductRate,1)+'；月内完成 '+num(opt.baseline.completedWafers)+' → '+num(opt.selected.completedWafers)+' wafer' +
         (Number.isFinite(opt.selected.changeovers) ? ' · 月内换线 '+num(opt.baseline.changeovers)+' → '+num(opt.selected.changeovers)+' 次' : '') +
         '。优先保障 MPS 达成，再比较换线次数。</div>';
+      if (opt.deliveryComparison) html += deliveryComparison(opt.deliveryComparison, opt.selectedTrial);
     }
     html += '<div class="dash-grid">' +
       '<div class="card"><div class="card-head"><div><h3>平台完成量</h3></div><span class="pill ' + (gap < 0 ? 'red' : 'green') + '">' + (gap < 0 ? '存在缺口' : 'MPS 达成') + '</span></div>' +
@@ -103,6 +104,35 @@
       : '未提供周目标，周图只展示每周完成量，不做目标对比。';
     html += '<details class="config-details"><summary>统计口径</summary><p class="note-card">差额 = 算法完成 − Excel MPS。在制单列，不计入算法完成量。完成时间包含 QTIME；' + weeklyNote + '缺口表示当前方案未达成。</p></details>';
     $('#view-mps').innerHTML = html;
+  }
+
+  function deliveryComparison(comparison, selectedTrial) {
+    var reasons = {'delivery-decreased': '有产品月内出片减少',
+      'unscheduled-lots-increased': '未排 Lot 增加',
+      'no-monthly-changeover-improvement': '月内换线未减少',
+      'whole-schedule-changeovers-increased': '全排程换线增加',
+      'joint-regression': '月内出片减少且换线增加', objective: '原方案评分更高'};
+    var labels = {'ga-delivery': '分批投料交付保护', 'ga-dual-delivery': '分批投料双参考保护'};
+    function referenceDetail(comparison) {
+      var reason = comparison.rejection || comparison.selectionRejection;
+      return '<p>候选 ' +
+        num(comparison.referenceTrial) + '（参考）→ ' + num(comparison.candidateTrial) + '（试排） · 月内出片 ' +
+        num(comparison.referenceWafers) + ' → ' + num(comparison.candidateWafers) + ' 片 · 月内换线 ' +
+        num(comparison.referenceChangeovers) + ' → ' + num(comparison.candidateChangeovers) + ' 次 · 全排程换线 ' +
+        num(comparison.referenceWholeScheduleChangeovers) + ' → ' +
+        num(comparison.candidateWholeScheduleChangeovers) + ' 次</p><p>PPN 增加 ' +
+        num(comparison.improvedProducts) + ' · 持平 ' + num(comparison.unchangedProducts) + ' · 减少 ' +
+        num(comparison.decreasedProducts) +
+        (reason ? ' · ' + esc(reasons[reason]) : '') + '</p><ul>' +
+        comparison.products.filter(function (row) { return row.deltaWafers !== 0; }).map(function (row) {
+          return '<li>' + esc(row.ppn) + ' · ' + num(row.referenceWafers) + ' → ' +
+            num(row.candidateWafers) + ' 片</li>';
+        }).join('') + '</ul>';
+    }
+    return '<details class="config-details"><summary>' + (labels[comparison.phase] || '末次候选比较') + ' · ' +
+      (comparison.selected ? '采用试排' : '保留参考方案') +
+      (selectedTrial ? ' · 选中候选 ' + num(selectedTrial) : '') + '</summary>' + referenceDetail(comparison) +
+      (comparison.additionalReference ? referenceDetail(comparison.additionalReference) : '') + '</details>';
   }
 
   function changeoverReport(result) {

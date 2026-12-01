@@ -6,12 +6,14 @@ import hashlib
 import json
 import platform
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 from diagnostics import inspect_run
-from optimizer import objective
+from input_rules import parse_datetime
+from optimizer import _whole_schedule_changeovers, objective
 from scheduler import run
 from server_core import DEFAULT_CONFIG, build_payload, load_config
 
@@ -24,17 +26,28 @@ def main():
     parser.add_argument('--compare-legacy-search', action='store_true',
                         help='额外重跑禁用 Recipe 连排的旧派工')
     parser.add_argument('--compare-baseline-ga', action='store_true', help='额外对照关闭末次候选微调的原 GA')
+    parser.add_argument('--compare-prior-ga', action='store_true', help='额外对照关闭交付保护的上一版 GA')
+    parser.add_argument('--ga-dual-reference', action='store_true', help='额外运行 GA 双参考模式，预算至少为 13')
+    parser.add_argument('--ga-only', action='store_true', help='只运行 GA 及指定的 GA 对照')
+    parser.add_argument('--stagger-release', action='store_true', help='按 Lot ID 哈希分散在首 48 小时的九个放行档')
     parser.add_argument('--evaluation-budget', type=int, default=12)
     parser.add_argument('--seed', type=int, default=20261201)
     parser.add_argument('--output', type=Path, default=ROOT / 'output/算法搜索对比.json')
     args = parser.parse_args()
     if any(day < 1 for day in args.days):
         parser.error('--days 必须是正整数')
+    if args.ga_dual_reference and args.evaluation_budget < 13:
+        parser.error('--ga-dual-reference 须分配至少 13 个候选')
     config = load_config(args.config)
     if args.workbook:
         config['dataSource']['path'] = str(args.workbook.resolve())
         config['dataSource'].pop('displayName', None)
     source = build_payload(args.config, config=config)
+    if args.stagger_release:
+        start = parse_datetime(source['meta']['start'])
+        for lot in source['lots']:
+            bucket = int(hashlib.sha256(lot[0].encode('utf-8')).hexdigest()[:8], 16) % 9
+            lot[4] = (start + timedelta(hours=6 * bucket)).isoformat()
     digest_input = copy.deepcopy(source)
     digest_input['meta'].pop('loadedAt', None)
     report = {
@@ -51,23 +64,32 @@ def main():
                   'pm': len(source['pm']), 'borrow': len(source['borrow']),
                   'constraints': len(source['constraints'])},
         'evaluationBudget': args.evaluation_budget, 'seed': args.seed,
-        'cases': [],
+        'staggeredRelease': args.stagger_release, 'cases': [],
     }
     for days in args.days:
         data = copy.deepcopy(source)
         data['meta']['days'] = days
         results = {}
         case = {'days': days}
-        policies = [('greedy', 'greedy', False)]
-        if args.compare_legacy_search:
-            policies.append(('legacySearch', 'search', False))
+        policies = []
+        if not args.ga_only:
+            policies.append(('greedy', 'greedy', False))
+            if args.compare_legacy_search:
+                policies.append(('legacySearch', 'search', False))
+            policies.append(('search', 'search', True))
         if args.compare_baseline_ga:
             policies.append(('baselineGa', 'ga', True))
-        policies.extend([('search', 'search', True), ('ga', 'ga', True)])
+        if args.compare_prior_ga:
+            policies.append(('priorGa', 'ga', True))
+        policies.append(('ga', 'ga', True))
+        if args.ga_dual_reference:
+            policies.append(('dualGa', 'ga', True))
         for label, algorithm, recipe_optimization in policies:
             result = run(data, {'algorithm': algorithm, 'recipeOptimization': recipe_optimization,
                                 'evaluationBudget': args.evaluation_budget, 'seed': args.seed,
-                                'gaRefinement': label != 'baselineGa'})
+                                'gaRefinement': label != 'baselineGa',
+                                'gaDeliveryProtection': label not in ('baselineGa', 'priorGa'),
+                                'gaDualReference': label == 'dualGa'})
             findings, _ = inspect_run({'input': data, 'result': result})
             violations = [finding for finding in findings if finding['code'].startswith('R')]
             if violations:
@@ -80,6 +102,7 @@ def main():
                                    attainment=result['metrics']['completionRate'],
                                    inputSha256=result['changeovers']['inputSha256'],
                                    categories=result['changeovers']['categories'],
+                                   wholeScheduleChangeovers=_whole_schedule_changeovers(result),
                                    machineChangeovers={m['id']: m['changeoverCount'] for m in result['machines']},
                                    decodes=result['optimization']['decodes'],
                                    budget=result['optimization']['evaluationBudget'],
@@ -88,18 +111,27 @@ def main():
                                    runMs=result['runMs'],
                                    evaluations=result['optimization']['evaluations'],
                                    selectedPolicy=result['optimization']['selectedPolicy'],
+                                   deliveryComparison=result['optimization']['deliveryComparison'],
+                                   productPredictions={p['ppn']: p['predicted'] for p in result['productStats']},
                                    ruleViolations=0)
             print('%dd %s: %d wafer, min %.2f%%, %d changeovers, %d ms' % (
                 days, label, case[label]['completedWafers'], case[label]['minProductRate'] * 100,
                 case[label]['changeovers'], result['runMs']), flush=True)
-        assert objective(results['search']) >= objective(results['greedy'])
-        case['waferGain'] = case['search']['completedWafers'] - case['greedy']['completedWafers']
-        case['searchTrials'] = results['search']['trials']
-        case['gaTrials'] = results['ga']['trials']
-        if args.compare_baseline_ga:
-            case['baselineGaTrials'] = results['baselineGa']['trials']
-            assert results['baselineGa']['changeovers']['inputSha256'] == results['ga']['changeovers']['inputSha256']
-        assert results['search']['changeovers']['inputSha256'] == results['ga']['changeovers']['inputSha256']
+        if not args.ga_only:
+            assert objective(results['search']) >= objective(results['greedy'])
+            case['waferGain'] = case['search']['completedWafers'] - case['greedy']['completedWafers']
+        for label, result in results.items():
+            case[label + 'Trials'] = result['trials']
+            assert case[label]['inputSha256'] == case['ga']['inputSha256']
+        for label in ('baselineGa', 'priorGa'):
+            if label not in case:
+                continue
+            reference = case[label]['productPredictions']
+            for candidate in ('ga', 'dualGa'):
+                if candidate not in case:
+                    continue
+                case[candidate + 'Vs' + label[0].upper() + label[1:]] = {
+                    p: qty - reference[p] for p, qty in case[candidate]['productPredictions'].items()}
         report['cases'].append(case)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

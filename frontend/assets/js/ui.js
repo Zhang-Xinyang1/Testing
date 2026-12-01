@@ -98,6 +98,9 @@
       esc(options.seed == null ? 20261201 : options.seed) + '"></label><label class="config-field">候选评估上限' +
       '<input class="input" id="solver-budget" type="number" min="1" max="128" step="1" value="' +
       esc(options.evaluationBudget || 12) + '"></label></div>' +
+      '<p><label><input id="solver-dual-reference" type="checkbox"' +
+      (options.gaDualReference ? ' checked' : '') +
+      '> GA 分批投料双参考保护（至少 13 个候选，含两次试排）</label></p>' +
       '<p>先比较各 PPN 月内达成率和预计完成片数，再比较月内换线。仅换 Recipe 或仅换卡默认准备 120 分钟，两者同换默认 240 分钟。</p>';
     $('#modal-body').innerHTML = html;
     $('#modal').classList.add('open');
@@ -115,8 +118,14 @@
       A.toast('请输入有效的整数种子及 1–128 的候选评估上限');
       return;
     }
+    var algorithm = $('#solver-algorithm').value;
+    var dualReference = $('#solver-dual-reference').checked;
+    if (algorithm === 'ga' && dualReference && budget < 13) {
+      A.toast('双参考交付保护须分配至少 13 个候选');
+      return;
+    }
     A.state.options = Object.assign({}, A.state.options, {
-      algorithm: $('#solver-algorithm').value, seed: seed, evaluationBudget: budget
+      algorithm: algorithm, seed: seed, evaluationBudget: budget, gaDualReference: dualReference
     });
     closeModal();
     A.runSchedule();

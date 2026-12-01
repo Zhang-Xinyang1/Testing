@@ -151,7 +151,7 @@ def _refine_partial_schedule(candidate, feedback):
     return None
 
 
-def evolve(data, windows, seed, population_size, budget, evaluate, refine=True):
+def evolve(data, windows, seed, population_size, budget, evaluate, refine=True, delivery_candidate=None):
     rng = random.Random(seed)
     flows = data.get('flows') or {}
     products, recipes, operations = set(), set(), []
@@ -180,7 +180,7 @@ def evolve(data, windows, seed, population_size, budget, evaluate, refine=True):
         evaluated_plan = evaluate(candidate.window, candidate.policy(), phase, move, generation)
         if evaluated_plan is None:
             return False
-        score, feedback = evaluated_plan
+        score, feedback, _ = evaluated_plan
         population.append((score, candidate, feedback))
         evaluated += 1
         return True
@@ -192,13 +192,19 @@ def evolve(data, windows, seed, population_size, budget, evaluate, refine=True):
     seen = {candidate for _, candidate, _ in population}
 
     def refine_last_candidate():
-        # Replace one existing candidate after the exploratory generation.
-        # Earlier trials and the shared selection objective stay intact.
-        if not refine or generation < 2 or evaluated + 1 != budget:
+        nonlocal evaluated
+        # Use an existing candidate slot after the exploratory generation.
+        remaining = budget - evaluated
+        if not refine or generation < 2 or remaining not in (1, 2):
             return False
         _, incumbent, feedback = max(population, key=lambda item: item[0])
         proposed = _refine_partial_schedule(incumbent, feedback)
-        if proposed is None:
+        if delivery_candidate is not None:
+            used = delivery_candidate(generation, remaining, proposed)
+            if used:
+                evaluated += used
+                return True
+        if remaining != 1 or proposed is None:
             return False
         move, candidate = proposed
         return candidate not in seen and record(candidate, 'ga-refinement', move)

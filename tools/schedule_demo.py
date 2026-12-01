@@ -24,6 +24,9 @@ def main():
     parser.add_argument('--evaluation-budget', type=int)
     parser.add_argument('--population-size', type=int, default=5)
     parser.add_argument('--no-ga-refinement', action='store_true', help='关闭 GA 末次候选微调，复跑原 GA')
+    parser.add_argument('--no-ga-delivery-protection', action='store_true',
+                        help='关闭交付保护，复跑上一版 GA')
+    parser.add_argument('--ga-dual-reference', action='store_true', help='开启分批投料双参考保护，预算至少为 13')
     parser.add_argument('--changeovers-output', type=Path, help='换线诊断 JSON 导出')
     args = parser.parse_args()
 
@@ -42,9 +45,13 @@ def main():
                       'planIssues': data['planIssues']}
             if args.command == 'solve':
                 options = {'algorithm': args.algorithm, 'seed': args.seed, 'populationSize': args.population_size,
-                           'gaRefinement': not args.no_ga_refinement}
+                           'gaRefinement': not args.no_ga_refinement,
+                           'gaDeliveryProtection': not args.no_ga_delivery_protection,
+                           'gaDualReference': args.ga_dual_reference}
                 if args.evaluation_budget is not None:
                     options['evaluationBudget'] = args.evaluation_budget
+                elif args.ga_dual_reference:
+                    options['evaluationBudget'] = 13
                 result = run(data, options)
                 if args.changeovers_output:
                     from changeovers import diagnostic_export

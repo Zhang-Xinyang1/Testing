@@ -5,8 +5,8 @@ import unittest
 
 from test_scheduler import fixture
 from diagnostics import inspect_run
-from optimizer import objective
-from scheduler import run
+from optimizer import objective, search_schedules
+from scheduler import DAY, parse_date, run
 
 
 def congested_case():
@@ -115,11 +115,83 @@ class OptimizerTests(unittest.TestCase):
                 self.assertGreaterEqual(objective(refined), objective(original))
                 self.assert_feasible(data, refined)
 
+    def test_staggered_refinement_preserves_named_products_and_does_not_add_a_decode(self):
+        data = congested_case()
+        start = parse_date(data['meta']['start'])
+        month_end = start + 4 * DAY
+        reference = (100, 50, 50)
+        for budget, trial, expected, reason in (
+                (12, (100, 75, 50, 1, 2), True, None),
+                (12, (75, 75, 75, 1, 2), False, 'delivery-decreased'),
+                (12, (100, 75, 50, 1, 4), False, 'whole-schedule-changeovers-increased'),
+                (12, (100, 75, 50, 2, 2), False, 'no-monthly-changeover-improvement'),
+                (13, (100, 80, 55, 1, 2), True, None),
+                (13, (100, 75, 55, 1, 2), False, 'delivery-decreased')):
+            with self.subTest(trial=trial, budget=budget):
+                dual = budget == 13
+                replays = []
+
+                def simulate(_data, options, policy):
+                    replays.append(options['explainChanges'])
+                    affinity = policy.get('recipeAffinity') if policy else None
+                    if affinity == 0.17 and dual:
+                        predicted, monthly, whole = (75, 80, 50), 3, 4
+                    elif policy and 'lotBias' in policy:
+                        self.assertEqual(policy['lotBias'], {} if dual else {'LOT-000002': 0.20})
+                        self.assertEqual(affinity, 0.30 if dual else 0.25)
+                        predicted, monthly, whole = trial[:3], trial[3], trial[4]
+                    else:
+                        predicted, monthly, whole = reference if policy else (50, 50, 50), 2, 3
+                    return {
+                        'start': start, 'monthEnd': month_end,
+                        'productStats': [
+                            {'ppn': p, 'predicted': n, 'mps': 100, 'rate': n / 100}
+                            for p, n in zip('PQR', predicted)],
+                        'lots': [
+                            {'key': 'LOT-000001', 'prod': 'P', 'wafer': 25, 'complete': start + DAY,
+                             'release': '2026-09-01', 'routeTasks': []},
+                            {'key': 'LOT-000002', 'prod': 'Q', 'wafer': 25, 'complete': month_end,
+                             'release': '2026-09-02', 'routeTasks': []}],
+                        'metrics': {'totalWafers': 300, 'completedWafers': sum(predicted),
+                                    'minProductRate': min(predicted) / 100,
+                                    'meanProductRate': sum(predicted) / 300,
+                                    'unscheduledLots': 0, 'completedMonth': 1,
+                                    'changeovers': monthly, 'preparationWindowMinutes': 0},
+                        'machines': [{'initialRecipe': 'A', 'initialCard': 'C', 'wip': [], 'tasks': [
+                            {'start': start + index + (0 if index <= monthly else 4 * DAY),
+                             'recipe': 'AB'[index % 2], 'card': 'C', 'setup': 0,
+                             'setupCategory': 'recipe-only' if index else 'unchanged'}
+                            for index in range(whole + 1)]}],
+                    }
+
+                result = search_schedules(data, {'evaluationBudget': budget, 'gaDualReference': dual}, [0], simulate)
+                opt = result['optimization']
+                self.assertEqual((opt['evaluations'], opt['decodes']), (budget, budget + 1))
+                self.assertEqual(replays, [False] * budget + [True])
+                phase = 'ga-dual-delivery' if dual else 'ga-delivery'
+                self.assertEqual(result['trials'][-1]['phase'], phase)
+                self.assertEqual(result['trials'][-1]['accepted'], expected)
+                comparison = opt['deliveryComparison']
+                self.assertEqual((comparison['referenceTrial'], comparison['candidateTrial']), (2, budget))
+                if dual:
+                    self.assertEqual(result['trials'][-2]['phase'], 'ga-reference')
+                    self.assertFalse(result['trials'][-2]['accepted'])
+                    self.assertIsNone(comparison['rejection'])
+                    self.assertEqual(comparison['additionalReference']['referenceTrial'], 12)
+                    self.assertEqual(comparison['additionalReference']['rejection'], reason)
+                else:
+                    self.assertEqual(comparison['rejection'], reason)
+                self.assertEqual(comparison['selected'], expected)
+                self.assertEqual(opt['selectedTrial'], budget if expected else 2)
+                self.assertEqual(tuple(p['predicted'] for p in result['productStats']),
+                                 trial[:3] if expected else reference)
+
     def test_options_are_bounded_and_explicit_window_is_respected(self):
         result = run(congested_case(), {'algorithm': 'search', 'bakeWindowHours': 4, 'searchIterations': 2})
         self.assertEqual({t['bakeWindowHours'] for t in result['trials']}, {4})
         self.assertLessEqual(result['optimization']['evaluations'], 6)
         for options in ({'algorithm': 'invalid'}, {'searchIterations': -1}, {'gaRefinement': 1},
+                        {'gaDeliveryProtection': 1}, {'gaDualReference': 1}, {'gaDualReference': True},
                         {'searchIterations': True}, {'searchIterations': 33},
                         {'bakeWindowHours': float('nan')}, {'bakeWindowHours': -1},
                         {'bakeWindowHours': list(range(9))}):
