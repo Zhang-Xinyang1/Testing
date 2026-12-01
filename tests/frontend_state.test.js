@@ -370,4 +370,12 @@ test('the MPS view and download identify exact bottleneck repair operations', ()
   app.renderMps();
   assert.match(view.innerHTML, /最终采用至 同配方同针卡插入与空档回填/);
   assert.equal(app.changeoverExportPayload(app.state.result).optimization.lotFinalCpRepair.move.backfillLatestEnd, 20);
+  tail.solutionStage = 'lot-critical-finish-card-reuse';
+  tail.move.adjustments = [{action: 'reuse-successor-card', lotId: 'LOT-3', step: 'CP3', fromCard: 'C1', toCard: 'C2'}];
+  tail.criticalFinishCardReuse = {proposedPairs: 1, graphEvaluations: 1};
+  app.state.result.optimization.selectedPlanStage = tail.solutionStage;
+  app.renderMps();
+  assert.match(view.innerHTML, /最终采用至 临界欠产批末测共卡/);
+  assert.match(view.innerHTML, /LOT-3 CP3 C1 → C2/);
+  assert.equal(app.changeoverExportPayload(app.state.result).optimization.lotFinalCpRepair.criticalFinishCardReuse.graphEvaluations, 1);
 });

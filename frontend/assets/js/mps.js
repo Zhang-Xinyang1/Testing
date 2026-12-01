@@ -109,7 +109,8 @@
         'lot-delivery-bottleneck-repair': '欠产批工序瓶颈联合修复',
         'lot-suffix-card-repair': '后缀时段与针卡联合修复',
         'lot-final-cp-tail-repair': '末炉放行后 CP 联合改排',
-        'lot-same-state-backfill': '同配方同针卡插入与空档回填'
+        'lot-same-state-backfill': '同配方同针卡插入与空档回填',
+        'lot-critical-finish-card-reuse': '临界欠产批末测共卡'
       }[opt.selectedPlanStage];
       if (selectedStage) html += '<div class="note-card">最终采用至 ' + esc(selectedStage) + '。</div>';
       if (opt.deliveryComparison) html += deliveryComparison(opt.deliveryComparison, opt.selectedTrial);
@@ -172,8 +173,11 @@
       html += cpGraphStage('CP1 最晚完工试排', deadline);
       html += cpGraphStage(deliveryRepair && deliveryRepair.solutionStage === 'lot-suffix-card-repair' ?
         '后缀时段与针卡联合修复' : '欠产批工序瓶颈联合修复', deliveryRepair);
-      html += cpGraphStage(finalCpRepair && finalCpRepair.solutionStage === 'lot-same-state-backfill' ?
-        '同配方同针卡插入与空档回填' : '末炉放行后 CP 联合改排', finalCpRepair);
+      var finalRepairLabel = finalCpRepair && {
+        'lot-same-state-backfill': '同配方同针卡插入与空档回填',
+        'lot-critical-finish-card-reuse': '临界欠产批末测共卡'
+      }[finalCpRepair.solutionStage];
+      html += cpGraphStage(finalRepairLabel || '末炉放行后 CP 联合改排', finalCpRepair);
       if (opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
         html += '<div class="note-card">月末交付沿用常规 GA 的全部候选。分配预算时的领先方案尚无已验收的定向产品微调。</div>';
       }

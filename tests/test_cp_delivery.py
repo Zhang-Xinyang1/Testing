@@ -43,6 +43,30 @@ def add_lot(ctx, *tasks):
 
 
 class CpDeliveryTests(unittest.TestCase):
+    def test_critical_finish_card_reuse_checks_strict_cutoff_without_a_bake(self):
+        for processing_hours, allowed, applied in ((16, True, True), (17, True, False), (16, False, False)):
+            with self.subTest(processing_hours=processing_hours, allowed=allowed):
+                ctx = example(24)
+                start = ctx['start']
+                first = cp(ctx, 'target', 'CP2', 0, start, HOUR, 'X', 'R')
+                last = cp(ctx, 'target', 'CP3', 1, first['end'], processing_hours * HOUR, 'Y', 'X')
+                add_lot(ctx, first, last)
+                ctx['recipeCards'] = {'X': ['X1', 'Y1'] if allowed else ['X1'], 'Y': ['Y1']}
+                original = copy.deepcopy(ctx)
+
+                report = repair_final_cp(ctx, gap, budget=2, critical_card_reuse=True)
+                self.assertEqual(report['applied'], applied, report)
+                self.assertEqual(report['calibrationEvaluations'], 1)
+                self.assertEqual(report['criticalFinishCardReuse']['graphEvaluations'], int(applied))
+                if applied:
+                    self.assertEqual(report['solutionStage'], 'lot-critical-finish-card-reuse')
+                    self.assertEqual((first['card'], first['setup'], last['setup'], last['end']),
+                                     ('Y1', 4 * HOUR, 2 * HOUR, start + 23 * HOUR))
+                    self.assertEqual(report['move']['adjustments'][0]['successorPreparationSavedMinutes'], 120)
+                    self.assertEqual(report['deliveryGainsByPpn'], {'target': 25})
+                else:
+                    self.assertEqual(ctx, original)
+
     def test_same_state_finish_repairs_the_displaced_cp_with_real_outgoing_setup(self):
         ctx = example(48)
         start = ctx['start']

@@ -15,6 +15,19 @@ ROUTE_WIDTH = 48
 NEIGHBOR_SLOTS = 6
 
 
+def successor_card_savings(graph, resource, prior, old, following, empty):
+    """Return entry and outgoing savings for a card legal on both recipes and this CP."""
+    card = following[1]
+    cards = graph.ctx.get('recipeCards', {})
+    if (old[1] == card or not graph.card_allowed(card, resource) or
+            card not in cards.get(old[0], ()) or card not in cards.get(following[0], ())):
+        return None
+    updated = (old[0], card)
+    entry = sum(graph.setup(prior, old, empty)[1:]) - sum(graph.setup(prior, updated, empty)[1:])
+    exit = sum(graph.setup(old, following)[1:]) - sum(graph.setup(updated, following)[1:])
+    return (entry, exit) if entry >= 0 and exit > 0 else None
+
+
 class Placement(NamedTuple):
     node: int
     resource: int | None
@@ -234,16 +247,11 @@ class SuffixCardRepair:
             self.count['cardBoundariesChecked'] += 1
             old = g.operations[run[0]].state
             new_state = g.operations[following[0]].state
-            card_table = g.ctx['recipeCards']
-            if (following[0] in targets and g.card_allowed(new_state[1], resource) and old[1] != new_state[1]
-                    and new_state[1] in card_table.get(old[0], ())
-                    and new_state[1] in card_table.get(new_state[0], ())):
+            if following[0] in targets:
                 empty = not index and resource not in g.cp_anchors and g.initial_empty[g.machines[resource]['id']]
-                fresh = (old[0], new_state[1])
-                entrance = sum(g.setup(prior, old, empty)[1:]) - sum(g.setup(prior, fresh, empty)[1:])
-                saving = sum(g.setup(old, new_state)[1:]) - sum(g.setup(fresh, new_state)[1:])
-                if entrance >= 0 and saving > 0:
-                    yield CardRun(resource, run, following[0], new_state[1], entrance, saving)
+                savings = successor_card_savings(g, resource, prior, old, new_state, empty)
+                if savings is not None:
+                    yield CardRun(resource, run, following[0], new_state[1], *savings)
             prior = old
 
     def neighbor_positions(self, key, plan):

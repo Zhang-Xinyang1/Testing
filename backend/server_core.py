@@ -22,6 +22,7 @@ PRODUCTION_OPTIONS = {
     'gaCpIterativeRefinement': True, 'gaCp1DeadlineRefinement': True,
     'gaLotDeliveryRepair': True, 'gaLotSuffixCardRepair': True, 'gaLotFinalCpRepair': True,
     'gaLotSameStateBackfill': True,
+    'gaCriticalFinishCardReuse': True,
 }
 
 

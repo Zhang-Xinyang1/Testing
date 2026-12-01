@@ -1602,7 +1602,8 @@ def apply_cp_delivery_stages(incumbent, decoded, options):
             incumbent, _ = _apply_protected_cp_stage(
                 incumbent, decoded, 'lotFinalCpRepair', 'lot-final-cp-tail-repair', repair_final_cp,
                 budget=DEFAULT_BUDGET - used, protected_lots=protected,
-                same_state_backfill=options.get('gaLotSameStateBackfill', False))
+                same_state_backfill=options.get('gaLotSameStateBackfill', False),
+                critical_card_reuse=options.get('gaCriticalFinishCardReuse', False))
             tail = incumbent['optimization']['lotFinalCpRepair']
             tail['sharedGraphBudget'] = DEFAULT_BUDGET
             tail['sharedGraphCalls'] = used + tail['graphEvaluations'] + tail['calibrationEvaluations']

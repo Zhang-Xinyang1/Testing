@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 from cp_delivery import Edit, _apply_edit
 from cp_exchange import _elapsed, _metrics
-from cp_reassignment import ScheduleGraph, _wip_protection
+from cp_reassignment import MINUTE_MS, ScheduleGraph, _wip_protection
 from lot_delivery_repair import RepairSearch
 
 MAX_TARGETS = 24
@@ -154,7 +154,20 @@ def _move_details(graph, plan, chosen, phase):
     return details
 
 
-def repair_final_cp(ctx, gap, *, budget, protected_lots=(), same_state_backfill=False):
+def _card_details(graph, plan, change, op):
+    key, card, following, entrance, outgoing = change
+    task = op.task
+    machine = graph.machines[graph.assigned[key]]['id']
+    return {'action': 'reuse-successor-card', 'lotId': task['lotId'], 'lotKey': task['lotKey'],
+            'step': task['step'], 'opIndex': task['opIndex'], 'fromMachine': machine, 'toMachine': machine,
+            'fromCard': op.state[1], 'toCard': card, 'successorStep': graph.operations[following].task['step'],
+            'entrancePreparationSavedMinutes': entrance / MINUTE_MS,
+            'successorPreparationSavedMinutes': outgoing / MINUTE_MS,
+            'beforeStart': task['start'], 'beforeEnd': task['end'],
+            'afterStart': plan.end[key] - op.processing, 'afterEnd': plan.end[key]}
+
+
+def repair_final_cp(ctx, gap, *, budget, protected_lots=(), same_state_backfill=False, critical_card_reuse=False):
     """Use only the remaining delivery-repair graph allowance, including calibration."""
     started = time.perf_counter()
     report = {'applied': False, 'graphEvaluations': 0, 'calibrationEvaluations': 0, 'extraFullDecodes': 0,
@@ -187,15 +200,16 @@ def repair_final_cp(ctx, gap, *, budget, protected_lots=(), same_state_backfill=
     report['evaluationBudget'] = trial_budget
     targets = _targets(graph, reference)
     report['eligibleTargets'] = len(targets)
-    if not targets:
+    if not targets and not critical_card_reuse:
         return dict(report, skipReason='no-month-feasible-final-cp-tail', runtimeMs=_elapsed(started))
     month_lots = {key: route[-1] for key, route in search.routes.items()
                   if reference.end[route[-1]] < graph.cutoff}
     held = [month_lots[key] for key in protected_lots if key in month_lots]
-    shared_bakes = [key for key, op in enumerate(graph.operations)
-                    if op.kind == 'bake' and len(op.task['lots']) > 1]
+    oven_nodes = [key for key, op in enumerate(graph.operations) if op.kind == 'bake']
+    shared_bakes = [key for key in oven_nodes if len(graph.operations[key].task['lots']) > 1]
     counts = Counter()
     backfill_counts = Counter()
+    card_counts = Counter()
     rejected = Counter()
     attempts = []
     generation_started = time.perf_counter()
@@ -211,8 +225,29 @@ def repair_final_cp(ctx, gap, *, budget, protected_lots=(), same_state_backfill=
             yield from (('same-state-backfill', candidate) for candidate in candidates)
 
         followup = same_state_candidates()
-    for phase, (edit, lot, prefix, tail, chosen, lower) in islice(chain(ordinary, followup), trial_budget):
-        plan = search.trial(edit, phase)
+    card_candidates = ()
+    if critical_card_reuse:
+        from critical_finish_card import MAX_TARGETS as CARD_TARGET_LIMIT, critical_card_candidates
+
+        def card_choices():
+            clock = time.perf_counter()
+            candidates = list(critical_card_candidates(search, card_counts))
+            card_counts['generationMs'] = _elapsed(clock)
+            yield from (('critical-finish-card', candidate) for candidate in candidates)
+
+        card_candidates = card_choices()
+    for phase, (edit, lot, prefix, tail, chosen, lower) in islice(chain(ordinary, followup, card_candidates), trial_budget):
+        card_change = edit.order if phase == 'critical-finish-card' else None
+        if card_change:
+            key, card, _, _, _ = card_change
+            original = graph.operations[key]
+            revised = original._replace(state=(original.state[0],card))
+            graph.operations[key] = revised
+        try:
+            plan = search.trial(edit, phase)
+        finally:
+            if card_change:
+                graph.operations[key] = original
         _, last, delivery, failures = search.assess(plan)
         if plan is not None:
             if plan.end[tail[-1]] >= graph.cutoff or delivery <= 0:
@@ -223,17 +258,19 @@ def repair_final_cp(ctx, gap, *, budget, protected_lots=(), same_state_backfill=
                 failures.append('previously-rescued-lot-time')
             if any(plan.begin[key] != reference.begin[key] or plan.end[key] != reference.end[key] for key in prefix):
                 failures.append('target-prefix-time')
-            if any(plan.begin[key] != reference.begin[key] for key in shared_bakes):
-                failures.append('shared-bake-time')
+            if any(plan.begin[node] != reference.begin[node] for node in (oven_nodes if card_change else shared_bakes)):
+                failures.append('bake-time' if card_change else 'shared-bake-time')
             if phase == 'same-state-backfill':
                 right, = edit.order
                 if (plan.end[chosen[-1].node] > edit.detail['backfillLatestEnd'] or
                         (right is not None and plan.end[right] > reference.end[right])):
                     failures.append('backfill-window')
-        attempt = {'lotId': lot['id'], 'lotKey': lot['key'], 'bakeRelease': reference.end[prefix[-1]],
-                   'earliestByPureTime': lower, 'rejected': failures, 'phase': phase, **edit.detail}
+        attempt = {'lotId': lot['id'], 'lotKey': lot['key'], 'rejected': failures, 'phase': phase, **edit.detail}
+        if not card_change:
+            attempt.update(bakeRelease=reference.end[prefix[-1]], earliestByPureTime=lower)
         if plan is not None:
-            attempt['adjustments'] = _move_details(graph, plan, chosen, phase)
+            attempt['adjustments'] = ([_card_details(graph, plan, card_change, original)] if card_change else
+                                      _move_details(graph, plan, chosen, phase))
             attempt['after'] = _metrics(plan.completed, plan.monthly, plan.whole, last, plan.span)
         attempts.append(attempt)
         if failures:
@@ -245,8 +282,13 @@ def repair_final_cp(ctx, gap, *, budget, protected_lots=(), same_state_backfill=
                    for key, route in search.routes.items()
                    if plan.end[route[-1]] < graph.cutoff <= reference.end[route[-1]]]
         _apply_edit(graph, edit)
+        if card_change:
+            graph.operations[key] = revised
+            original.task['card'] = card
         graph.apply(plan)
-        stage = 'lot-final-cp-tail-repair' if phase == 'final-cp-tail' else 'lot-same-state-backfill'
+        stage = {'final-cp-tail': 'lot-final-cp-tail-repair',
+                 'same-state-backfill': 'lot-same-state-backfill',
+                 'critical-finish-card': 'lot-critical-finish-card-reuse'}[phase]
         report.update(applied=True, solutionStage=stage, after=attempt['after'],
                       move={'lotId': lot['id'], 'adjustments': attempt['adjustments'], **edit.detail}, newMonthLots=entered,
                       lostMonthLots=[], deliveryGainsByPpn=dict(plan.completed - search.baseline))
@@ -262,6 +304,12 @@ def repair_final_cp(ctx, gap, *, budget, protected_lots=(), same_state_backfill=
         if 'generationMs' not in backfill_counts:
             reason = 'earlier-tail-solution-adopted' if report['applied'] else 'shared-graph-budget-exhausted'
             report['sameStateBackfill']['skipReason'] = reason
+    if critical_card_reuse:
+        report['criticalFinishCardReuse'] = {'targetLimit': CARD_TARGET_LIMIT, 'targetsChecked': 0, **card_counts,
+                                             'graphEvaluations': search.evaluations['critical-finish-card']}
+        if 'generationMs' not in card_counts:
+            reason = 'earlier-tail-solution-adopted' if report['applied'] else 'shared-graph-budget-exhausted'
+            report['criticalFinishCardReuse']['skipReason'] = reason
     if not report['applied']:
         report['skipReason'] = 'no-protected-final-cp-delivery-gain'
     return report
