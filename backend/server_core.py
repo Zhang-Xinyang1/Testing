@@ -18,6 +18,7 @@ PRODUCTION_OPTIONS = {
     'algorithm': 'ga', 'seed': 73129, 'evaluationBudget': 16, 'gaDualReference': True,
     'gaMonthEndRefinement': True, 'gaMonthEndCrossPolicy': True, 'gaMonthEndPolish': True,
     'gaCpReassignment': True, 'gaCpBlocks': True, 'gaCpStartRefinement': True,
+    'gaCpCrossPlatformExchange': True, 'gaCpCrossPlatformBudget': 900,
 }
 
 

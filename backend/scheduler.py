@@ -5,9 +5,10 @@ The engine is a deterministic discrete-event simulation. It keeps the input
 read-only, schedules every Lot along its original route order, and returns the
 same camelCase structure consumed by the existing presentation layer.
 """
-import heapq
 from collections import Counter, defaultdict
+import copy
 import hashlib
+import heapq
 import json
 import math
 import re
@@ -488,7 +489,8 @@ def simulate(data, options, policy=None):
     month_end = start + data['meta']['days'] * DAY
     ctx = {
         'data': data, 'options': {key: value for key, value in options.items()
-                                  if key not in ('_reassignCpAfterDecode', '_reassignCpBlocksAfterDecode')},
+                                  if key not in ('_reassignCpAfterDecode', '_reassignCpBlocksAfterDecode',
+                                                 '_captureDecodedContext')},
         'start': start, 'monthEnd': month_end,
         'horizonEnd': month_end, 'horizonDays': data['meta']['days'],
         'weekMeta': {}, 'weekEndByProd': {}, 'prodMps': {}, 'prodPlatform': {},
@@ -960,9 +962,18 @@ def simulate(data, options, policy=None):
             if report['applied']:
                 now = report['horizonEnd']
 
+    result = render_decoded_schedule(ctx, now, explain)
+    result.update(local_reports)
+    if options.get('_captureDecodedContext'):
+        result['_decodedContext'] = ctx
+    return result
+
+
+def render_decoded_schedule(ctx, now, explain):
+    data, start, month_end = ctx['data'], ctx['start'], ctx['monthEnd']
     for machine in ctx['machines']:
-        machine.pop('homeRecipes')
-        machine.pop('recipe')
+        machine.pop('homeRecipes', None)
+        machine.pop('recipe', None)
         machine_changeovers(machine, start, month_end, parse_date, explain)
     ctx['changeovers'] = summarize_changeovers(ctx['machines'], start, month_end, explain)
     ctx['cpOps'] = sum(len(machine['tasks']) for machine in ctx['machines'])
@@ -970,7 +981,6 @@ def simulate(data, options, policy=None):
     ctx['horizonDays'] = (ctx['horizonEnd'] - start) / DAY
 
     result = finalize(ctx)
-    result.update(local_reports)
     result['schemaVersion'] = 'pdf-ga-2026-12-01'
     result['productStats'] = []
     completed_by_product = defaultdict(list)
@@ -978,7 +988,7 @@ def simulate(data, options, policy=None):
         if start <= lot['complete'] < month_end:
             completed_by_product[lot['prod']].append(lot)
     actual_by_product = actual_completions(data, start, month_end)
-    for m in mps_rows:
+    for m in merge_mps(data.get('mps') or []):
         completed_lots = completed_by_product[m['ppn']]
         completed = sum(lot['wafer'] for lot in completed_lots)
         actual_rows = actual_by_product.pop(m['ppn'], [])
@@ -1524,11 +1534,49 @@ def run(data, options=None):
         raise ValueError('BAKE 等待窗口须为 0 至 24 小时，最多 8 个候选值')
     windows = list(dict.fromkeys(windows))
     best = search_schedules(data, options, windows, simulate)
+    decoded = best.pop('_decodedContext', None)
+    if decoded is not None:
+        best = apply_cp_exchange(best, decoded, options)
     best['runMs'] = int((time.monotonic() - started) * 1000)
     best['changeovers']['inputSha256'] = input_fingerprint(data)
     best['runAt'] = datetime.now(timezone.utc).isoformat(
         timespec='milliseconds').replace('+00:00', 'Z')
     return make_json_safe(best)
+
+
+def apply_cp_exchange(incumbent, decoded, options):
+    from cp_exchange import exchange_cp
+    from diagnostics import inspect_run
+    from optimizer import _delivery_shortfalls, _schedule_ends, _whole_schedule_changeovers, summary
+
+    working = copy.deepcopy(decoded)
+    report = exchange_cp(working, gap, evaluation_budget=options.get('gaCpCrossPlatformBudget', 1600))
+    optimization = incumbent['optimization']
+    optimization['cpCrossPlatformExchange'] = report
+    if 'before' in report:
+        report['before']['preparationWindowMinutes'] = incumbent['metrics']['preparationWindowMinutes']
+        report['after']['preparationWindowMinutes'] = incumbent['metrics']['preparationWindowMinutes']
+    if not report['applied']:
+        return incumbent
+    improved = render_decoded_schedule(working, report['after']['occupiedThrough'], True)
+    check, _ = inspect_run({'input': working['data'], 'result': improved})
+    hard = [item for item in check if item['code'].startswith('R')]
+    report['hardViolations'] = hard
+    before, after = _schedule_ends(incumbent), _schedule_ends(improved)
+    types = {machine['id']: machine['type'] for machine in improved['machines']}
+    if (hard or _delivery_shortfalls(improved, incumbent) or
+            any(task['type'] != types[task['machine']] for task in improved['cpTasks']) or
+            any(after[key] > value for key, value in before.items()) or
+            improved['metrics']['completedWafers'] != report['after']['completedWafers'] or
+            improved['metrics']['changeovers'] != report['after']['changeovers'] or
+            _whole_schedule_changeovers(improved) != report['after']['wholeScheduleChangeovers'] or
+            improved['metrics']['unscheduledLots'] != incumbent['metrics']['unscheduledLots']):
+        report.update(applied=False, skipReason='final-audit-failed', trialAfter=report['after'], after=report['before'])
+        return incumbent
+    report['after']['preparationWindowMinutes'] = improved['metrics']['preparationWindowMinutes']
+    improved.update(optimization=optimization, trials=incumbent['trials'])
+    optimization.update(selected=summary(improved), selectedPlanStage='cp-cross-platform-exchange')
+    return improved
 
 
 run_schedule = run

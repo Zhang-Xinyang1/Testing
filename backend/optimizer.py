@@ -364,6 +364,12 @@ def search_schedules(data, options, windows, simulate):
     cp_start_refinement = options.get('gaCpStartRefinement', polish and cp_blocks)
     if type(cp_start_refinement) is not bool:
         raise ValueError('gaCpStartRefinement 必须为布尔值')
+    cp_exchange = options.get('gaCpCrossPlatformExchange', False)
+    cp_exchange_budget = options.get('gaCpCrossPlatformBudget', 1600)
+    if type(cp_exchange) is not bool:
+        raise ValueError('gaCpCrossPlatformExchange 必须为布尔值')
+    if type(cp_exchange_budget) is not int or not 1 <= cp_exchange_budget <= 6000:
+        raise ValueError('跨机型工序图预算须为 1 至 6000 的整数')
     baseline_budget = options.get('gaMonthEndBaselineBudget')
     cross_policy_slots = 2 if cross_policy else 1
     month_end_slots = cross_policy_slots + int(polish)
@@ -376,7 +382,7 @@ def search_schedules(data, options, windows, simulate):
         raise ValueError('recipeOptimization 必须为布尔值')
     options = dict(options, algorithm=algorithm, searchIterations=iterations,
                    recipeOptimization=recipe_optimization, _reassignCpAfterDecode=False,
-                   _reassignCpBlocksAfterDecode=False)
+                   _reassignCpBlocksAfterDecode=False, _captureDecodedContext=False)
     best, best_policy, best_window, best_score = None, None, windows[0], None
     trials, seen = [], set()
     best_trial, delivery_comparison, month_end_comparison, polish_comparison = None, None, None, None
@@ -643,7 +649,8 @@ def search_schedules(data, options, windows, simulate):
     reassign = (algorithm == 'ga' and cp_reassignment and
                 month_end_comparison is not None and month_end_comparison['selected'])
     replay_options = dict(options, bakeWindowHours=best_window, explainChanges=True,
-                          _reassignCpAfterDecode=reassign, _reassignCpBlocksAfterDecode=algorithm == 'ga' and cp_blocks)
+                          _reassignCpAfterDecode=reassign, _reassignCpBlocksAfterDecode=algorithm == 'ga' and cp_blocks,
+                          _captureDecodedContext=algorithm == 'ga' and cp_exchange)
     selected = simulate(data, replay_options, best_policy)
     selected_score = objective(selected)
     reassignment = selected.pop('cpReassignment', None)
@@ -683,7 +690,7 @@ def search_schedules(data, options, windows, simulate):
     best = selected
     best['trials'] = trials
     best['optimization'] = {
-        'algorithm': algorithm, 'version': 11,
+        'algorithm': algorithm, 'version': 12,
         'gaDeliveryProtection': protect_delivery if algorithm == 'ga' else None,
         'gaDualReference': dual_reference if algorithm == 'ga' else None,
         'deliveryComparison': delivery_comparison,
@@ -704,6 +711,7 @@ def search_schedules(data, options, windows, simulate):
         'gaRefinement': refine if algorithm == 'ga' else None,
         'gaCpStartRefinement': cp_start_refinement if algorithm == 'ga' else None,
         'cpStartRefinement': cp_start_report,
+        'gaCpCrossPlatformExchange': cp_exchange if algorithm == 'ga' else None,
         'objective': 'leximin-attainment, wafers, scheduled-lots, changeovers, preparation-time, makespan',
         'evaluations': len(trials), 'decodes': len(trials) + 1, 'evaluationBudget': budget,
         'totalDecodes': len(trials) + 1 + (cp_start_report['extraDecodes'] if cp_start_report else 0),

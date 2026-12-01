@@ -275,3 +275,23 @@ test('the MPS view shows the extra CP trial and the changeovers of the returned 
   app.renderMps();
   assert.match(view.innerHTML, /保留原方案，完工或资源占用延后/);
 });
+
+test('the MPS view reports joint transfers separately from complete GA decodes', () => {
+  const env = environment(), app = env.app, view = {};
+  app.$ = selector => selector === '#view-mps' ? view : null;
+  app.state.data = {meta: {}, lots: [], mps: []};
+  const baseline = {minProductRate: 1, completedWafers: 200, changeovers: 6};
+  app.state.result = {
+    options: {strategy: 'attainment'}, lots: [], metrics: {minProductRate: 1, meanProductRate: 1},
+    optimization: {evaluations: 16, baseline, selected: {...baseline, changeovers: 4}, cpCrossPlatformExchange: {
+      graphEvaluations: 900, runtimeMs: 6070, applied: true, movedOperations: [{}, {}],
+      before: {completedWafers: 200, changeovers: 6, wholeScheduleChangeovers: 9},
+      after: {completedWafers: 200, changeovers: 4, wholeScheduleChangeovers: 7}
+    }}
+  };
+  vm.runInContext(env.read('mps.js'), env.context);
+  app.renderMps();
+  assert.match(view.innerHTML, /已比较 16 个候选排程/);
+  assert.match(view.innerHTML, /跨机型联合移机 · 复算 900 组 · 6.07 秒/);
+  assert.match(view.innerHTML, /已采用 2 道跨机型工序/);
+});

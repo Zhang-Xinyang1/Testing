@@ -87,7 +87,8 @@
     if (r.optimization && r.optimization.selected) {
       var opt = r.optimization;
       var cpStart = opt.cpStartRefinement;
-      var originalPlan = cpStart && cpStart.selected ? '基准方案 · ' : '';
+      var exchange = opt.cpCrossPlatformExchange;
+      var originalPlan = (cpStart && cpStart.selected) || (exchange && exchange.applied) ? '基准方案 · ' : '';
       html += '<div class="note-card">已比较 '+num(opt.evaluations)+' 个候选排程。原方案 → 选中方案：最低产品达成率 '+pct(opt.baseline.minProductRate,1)+' → '+pct(opt.selected.minProductRate,1)+'；月内完成 '+num(opt.baseline.completedWafers)+' → '+num(opt.selected.completedWafers)+' wafer' +
         (Number.isFinite(opt.selected.changeovers) ? ' · 月内换线 '+num(opt.baseline.changeovers)+' → '+num(opt.selected.changeovers)+' 次' : '') +
         '。优先保障 MPS 达成，再比较换线次数。</div>';
@@ -136,6 +137,15 @@
           (cpStart.selected ? '已采用，月内换线 ' + num(check.referenceChangeovers) + ' → ' + num(check.candidateChangeovers) +
             ' 次，全排程换线 ' + num(check.referenceWholeScheduleChangeovers) + ' → ' + num(check.candidateWholeScheduleChangeovers) + ' 次。' :
             '保留原方案，' + esc(rejection[cpStart.rejection] || '未达到验收条件') + '。') + '</div>';
+      }
+      if (exchange && exchange.graphEvaluations) {
+        html += '<div class="note-card">跨机型联合移机 · 复算 ' + num(exchange.graphEvaluations) + ' 组 · ' +
+          (exchange.runtimeMs / 1000).toFixed(2) + ' 秒 · ' +
+          (exchange.applied ? '已采用 ' + num(exchange.movedOperations.length) + ' 道跨机型工序，月内出片 ' +
+            num(exchange.before.completedWafers) + ' → ' + num(exchange.after.completedWafers) + ' 片，月内换线 ' +
+            num(exchange.before.changeovers) + ' → ' + num(exchange.after.changeovers) + ' 次，全程换线 ' +
+            num(exchange.before.wholeScheduleChangeovers) + ' → ' + num(exchange.after.wholeScheduleChangeovers) + ' 次。' :
+            '保留基准排程。') + '</div>';
       }
       if (opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
         html += '<div class="note-card">月末交付沿用常规 GA 的全部候选。分配预算时的领先方案尚无已验收的定向产品微调。</div>';

@@ -277,12 +277,19 @@ class ScheduleGraph:
                 prior, category, recipe_ms, card_ms = solution.prep[index]
                 start = begin + recipe_ms + card_ms
                 if task['machine'] != machine['id'] or task['start'] != start or task['end'] != end:
-                    moves.append({
+                    move = {
                         'lotKey': task['lotKey'], 'lotId': task['lotId'], 'ppn': task['prod'], 'step': task['step'],
                         'opIndex': task['opIndex'], 'fromMachine': task['machine'], 'toMachine': machine['id'],
                         'originalStart': task['start'], 'originalEnd': task['end'], 'start': start, 'end': end,
-                    })
+                    }
+                    if task.get('type') and task['type'] != machine['type']:
+                        move.update(fromType=task['type'], toType=machine['type'], recipe=task['recipe'],
+                                    card=task['card'], processingMinutes=op.processing / MINUTE_MS,
+                                    beforePrepMinutes=task['setup'] / MINUTE_MS,
+                                    afterPrepMinutes=(recipe_ms + card_ms) / MINUTE_MS)
+                    moves.append(move)
                 task.update(machine=machine['id'], eqp=machine['id'], start=start, end=end, blockStart=begin,
+                            type=machine['type'],
                             setup=recipe_ms + card_ms, fromRecipe=prior[0], fromCard=prior[1], setupCategory=category,
                             recipePrepMs=recipe_ms, cardPrepMs=card_ms,
                             setupChanged=category != 'unchanged' and recipe_ms + card_ms > 0,
