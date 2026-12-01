@@ -87,6 +87,8 @@ class OptimizerTests(unittest.TestCase):
         self.assertEqual(options, {'searchIterations': 5})
         self.assertEqual(first['cpTasks'], second['cpTasks'])
         self.assertEqual(first['trials'], second['trials'])
+        for result in (first, second):
+            self.assertGreaterEqual(result['optimization']['cpBlockReassignment'].pop('runtimeMs'), 0)
         self.assertEqual(first['optimization'], second['optimization'])
         self.assertEqual(len({lot['key'] for lot in first['lots']}), 12)
         self.assertEqual(len({task['lotKey'] for task in first['cpTasks']}), 12)

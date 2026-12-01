@@ -483,10 +483,12 @@ def calendar_issues(data):
 
 def simulate(data, options, policy=None):
     reassign_after_decode = options.get('_reassignCpAfterDecode', False)
+    block_reassign_after_decode = options.get('_reassignCpBlocksAfterDecode', False)
     start = parse_date(data['meta']['start'])
     month_end = start + data['meta']['days'] * DAY
     ctx = {
-        'data': data, 'options': {key: value for key, value in options.items() if key != '_reassignCpAfterDecode'},
+        'data': data, 'options': {key: value for key, value in options.items()
+                                  if key not in ('_reassignCpAfterDecode', '_reassignCpBlocksAfterDecode')},
         'start': start, 'monthEnd': month_end,
         'horizonEnd': month_end, 'horizonDays': data['meta']['days'],
         'weekMeta': {}, 'weekEndByProd': {}, 'prodMps': {}, 'prodPlatform': {},
@@ -943,15 +945,20 @@ def simulate(data, options, policy=None):
         if not math.isfinite(lot['complete']):
             lot['status'] = 'unscheduled'
 
-    reassignment = None
-    if reassign_after_decode:
+    local_reports = {}
+    if reassign_after_decode or block_reassign_after_decode:
         from cp_reassignment import reassign_cp
 
-        started = time.perf_counter()
-        reassignment = reassign_cp(ctx, gap)
-        reassignment['runtimeMs'] = round(1000 * (time.perf_counter() - started), 2)
-        if reassignment['applied']:
-            now = reassignment['horizonEnd']
+        for key, enabled, blocks in (('cpReassignment', reassign_after_decode, False),
+                                     ('cpBlockReassignment', block_reassign_after_decode, True)):
+            if not enabled:
+                continue
+            started = time.perf_counter()
+            report = reassign_cp(ctx, gap, blocks=blocks)
+            report['runtimeMs'] = round(1000 * (time.perf_counter() - started), 2)
+            local_reports[key] = report
+            if report['applied']:
+                now = report['horizonEnd']
 
     for machine in ctx['machines']:
         machine.pop('homeRecipes')
@@ -963,8 +970,7 @@ def simulate(data, options, policy=None):
     ctx['horizonDays'] = (ctx['horizonEnd'] - start) / DAY
 
     result = finalize(ctx)
-    if reassignment is not None:
-        result['cpReassignment'] = reassignment
+    result.update(local_reports)
     result['schemaVersion'] = 'pdf-ga-2026-12-01'
     result['productStats'] = []
     completed_by_product = defaultdict(list)

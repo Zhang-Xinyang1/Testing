@@ -34,7 +34,9 @@ def main():
     parser.add_argument('--ga-month-end-polish', action='store_true',
                         help='开启双策略后试排，至少 16 个候选')
     parser.add_argument('--no-ga-cp-reassignment', action='store_true',
-                        help='关闭根据工序依赖和资源日历的 CP 局部重排')
+                        help='关闭单道 CP 工序的图重排')
+    parser.add_argument('--no-ga-cp-blocks', action='store_true',
+                        help='关闭最终诊断回放中的同配方同针卡成组重排，用于对照')
     parser.add_argument('--ga-month-end-baseline-budget', type=int,
                         help='先完整运行指定候选数的参考 GA，再用总预算剩余名额试排')
     parser.add_argument('--changeovers-output', type=Path, help='换线诊断 JSON 导出')
@@ -62,6 +64,7 @@ def main():
                            'gaMonthEndRefinement': args.ga_month_end_refinement or cross,
                            'gaMonthEndCrossPolicy': cross, 'gaMonthEndPolish': args.ga_month_end_polish,
                            'gaCpReassignment': not args.no_ga_cp_reassignment,
+                           'gaCpBlocks': not args.no_ga_cp_blocks,
                            'gaMonthEndBaselineBudget': args.ga_month_end_baseline_budget}
                 if args.evaluation_budget is not None:
                     options['evaluationBudget'] = args.evaluation_budget

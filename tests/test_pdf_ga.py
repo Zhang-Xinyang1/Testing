@@ -183,6 +183,10 @@ class PdfRulesTests(unittest.TestCase):
         result = run(validate_schedule(data), options)
         repeated = run(validate_schedule(data), options)
         self.assertEqual(result['optimization']['algorithm'], 'ga')
+        for run_result in (result, repeated):
+            blocks = run_result['optimization']['cpBlockReassignment']
+            self.assertGreaterEqual(blocks.pop('runtimeMs'), 0)
+            self.assertLessEqual(blocks['graphEvaluations'], blocks['evaluationBudget'])
         self.assertEqual(result['optimization'], repeated['optimization'])
         self.assertEqual(result['cpTasks'], repeated['cpTasks'])
         self.assertEqual(result['optimization']['evaluations'], 12)

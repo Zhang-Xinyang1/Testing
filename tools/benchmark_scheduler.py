@@ -137,6 +137,7 @@ def main():
                                 'gaMonthEndCrossPolicy': uses_cross,
                                 'gaMonthEndPolish': label == 'monthEndPolishGa',
                                 'gaCpReassignment': label != 'priorMonthEndGa',
+                                'gaCpBlocks': label not in ('baselineGa', 'priorGa', 'priorMonthEndGa'),
                                 'gaMonthEndBaselineBudget': args.ga_month_end_baseline_budget if uses_month_end else None})
             findings, _ = inspect_run({'input': data, 'result': result})
             violations = [finding for finding in findings if finding['code'].startswith('R')]

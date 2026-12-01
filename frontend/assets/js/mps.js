@@ -101,6 +101,23 @@
           ' 次换线 · 全排程少 ' + num(cp.wholeScheduleSavings) + ' 次 · 回放局部计算 ' +
           cp.runtimeMs.toFixed(1) + ' ms。</div>';
       }
+      if (opt.cpBlockReassignment) {
+        var blocks = opt.cpBlockReassignment;
+        var wip = blocks.wipProtection;
+        if (blocks.skipReason) {
+          var reason = blocks.skipReason === 'unresolved-wip' ? '有在制记录无法关联到已核验的资源和占用时间' : '没有可完整重算的 Lot 路线';
+          html += '<div class="note-card">CP 同配方同针卡成组重排保留原方案。' + reason + '。</div>';
+        } else {
+          html += '<div class="note-card">CP 同配方同针卡成组重排 · 评估 ' + num(blocks.graphEvaluations) +
+            ' 份工序排序 · 采用 ' + num(blocks.acceptedMoves) + ' 次移动 · 月内换线 ' +
+            num(blocks.before.changeovers) + ' → ' + num(blocks.after.changeovers) + ' 次 · 全排程换线 ' +
+            num(blocks.before.wholeScheduleChangeovers) + ' → ' + num(blocks.after.wholeScheduleChangeovers) +
+            ' 次 · 局部计算 ' + blocks.runtimeMs.toFixed(1) + ' ms。' +
+            (wip ? ' ' + num(wip.anchoredCpMachines.length) + ' 台 CP 按在制释放时刻继续排产。' +
+              (wip.frozenCpMachines.length ? ' 保留 ' + num(wip.frozenCpMachines.length) + ' 台存在后续或边界重叠在制占用的 CP 原安排。' : '') +
+              ' 保留 ' + num(wip.bake.length) + ' 个 BAKE 在制 Lot 的腔体占用。' : '') + '</div>';
+        }
+      }
       if (opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
         html += '<div class="note-card">月末交付沿用常规 GA 的全部候选。分配预算时的领先方案尚无已验收的定向产品微调。</div>';
       }

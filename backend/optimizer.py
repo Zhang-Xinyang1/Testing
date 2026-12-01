@@ -6,6 +6,7 @@ No move edits task timestamps or bypasses resource/route constraints.
 """
 import copy
 import math
+from collections import Counter
 
 from changeovers import machine_changeovers
 from genetic import evolve, schedule_feedback
@@ -251,6 +252,9 @@ def search_schedules(data, options, windows, simulate):
     cp_reassignment = options.get('gaCpReassignment', month_end_refinement)
     if type(cp_reassignment) is not bool:
         raise ValueError('gaCpReassignment 必须为布尔值')
+    cp_blocks = options.get('gaCpBlocks', True)
+    if type(cp_blocks) is not bool:
+        raise ValueError('gaCpBlocks 必须为布尔值')
     cross_policy = options.get('gaMonthEndCrossPolicy', False)
     if type(cross_policy) is not bool:
         raise ValueError('gaMonthEndCrossPolicy 必须为布尔值')
@@ -274,7 +278,8 @@ def search_schedules(data, options, windows, simulate):
     if type(recipe_optimization) is not bool:
         raise ValueError('recipeOptimization 必须为布尔值')
     options = dict(options, algorithm=algorithm, searchIterations=iterations,
-                   recipeOptimization=recipe_optimization, _reassignCpAfterDecode=False)
+                   recipeOptimization=recipe_optimization, _reassignCpAfterDecode=False,
+                   _reassignCpBlocksAfterDecode=False)
     best, best_policy, best_window, best_score = None, None, windows[0], None
     trials, seen = [], set()
     best_trial, delivery_comparison, month_end_comparison, polish_comparison = None, None, None, None
@@ -541,23 +546,33 @@ def search_schedules(data, options, windows, simulate):
     reassign = (algorithm == 'ga' and cp_reassignment and
                 month_end_comparison is not None and month_end_comparison['selected'])
     selected = simulate(data, dict(options, bakeWindowHours=best_window, explainChanges=True,
-                                   _reassignCpAfterDecode=reassign), best_policy)
+                                   _reassignCpAfterDecode=reassign,
+                                   _reassignCpBlocksAfterDecode=algorithm == 'ga' and cp_blocks), best_policy)
     selected_score = objective(selected)
     reassignment = selected.pop('cpReassignment', None)
+    block_reassignment = selected.pop('cpBlockReassignment', None)
     graph_in_selected_trial = best.get('cpReassignment')
     if graph_in_selected_trial is not None:
-        if (selected_score != best_score or selected['productStats'] != best['productStats']
-                or reassignment is None or reassignment['moves'] != graph_in_selected_trial['moves']):
+        if (reassignment is None or
+                any(reassignment.get(key) != graph_in_selected_trial.get(key)
+                    for key in ('moves', 'before', 'after', 'deliveryGainsByPpn', 'graphEvaluations', 'skipReason'))):
             raise AssertionError('CP 局部重排的诊断回放与选中试排不一致')
-    elif reassignment and reassignment['applied']:
-        lifts = _delivery_shortfalls(selected, best)
-        if (lifts or selected_score[1] != best_score[1] + reassignment['completedWaferGain']
+    stages = [block_reassignment]
+    if graph_in_selected_trial is None:
+        stages.append(reassignment)
+    applied = [stage for stage in stages if stage and stage['applied']]
+    if applied:
+        delivery_gains = Counter()
+        for stage in applied:
+            delivery_gains.update(stage['deliveryGainsByPpn'])
+        if (_delivery_shortfalls(selected, best) or _delivery_shortfalls(best, selected) != delivery_gains or
+                selected_score[1] != best_score[1] + sum(stage['completedWaferGain'] for stage in applied)
                 or selected_score[2] != best_score[2] or selected_score[5] < best_score[5]
-                or selected_score[3] != best_score[3] + reassignment['monthlySavings']
+                or selected_score[3] != best_score[3] + sum(stage['monthlySavings'] for stage in applied)
                 or _whole_schedule_changeovers(selected) !=
-                _whole_schedule_changeovers(best) - reassignment['wholeScheduleSavings']):
+                _whole_schedule_changeovers(best) - sum(stage['wholeScheduleSavings'] for stage in applied)):
             raise AssertionError('CP 局部重排与交付或换线统计不一致')
-    elif selected_score != best_score:
+    elif selected_score != best_score or selected['productStats'] != best['productStats']:
         raise AssertionError('诊断回放与所选候选评分不一致')
     parameters = copy.deepcopy(best_policy)
     for keyed_parameter in ('operationBias', 'monthEndRouteTailMs'):
@@ -566,7 +581,7 @@ def search_schedules(data, options, windows, simulate):
     best = selected
     best['trials'] = trials
     best['optimization'] = {
-        'algorithm': algorithm, 'version': 9,
+        'algorithm': algorithm, 'version': 10,
         'gaDeliveryProtection': protect_delivery if algorithm == 'ga' else None,
         'gaDualReference': dual_reference if algorithm == 'ga' else None,
         'deliveryComparison': delivery_comparison,
@@ -578,6 +593,8 @@ def search_schedules(data, options, windows, simulate):
         'monthEndPolishComparison': polish_comparison,
         'gaCpReassignment': cp_reassignment if algorithm == 'ga' else None,
         'cpReassignment': reassignment,
+        'gaCpBlocks': cp_blocks if algorithm == 'ga' else None,
+        'cpBlockReassignment': block_reassignment,
         'cpGraphEvaluations': {
             'candidates': sum(trial.get('cpReassignment', {}).get('graphEvaluations', 0) for trial in trials),
             'diagnosticReplay': reassignment['graphEvaluations'] if reassignment else 0,
