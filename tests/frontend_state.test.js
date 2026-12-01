@@ -330,7 +330,8 @@ test('the MPS view and download identify exact bottleneck repair operations', ()
   const after = {...baseline, completedWafers: 200, changeovers: 5, wholeScheduleChangeovers: 8};
   const repair = {applied: true, graphEvaluations: 40, calibrationEvaluations: 1, runtimeMs: 1000,
     before: baseline, after, move: {lotId: 'LOT-1', adjustments: [{lotId: 'LOT-1', step: 'CP2'},
-      {lotId: 'LOT-2', step: 'CP4'}]}, deliveryGainsByPpn: {P1: 25}};
+      {lotId: 'LOT-2', step: 'CP4'}, {lotId: 'LOT-1', lotKey: 'source-1', batchId: 'B-1', chamber: 'OVEN-1',
+        step: 'BAKE', opIndex: 2}]}, deliveryGainsByPpn: {P1: 25}};
   app.state.result = {options: {strategy: 'attainment'}, lots: [],
     metrics: {minProductRate: 0.8, meanProductRate: 0.9}, optimization: {
       evaluations: 16, baseline, selected: after, selectedPlanStage: 'lot-delivery-bottleneck-repair',
@@ -340,9 +341,12 @@ test('the MPS view and download identify exact bottleneck repair operations', ()
   vm.runInContext(env.read('ui.js'), env.context);
   app.renderMps();
   assert.match(view.innerHTML, /最终采用至 欠产批工序瓶颈联合修复/);
-  assert.match(view.innerHTML, /选中 LOT-1 CP2、LOT-2 CP4/);
+  assert.match(view.innerHTML, /选中 LOT-1 CP2、LOT-2 CP4、B-1 BAKE · OVEN-1/);
   assert.match(view.innerHTML, /月内出片 175 → 200 片，月内换线 6 → 5 次，全程换线 9 → 8 次/);
   const exported = JSON.parse(JSON.stringify(app.changeoverExportPayload(app.state.result)));
   assert.equal(exported.optimization.lotDeliveryRepair.calibrationEvaluations, 1);
   assert.equal(exported.optimization.lotDeliveryRepair.deliveryGainsByPpn.P1, 25);
+  const oven = exported.optimization.lotDeliveryRepair.move.adjustments[2];
+  assert.deepEqual([oven.batchId, oven.chamber, oven.lotId, oven.lotKey, oven.opIndex],
+    ['B-1', 'OVEN-1', 'LOT-1', 'source-1', 2]);
 });

@@ -2,13 +2,14 @@ import copy
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 
 from cp_delivery import _apply_edit, advance_cp1_deadlines, merge_cp_campaigns
 from cp_reassignment import ScheduleGraph
 from late_route_repair import LateRouteRepair
-from lot_delivery_repair import RepairSearch, repair_lot_delivery
+from lot_delivery_repair import RepairSearch, Slot, repair_lot_delivery
 from scheduler import HOUR, MIN, gap, parse_date
 
 
@@ -83,6 +84,12 @@ class CpDeliveryTests(unittest.TestCase):
             batches.append({'id': batch_id, 'start': begin, 'processStart': begin + 2 * HOUR,
                             'release': release, 'end': release + 2 * HOUR})
             add_lot(ctx, cp_task, {'step': 'BAKE', 'batchId': batch_id, 'opIndex': 1, 'start': begin, 'end': release})
+        peer_machine = dict(ctx['machines'][0], id='N', tasks=[])
+        ctx['machines'].append(peer_machine)
+        ctx['data']['eqp'].append({'id': 'N'})
+        peer = cp(ctx, 'peer', 'CP1', 0, start, HOUR, machine=peer_machine)
+        add_lot(ctx, peer, {'step': 'BAKE', 'batchId': 'B-target', 'opIndex': 1,
+                            'start': batches[-1]['start'], 'end': batches[-1]['release']})
         ctx['chambers'].append({'id': 'OVEN-C1', '_blocks': [[start + 3 * HOUR, start + 4 * HOUR]], 'batches': batches})
         graph = ScheduleGraph(ctx, gap)
         original = graph.calculate()
@@ -90,7 +97,13 @@ class CpDeliveryTests(unittest.TestCase):
         candidate = LateRouteRepair(search)
         fixed = copy.deepcopy(ctx['chambers'][0]['_blocks'])
         target, previous = search.routes['target'][-1], search.routes['long'][-1]
-        edit = candidate.bake_slot(original, target)
+        edit = candidate.bake_slot(original, target, 'target')
+        self.assertEqual((edit.detail['batchId'], edit.detail['chamber']), ('B-target', 'OVEN-C1'))
+        self.assertEqual((edit.detail['lotId'], edit.detail['lotKey'], edit.detail['opIndex']), ('target', 'target', 1))
+        self.assertEqual(edit.detail['batchMembers'], [
+            {'lotKey': 'target', 'lotId': 'target', 'opIndex': 1},
+            {'lotKey': 'peer', 'lotId': 'peer', 'opIndex': 1},
+        ])
         self.assertEqual(edit.detail['beforeBatchId'], 'B-long')
         self.assertEqual(edit.detail['toMachine'], 'OVEN-C1')
         assigned = graph.assigned[:]
@@ -102,7 +115,27 @@ class CpDeliveryTests(unittest.TestCase):
         self.assertEqual(updated.end[target] - updated.begin[target], 26 * HOUR)
         self.assertEqual(graph.operations[target].cooldown, 2 * HOUR)
         self.assertGreaterEqual(updated.begin[previous], updated.end[target] + graph.operations[target].cooldown)
-        self.assertEqual(updated.completed, {'long': 25, 'target': 25})
+        self.assertEqual(updated.completed, {'long': 25, 'target': 25, 'peer': 25})
+
+    def test_lot_repair_restores_chains_and_assignments_if_graph_trial_raises(self):
+        ctx = example(12)
+        task = cp(ctx, 'target', 'CP1', 0, ctx['start'], HOUR)
+        add_lot(ctx, task)
+        ctx['machines'].append(dict(ctx['machines'][0], id='N', tasks=[]))
+        ctx['data']['eqp'].append({'id': 'N'})
+        graph = ScheduleGraph(ctx, gap)
+        search = RepairSearch(graph, graph.calculate(), 10)
+        edit = search.edit(Slot(0, 1, -1, False))
+        previous_chains, previous_assignments = copy.deepcopy(graph.chains), graph.assigned[:]
+
+        def fail_during_trial():
+            self.assertEqual((graph.chains, graph.assigned), ([[], [0]], [1]))
+            raise ValueError('试算中断')
+
+        with patch.object(graph, 'calculate', side_effect=fail_during_trial), self.assertRaisesRegex(ValueError, '试算中断'):
+            search.trial(edit, 'downstream')
+        self.assertEqual((graph.chains, graph.assigned), (previous_chains, previous_assignments))
+        self.assertEqual(search.report['graphEvaluations'], 1)
 
     def test_campaign_merge_crosses_two_different_states_without_changing_machine(self):
         ctx = example(24)

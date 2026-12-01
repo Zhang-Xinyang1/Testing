@@ -212,6 +212,7 @@
         num(stage.after.wholeScheduleChangeovers) + ' 次。';
     }
     var chosen = stage.move && (stage.move.moved || (stage.move.adjustments || []).map(function (row) {
+      if (row.batchId) return {lot: row.batchId, step: row.step + (row.chamber ? ' · ' + row.chamber : '')};
       return {lot: row.lotId, step: row.step};
     }));
     if (chosen && !chosen.length && stage.move.lotId) chosen = [{lot: stage.move.lotId, step: 'CP1'}];

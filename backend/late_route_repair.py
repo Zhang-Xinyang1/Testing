@@ -125,7 +125,7 @@ class LateRouteRepair:
                     used.add(candidate[2])
                     yield self.search.edit(candidate[2])
 
-    def bake_slot(self, plan, key):
+    def bake_slot(self, plan, key, root):
         graph = self.graph
         operation = graph.operations[key]
         resource = graph.assigned[key]
@@ -152,8 +152,12 @@ class LateRouteRepair:
         batch = operation.task['id']
         following = graph.operations[line[earlier]].task['id']
         chamber = graph.resources[resource]['id']
-        return Edit({resource: reordered}, {}, {'action': 'same-chamber-before', 'lotId': batch, 'step': 'BAKE',
-                    'batchId': batch, 'beforeBatchId': following, 'fromMachine': chamber, 'toMachine': chamber},
+        members = [{'lotKey': lot['key'], 'lotId': lot['id'], 'opIndex': lot['routeTasks'][route.index(key)]['opIndex']}
+                   for lot, route in graph.lot_routes if key in route]
+        target = next(member for member in members if member['lotKey'] == root)
+        return Edit({resource: reordered}, {}, {**target, 'action': 'same-chamber-before', 'step': 'BAKE',
+                    'batchId': batch, 'chamber': chamber, 'beforeBatchId': following, 'batchMembers': members,
+                    'fromMachine': chamber, 'toMachine': chamber},
                     (key, resource, earlier))
 
     def tail_slots(self, plan, route):
@@ -197,7 +201,7 @@ class LateRouteRepair:
             for key in route[first_overdue:]:
                 operation = self.graph.operations[key]
                 if operation.kind == 'bake':
-                    edit = self.bake_slot(plan, key)
+                    edit = self.bake_slot(plan, key, root)
                     candidates = [edit] if edit is not None else []
                 elif operation.kind == 'cp':
                     candidates = islice(self.cp_slots(plan, key), MAX_CP_SLOTS)

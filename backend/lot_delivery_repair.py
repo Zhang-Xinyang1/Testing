@@ -184,12 +184,13 @@ class RepairSearch:
         graph = self.graph
         prior = _apply_edit(graph, edit)
         started = time.perf_counter()
-        result = graph.calculate()
-        self.graph_seconds += time.perf_counter() - started
-        _apply_edit(graph, prior)
-        self.evaluations[kind] += 1
-        self.report['graphEvaluations'] += 1
-        return result
+        try:
+            return graph.calculate()
+        finally:
+            self.graph_seconds += time.perf_counter() - started
+            self.evaluations[kind] += 1
+            self.report['graphEvaluations'] += 1
+            _apply_edit(graph, prior)
 
     def assess(self, result):
         if result is None:
@@ -279,9 +280,11 @@ class RepairSearch:
                     continue
                 edits = first + second
                 undo = [_apply_edit(graph, edit) for edit in edits[:-1]]
-                self.evaluate(edits[-1], 'combined', root, edits[:-1])
-                for edit in reversed(undo):
-                    _apply_edit(graph, edit)
+                try:
+                    self.evaluate(edits[-1], 'combined', root, edits[:-1])
+                finally:
+                    for edit in reversed(undo):
+                        _apply_edit(graph, edit)
 
     def run(self):
         graph, reference = self.graph, self.reference
@@ -333,11 +336,13 @@ class RepairSearch:
             if self.report['graphEvaluations'] >= self.graph_budget - 6:
                 break
             original = _apply_edit(graph, prefix)
-            for slot in islice(self.followups(plan, root, prefix.assignments), 14):
-                if self.report['graphEvaluations'] >= self.graph_budget - 6:
-                    break
-                self.evaluate(self.edit(slot), 'joint', root, [prefix])
-            _apply_edit(graph, original)
+            try:
+                for slot in islice(self.followups(plan, root, prefix.assignments), 14):
+                    if self.report['graphEvaluations'] >= self.graph_budget - 6:
+                        break
+                    self.evaluate(self.edit(slot), 'joint', root, [prefix])
+            finally:
+                _apply_edit(graph, original)
         self.combine_winners()
 
     def is_deadline_bridge(self, partial):
