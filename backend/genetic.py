@@ -151,7 +151,8 @@ def _refine_partial_schedule(candidate, feedback):
     return None
 
 
-def evolve(data, windows, seed, population_size, budget, evaluate, refine=True, delivery_candidate=None):
+def evolve(data, windows, seed, population_size, budget, evaluate, refine=True, delivery_candidate=None,
+           review_budget=None):
     rng = random.Random(seed)
     flows = data.get('flows') or {}
     products, recipes, operations = set(), set(), []
@@ -192,8 +193,11 @@ def evolve(data, windows, seed, population_size, budget, evaluate, refine=True, 
     seen = {candidate for _, candidate, _ in population}
 
     def refine_last_candidate():
-        nonlocal evaluated
-        # Use an existing candidate slot after the exploratory generation.
+        nonlocal evaluated, budget, review_budget
+        # Decide before the first terminal trial diverges from the full GA path.
+        if review_budget is not None and budget - evaluated <= 2:
+            budget = review_budget(budget)
+            review_budget = None
         remaining = budget - evaluated
         if not refine or generation < 2 or remaining not in (1, 2):
             return False

@@ -91,6 +91,9 @@
         '。优先保障 MPS 达成，再比较换线次数。</div>';
       if (opt.deliveryComparison) html += deliveryComparison(opt.deliveryComparison, opt.selectedTrial);
       if (opt.monthEndComparison) html += deliveryComparison(opt.monthEndComparison, opt.selectedTrial);
+      if (opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
+        html += '<div class="note-card">月末交付沿用常规 GA 的全部候选。分配预算时的领先方案尚无已验收的定向产品微调。</div>';
+      }
     }
     html += '<div class="dash-grid">' +
       '<div class="card"><div class="card-head"><div><h3>平台完成量</h3></div><span class="pill ' + (gap < 0 ? 'red' : 'green') + '">' + (gap < 0 ? '存在缺口' : 'MPS 达成') + '</span></div>' +

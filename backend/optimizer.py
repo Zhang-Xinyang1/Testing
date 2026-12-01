@@ -239,6 +239,12 @@ def search_schedules(data, options, windows, simulate):
         raise ValueError('GA 月末双策略须开启双参考与月末交付试排，并分配至少 15 个候选')
     if algorithm == 'ga' and month_end_refinement and (not refine or not protect_delivery):
         raise ValueError('GA 月末交付试排须开启 GA 微调与交付保护')
+    baseline_budget = options.get('gaMonthEndBaselineBudget')
+    month_end_slots = 2 if cross_policy else 1
+    if baseline_budget is not None and (
+            type(baseline_budget) is not int or not month_end_refinement
+            or not (13 if dual_reference else 12) <= baseline_budget <= budget - month_end_slots):
+        raise ValueError('月末参考 GA 候选数须满足原 GA 最低预算，并为月末试排保留候选名额')
     recipe_optimization = options.get('recipeOptimization', True)
     if type(recipe_optimization) is not bool:
         raise ValueError('recipeOptimization 必须为布尔值')
@@ -252,6 +258,9 @@ def search_schedules(data, options, windows, simulate):
                          and _has_staggered_releases(
                              parse_datetime(data['meta']['start']).timestamp() * 1000,
                              (lot[4] for lot in (data.get('lots') or []))))
+    month_end_budget = None
+    if algorithm == 'ga' and month_end_refinement:
+        month_end_budget = {'skipReason': None if reserve_month_end else 'single-release'}
 
     def evaluate(window, policy, phase, move='', generation=None, references=()):
         nonlocal best, best_policy, best_window, best_score, best_trial
@@ -368,6 +377,17 @@ def search_schedules(data, options, windows, simulate):
         evaluate(window, candidate, phase, 'protect-on-time-lots', generation, references)
         return len(trials) - started
 
+    def review_month_end_budget(remaining_budget):
+        nonlocal reserve_month_end
+        incumbent = trials[best_trial - 1]
+        guided_product = (incumbent['phase'] == 'ga-guided' and incumbent['move'].startswith('raise-product:')
+                          and any(weight < 0 for weight in best_policy.get('productBias', {}).values()))
+        if guided_product:
+            return remaining_budget
+        reserve_month_end = False
+        month_end_budget['skipReason'] = 'no-guided-product-incumbent'
+        return remaining_budget + month_end_slots
+
     # The original scheduler is always included as an incumbent. Thus search
     # cannot worsen the objective for the same input and BAKE windows.
     for window in (windows[:1] if algorithm == 'ga' else windows):
@@ -375,11 +395,15 @@ def search_schedules(data, options, windows, simulate):
     baseline = summary(best)
     convergence = []
     if algorithm == 'ga':
-        reserved = (2 if cross_policy else 1) if reserve_month_end else 0
-        ga_budget = budget - reserved
+        reserved = month_end_slots if reserve_month_end else 0
+        ga_budget = baseline_budget if baseline_budget is not None else budget - reserved
+        review = review_month_end_budget if reserve_month_end and baseline_budget is None else None
         convergence = evolve(data, windows, seed, population, ga_budget - len(trials), evaluate,
-                             refine=refine,
+                             refine=refine, review_budget=review,
                              delivery_candidate=evaluate_delivery_candidate if protect_delivery else None)
+        if month_end_budget is not None:
+            month_end_budget.update(referenceEvaluations=len(trials),
+                                    reservedCandidates=month_end_slots if reserve_month_end else 0)
         if reserve_month_end and best_policy and best['metrics']['changeovers']:
             affinity = best_policy.get('recipeAffinity', 0)
             if 0 <= affinity < 1:
@@ -408,6 +432,8 @@ def search_schedules(data, options, windows, simulate):
                 if candidate is not None:
                     phase = 'ga-month-end-cross-policy' if alternative is not None else 'ga-month-end'
                     evaluate(window, candidate, phase, 'prioritize-reference-route-tail', references=references)
+        if month_end_budget is not None and month_end_comparison is None and not month_end_budget['skipReason']:
+            month_end_budget['skipReason'] = 'no-eligible-reference'
     if algorithm == 'search':
         cp_recipes = {op[1] for route in data.get('flows', {}).values()
                       for op in route if op[0].startswith('CP')}
@@ -456,13 +482,14 @@ def search_schedules(data, options, windows, simulate):
     best = selected
     best['trials'] = trials
     best['optimization'] = {
-        'algorithm': algorithm, 'version': 7,
+        'algorithm': algorithm, 'version': 8,
         'gaDeliveryProtection': protect_delivery if algorithm == 'ga' else None,
         'gaDualReference': dual_reference if algorithm == 'ga' else None,
         'deliveryComparison': delivery_comparison,
         'gaMonthEndRefinement': month_end_refinement if algorithm == 'ga' else None,
         'monthEndComparison': month_end_comparison,
         'gaMonthEndCrossPolicy': cross_policy if algorithm == 'ga' else None,
+        'monthEndBudget': month_end_budget,
         'gaRefinement': refine if algorithm == 'ga' else None,
         'objective': 'leximin-attainment, wafers, scheduled-lots, changeovers, preparation-time, makespan',
         'evaluations': len(trials), 'decodes': len(trials) + 1, 'evaluationBudget': budget,

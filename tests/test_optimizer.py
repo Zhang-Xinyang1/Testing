@@ -230,7 +230,8 @@ class OptimizerTests(unittest.TestCase):
                             for index in range(whole + 1)]}],
                     }
 
-                options = {'evaluationBudget': 14, 'gaDualReference': True, 'gaMonthEndRefinement': True}
+                options = {'evaluationBudget': 14, 'gaDualReference': True, 'gaMonthEndRefinement': True,
+                           'gaMonthEndBaselineBudget': 13}
                 result = search_schedules(data, options, [0], simulate)
                 opt = result['optimization']
                 comparison = opt['monthEndComparison']
@@ -244,6 +245,16 @@ class OptimizerTests(unittest.TestCase):
                 self.assertEqual(opt['selectedTrial'], 14 if selected else 2)
                 if selected:
                     self.assertEqual(opt['selectedPolicyParameters']['monthEndRouteTailMs'], [['L', 0, DAY]])
+                default_budget = search_schedules(data, {'evaluationBudget': 14, 'gaDualReference': True},
+                                                  [0], simulate)
+                reserved_budget = search_schedules(
+                    data, {'evaluationBudget': 14, 'gaDualReference': True, 'gaMonthEndRefinement': True},
+                    [0], simulate)
+                self.assertEqual(default_budget['trials'], reserved_budget['trials'])
+                self.assertEqual(default_budget['metrics'], reserved_budget['metrics'])
+                self.assertEqual(reserved_budget['optimization']['monthEndBudget'], {
+                    'skipReason': 'no-guided-product-incumbent', 'referenceEvaluations': 14,
+                    'reservedCandidates': 0})
 
     def test_late_lot_selection_uses_the_remaining_shortfall(self):
         reference = {'monthEnd': 30 * DAY, 'lots': [

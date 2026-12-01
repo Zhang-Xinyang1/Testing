@@ -32,6 +32,8 @@ def main():
                         help='配对比较 GA 双参考和月末交付试排，预算至少为 14')
     parser.add_argument('--ga-month-end-cross-policy', action='store_true',
                         help='配对比较双参考和月末双策略保护，预算至少为 15')
+    parser.add_argument('--ga-month-end-baseline-budget', type=int,
+                        help='指定试排前完整复跑的双参考 GA 候选数')
     parser.add_argument('--ga-only', action='store_true', help='只运行 GA 及指定的 GA 对照')
     parser.add_argument('--stagger-release', action='store_true', help='按 Lot ID 哈希分散在首 48 小时的九个放行档')
     parser.add_argument('--stagger-release-step-hours', type=int, default=6,
@@ -48,6 +50,11 @@ def main():
         parser.error('--ga-month-end-refinement 须分配至少 14 个候选')
     if args.ga_month_end_cross_policy and args.evaluation_budget < 15:
         parser.error('--ga-month-end-cross-policy 须分配至少 15 个候选')
+    if args.ga_month_end_baseline_budget is not None and (
+            not (args.ga_month_end_refinement or args.ga_month_end_cross_policy)
+            or not 13 <= args.ga_month_end_baseline_budget <= args.evaluation_budget - (
+                2 if args.ga_month_end_cross_policy else 1)):
+        parser.error('--ga-month-end-baseline-budget 须至少为 13，且总预算须留出月末试排名额')
     if not 1 <= args.stagger_release_step_hours <= 48:
         parser.error('--stagger-release-step-hours 须为 1 至 48 的整数')
     config = load_config(args.config)
@@ -77,6 +84,7 @@ def main():
                   'pm': len(source['pm']), 'borrow': len(source['borrow']),
                   'constraints': len(source['constraints'])},
         'evaluationBudget': args.evaluation_budget, 'seed': args.seed,
+        'monthEndBaselineBudget': args.ga_month_end_baseline_budget,
         'staggeredRelease': args.stagger_release,
         'staggeredReleaseStepHours': args.stagger_release_step_hours if args.stagger_release else None,
         'cases': [],
@@ -104,13 +112,17 @@ def main():
         if args.ga_month_end_cross_policy:
             policies.append(('monthEndCrossGa', 'ga', True))
         for label, algorithm, recipe_optimization in policies:
+            budget = (args.ga_month_end_baseline_budget if label == 'dualGa'
+                      and args.ga_month_end_baseline_budget is not None else args.evaluation_budget)
             result = run(data, {'algorithm': algorithm, 'recipeOptimization': recipe_optimization,
-                                'evaluationBudget': args.evaluation_budget, 'seed': args.seed,
+                                'evaluationBudget': budget, 'seed': args.seed,
                                 'gaRefinement': label != 'baselineGa',
                                 'gaDeliveryProtection': label not in ('baselineGa', 'priorGa'),
                                 'gaDualReference': label in ('dualGa', 'monthEndGa', 'monthEndCrossGa'),
                                 'gaMonthEndRefinement': label in ('monthEndGa', 'monthEndCrossGa'),
-                                'gaMonthEndCrossPolicy': label == 'monthEndCrossGa'})
+                                'gaMonthEndCrossPolicy': label == 'monthEndCrossGa',
+                                'gaMonthEndBaselineBudget': args.ga_month_end_baseline_budget
+                                if label in ('monthEndGa', 'monthEndCrossGa') else None})
             findings, _ = inspect_run({'input': data, 'result': result})
             violations = [finding for finding in findings if finding['code'].startswith('R')]
             if violations:
@@ -134,6 +146,7 @@ def main():
                                    selectedPolicy=result['optimization']['selectedPolicy'],
                                    deliveryComparison=result['optimization']['deliveryComparison'],
                                    monthEndComparison=result['optimization']['monthEndComparison'],
+                                   monthEndBudget=result['optimization']['monthEndBudget'],
                                    productPredictions={p['ppn']: p['predicted'] for p in result['productStats']},
                                    ruleViolations=0)
             print('%dd %s: %d wafer, min %.2f%%, %d changeovers, %d ms' % (
