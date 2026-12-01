@@ -378,4 +378,14 @@ test('the MPS view and download identify exact bottleneck repair operations', ()
   assert.match(view.innerHTML, /最终采用至 临界欠产批末测共卡/);
   assert.match(view.innerHTML, /LOT-3 CP3 C1 → C2/);
   assert.equal(app.changeoverExportPayload(app.state.result).optimization.lotFinalCpRepair.criticalFinishCardReuse.graphEvaluations, 1);
+  const swap = {...tail, solutionStage: 'lot-same-product-final-cp-swap', sharedGraphCalls: 287,
+    move: {adjustments: [{action: 'same-product-final-cp-swap', lotId: 'LOT-4', step: 'CP4'},
+      {action: 'same-product-final-cp-swap', lotId: 'LOT-5', step: 'CP4'}]},
+    monthlyChangeoverBoundaryChanges: [{oldInMonth: true, newInMonth: false}]};
+  app.state.result.optimization.lotSameProductFinalSwap = swap;
+  app.state.result.optimization.selectedPlanStage = swap.solutionStage;
+  app.renderMps();
+  assert.match(view.innerHTML, /最终采用至 同产品末道 CP 对调/);
+  assert.match(view.innerHTML, /选中 LOT-4 CP4、LOT-5 CP4/);
+  assert.equal(app.changeoverExportPayload(app.state.result).optimization.lotSameProductFinalSwap.sharedGraphCalls, 287);
 });

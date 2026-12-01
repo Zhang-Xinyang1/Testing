@@ -11,6 +11,7 @@ from cp_reassignment import ScheduleGraph
 from final_cp_repair import repair_final_cp
 from late_route_repair import LateRouteRepair
 from lot_delivery_repair import RepairSearch, Slot, repair_lot_delivery
+from same_product_final_swap import repair_same_product_swap
 from scheduler import HOUR, MIN, gap, parse_date
 from suffix_card_repair import SuffixCardRepair
 
@@ -43,6 +44,33 @@ def add_lot(ctx, *tasks):
 
 
 class CpDeliveryTests(unittest.TestCase):
+    def test_same_product_swap_preserves_lot_identity_and_uses_actual_ready_and_processing_time(self):
+        ctx = example(24)
+        start = ctx['start']
+        source = ctx['machines'][0]
+        peer = dict(source, id='N', tasks=[], initialRecipe='S', initialCard='S1')
+        limit = dict(source, id='Hold', tasks=[])
+        ctx['machines'].extend((peer, limit))
+        ctx['data']['eqp'].extend(({'id': 'N'}, {'id': 'Hold'}))
+        large = cp(ctx, 'large', 'CP4', 0, start + 14 * HOUR, 7 * HOUR, 'S', 'R', source)
+        small = cp(ctx, 'small', 'CP4', 0, start + 21 * HOUR, 4 * HOUR, 'S', 'S', peer)
+        for task, ready, wafers in ((large, 14, 25), (small, 21, 14)):
+            add_lot(ctx, task)
+            ctx['lots'][-1].update(prod='same', wafer=wafers, release=f'2026-09-01T{ready:02}:00:00+08:00')
+            task['prod'] = 'same'
+        add_lot(ctx, cp(ctx, 'last', 'CP1', 0, start, 36 * HOUR, machine=limit))
+        original = copy.deepcopy(ctx)
+        self.assertFalse(repair_same_product_swap(ctx, gap, budget=1)['applied'])
+        self.assertEqual(ctx, original)
+
+        report = repair_same_product_swap(ctx, gap, budget=2)
+        self.assertTrue(report['applied'], report)
+        self.assertEqual(report['deliveryGainsByPpn'], {'same': 25})
+        self.assertEqual(report['calibrationEvaluations'] + report['graphEvaluations'], 2)
+        self.assertEqual((large['machine'], large['end'], large['duration']), ('N', start + 21 * HOUR, 7 * HOUR))
+        self.assertEqual((small['machine'], small['end'], small['duration']), ('M', start + 29 * HOUR, 4 * HOUR))
+        self.assertEqual(report['lostMonthLots'], [])
+
     def test_critical_finish_card_reuse_checks_strict_cutoff_without_a_bake(self):
         for processing_hours, allowed, applied in ((16, True, True), (17, True, False), (16, False, False)):
             with self.subTest(processing_hours=processing_hours, allowed=allowed):

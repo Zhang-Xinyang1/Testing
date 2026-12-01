@@ -1599,7 +1599,7 @@ def apply_cp_delivery_stages(incumbent, decoded, options):
             prior = incumbent['optimization']['lotDeliveryRepair']
             used = prior['graphEvaluations'] + prior['calibrationEvaluations']
             protected = [row['lotKey'] for row in prior.get('newMonthLots', ())] if prior['applied'] else ()
-            incumbent, _ = _apply_protected_cp_stage(
+            incumbent, decoded = _apply_protected_cp_stage(
                 incumbent, decoded, 'lotFinalCpRepair', 'lot-final-cp-tail-repair', repair_final_cp,
                 budget=DEFAULT_BUDGET - used, protected_lots=protected,
                 same_state_backfill=options.get('gaLotSameStateBackfill', False),
@@ -1607,6 +1607,18 @@ def apply_cp_delivery_stages(incumbent, decoded, options):
             tail = incumbent['optimization']['lotFinalCpRepair']
             tail['sharedGraphBudget'] = DEFAULT_BUDGET
             tail['sharedGraphCalls'] = used + tail['graphEvaluations'] + tail['calibrationEvaluations']
+            if options.get('gaSameProductFinalCpSwap'):
+                from same_product_final_swap import repair_same_product_swap
+
+                used = tail['sharedGraphCalls']
+                if tail['applied']:
+                    protected = [*protected, *(row['lotKey'] for row in tail['newMonthLots'])]
+                incumbent, _ = _apply_protected_cp_stage(
+                    incumbent, decoded, 'lotSameProductFinalSwap', 'lot-same-product-final-cp-swap',
+                    repair_same_product_swap, budget=DEFAULT_BUDGET - used, protected_lots=protected)
+                swap = incumbent['optimization']['lotSameProductFinalSwap']
+                swap['sharedGraphBudget'] = DEFAULT_BUDGET
+                swap['sharedGraphCalls'] = used + swap['graphEvaluations'] + swap['calibrationEvaluations']
     return incumbent
 
 

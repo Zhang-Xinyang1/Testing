@@ -23,6 +23,7 @@ PRODUCTION_OPTIONS = {
     'gaLotDeliveryRepair': True, 'gaLotSuffixCardRepair': True, 'gaLotFinalCpRepair': True,
     'gaLotSameStateBackfill': True,
     'gaCriticalFinishCardReuse': True,
+    'gaSameProductFinalCpSwap': True,
 }
 
 

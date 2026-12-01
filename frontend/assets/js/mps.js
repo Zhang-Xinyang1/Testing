@@ -93,7 +93,8 @@
       var deadline = opt.cp1DeadlineRefinement;
       var deliveryRepair = opt.lotDeliveryRepair;
       var finalCpRepair = opt.lotFinalCpRepair;
-      var originalPlan = (cpStart && cpStart.selected) || [exchange, secondRound, merge, deadline, deliveryRepair, finalCpRepair].some(function (stage) {
+      var finalSwap = opt.lotSameProductFinalSwap;
+      var originalPlan = (cpStart && cpStart.selected) || [exchange, secondRound, merge, deadline, deliveryRepair, finalCpRepair, finalSwap].some(function (stage) {
         return stage && stage.applied;
       }) ? '基准方案 · ' : '';
       html += '<div class="note-card">已比较 '+num(opt.evaluations)+' 个候选排程。原方案 → 选中方案：最低产品达成率 '+pct(opt.baseline.minProductRate,1)+' → '+pct(opt.selected.minProductRate,1)+'；月内完成 '+num(opt.baseline.completedWafers)+' → '+num(opt.selected.completedWafers)+' wafer' +
@@ -110,7 +111,8 @@
         'lot-suffix-card-repair': '后缀时段与针卡联合修复',
         'lot-final-cp-tail-repair': '末炉放行后 CP 联合改排',
         'lot-same-state-backfill': '同配方同针卡插入与空档回填',
-        'lot-critical-finish-card-reuse': '临界欠产批末测共卡'
+        'lot-critical-finish-card-reuse': '临界欠产批末测共卡',
+        'lot-same-product-final-cp-swap': '同产品末道 CP 对调'
       }[opt.selectedPlanStage];
       if (selectedStage) html += '<div class="note-card">最终采用至 ' + esc(selectedStage) + '。</div>';
       if (opt.deliveryComparison) html += deliveryComparison(opt.deliveryComparison, opt.selectedTrial);
@@ -178,6 +180,7 @@
         'lot-critical-finish-card-reuse': '临界欠产批末测共卡'
       }[finalCpRepair.solutionStage];
       html += cpGraphStage(finalRepairLabel || '末炉放行后 CP 联合改排', finalCpRepair);
+      html += cpGraphStage('同产品末道 CP 对调', finalSwap);
       if (opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
         html += '<div class="note-card">月末交付沿用常规 GA 的全部候选。分配预算时的领先方案尚无已验收的定向产品微调。</div>';
       }
@@ -213,6 +216,9 @@
       'no-protected-delivery-gain': '试排未能在保护条件内增加月内出片',
       'no-month-feasible-final-cp-tail': '没有末炉已放行且余下 CP 工时能赶上月界的欠产批',
       'no-protected-final-cp-delivery-gain': '末炉后改排未找到通过保护条件的月内增量',
+      'no-predicted-swap-delivery': '未找到按工时可使至少一批在月内完成的同产品对调',
+      'no-certified-swap-window': '对调位置的后续工序时段不足',
+      'no-protected-swap-delivery-gain': '对调复算未产生通过保护条件的月内增量',
       'no-protected-improvement': '试排没有通过保护条件并改善结果',
       'final-audit-failed': '最终硬约束复核未通过'
     };
