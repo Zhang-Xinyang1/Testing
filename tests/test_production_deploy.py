@@ -50,6 +50,12 @@ class ProductionImportTests(unittest.TestCase):
         self.assertTrue(result['importRequired'])
         self.assertEqual((result['mps'], result['lots'], result['meta']['month']), ([], [], ''))
 
+    def test_production_enables_lot_delivery_repair_after_existing_cp_trials(self):
+        settings = server_core.PRODUCTION_OPTIONS
+        self.assertEqual((settings['algorithm'], settings['seed'], settings['evaluationBudget']), ('ga', 73129, 16))
+        self.assertTrue(settings['gaCp1DeadlineRefinement'])
+        self.assertTrue(settings['gaLotDeliveryRepair'])
+
 
 if __name__ == '__main__':
     unittest.main()
