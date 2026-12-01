@@ -321,3 +321,28 @@ test('the final local stage and its fallback history survive the diagnostic expo
   assert.equal(exported.optimization.cpCrossPlatformSecondRound.skipReason, 'no-protected-improvement');
   assert.equal(exported.optimization.cpSameMachineMerge.move.moved[0].lot, '<lot>');
 });
+
+test('the MPS view and download identify exact bottleneck repair operations', () => {
+  const env = environment(), app = env.app, view = {};
+  app.$ = selector => selector === '#view-mps' ? view : null;
+  app.state.data = {meta: {}, lots: [], mps: []};
+  const baseline = {minProductRate: 0.8, completedWafers: 175, changeovers: 6, wholeScheduleChangeovers: 9};
+  const after = {...baseline, completedWafers: 200, changeovers: 5, wholeScheduleChangeovers: 8};
+  const repair = {applied: true, graphEvaluations: 40, calibrationEvaluations: 1, runtimeMs: 1000,
+    before: baseline, after, move: {lotId: 'LOT-1', adjustments: [{lotId: 'LOT-1', step: 'CP2'},
+      {lotId: 'LOT-2', step: 'CP4'}]}, deliveryGainsByPpn: {P1: 25}};
+  app.state.result = {options: {strategy: 'attainment'}, lots: [],
+    metrics: {minProductRate: 0.8, meanProductRate: 0.9}, optimization: {
+      evaluations: 16, baseline, selected: after, selectedPlanStage: 'lot-delivery-bottleneck-repair',
+      lotDeliveryRepair: repair
+    }};
+  vm.runInContext(env.read('mps.js'), env.context);
+  vm.runInContext(env.read('ui.js'), env.context);
+  app.renderMps();
+  assert.match(view.innerHTML, /最终采用至 欠产批工序瓶颈联合修复/);
+  assert.match(view.innerHTML, /选中 LOT-1 CP2、LOT-2 CP4/);
+  assert.match(view.innerHTML, /月内出片 175 → 200 片，月内换线 6 → 5 次，全程换线 9 → 8 次/);
+  const exported = JSON.parse(JSON.stringify(app.changeoverExportPayload(app.state.result)));
+  assert.equal(exported.optimization.lotDeliveryRepair.calibrationEvaluations, 1);
+  assert.equal(exported.optimization.lotDeliveryRepair.deliveryGainsByPpn.P1, 25);
+});
