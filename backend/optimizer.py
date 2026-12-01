@@ -7,7 +7,7 @@ No move edits task timestamps or bypasses resource/route constraints.
 import copy
 import math
 
-from genetic import evolve
+from genetic import evolve, schedule_feedback
 
 
 POLICIES = (
@@ -27,7 +27,7 @@ RECIPE_POLICIES = (
 
 
 def objective(result):
-    """Lexicographic max-min attainment, output, feasibility, recipe changes, span, physical setups."""
+    """Compare attainment, output, unscheduled lots, changeovers, preparation and span."""
     rates = tuple(sorted(round(min(1, p['rate']), 12)
                          for p in result['productStats'] if p['mps'] > 0))
     completed = [lot['complete'] for lot in result['lots']
@@ -103,17 +103,17 @@ def search_schedules(data, options, windows, simulate):
         raise ValueError('recipeOptimization 必须为布尔值')
     options = dict(options, algorithm=algorithm, searchIterations=iterations,
                    recipeOptimization=recipe_optimization)
-    best, best_policy, best_window = None, None, windows[0]
+    best, best_policy, best_window, best_score = None, None, windows[0], None
     trials, seen = [], set()
 
     def evaluate(window, policy, phase, move='', generation=None):
-        nonlocal best, best_policy, best_window
+        nonlocal best, best_policy, best_window, best_score
         if len(trials) >= budget:
             return None
         # Identity excludes the human-readable name; equal neighbors are not rerun.
         identity = (window, None if policy is None else (
             policy['workWeight'], policy['tailWeight'], policy.get('recipeAffinity', 0),
-            policy.get('stageWeight', 0), policy.get('holdHours', 0),
+            policy.get('stageWeight', 0), policy.get('holdHours', 0), policy.get('matchTolerance'),
             tuple(sorted(policy.get('productBias', {}).items())),
             tuple(sorted(policy.get('lotBias', {}).items())),
             tuple(sorted(policy.get('recipeBias', {}).items())),
@@ -123,13 +123,13 @@ def search_schedules(data, options, windows, simulate):
         seen.add(identity)
         result = simulate(data, dict(options, bakeWindowHours=window, explainChanges=False), policy)
         score = objective(result)
-        accepted = best is None or score > objective(best)
+        accepted = best_score is None or score > best_score
         trials.append(dict(summary(result), phase=phase,
                            policy=policy['name'] if policy else 'legacy', move=move,
                            bakeWindowHours=window, accepted=accepted, generation=generation))
         if accepted:
-            best, best_policy, best_window = result, policy, window
-        return score
+            best, best_policy, best_window, best_score = result, policy, window, score
+        return score, schedule_feedback(result) if algorithm == 'ga' and policy is not None else None
 
     # The original scheduler is always included as an incumbent. Thus search
     # cannot worsen the objective for the same input and BAKE windows.
@@ -178,7 +178,7 @@ def search_schedules(data, options, windows, simulate):
             generation['best'] = {key: incumbent[key] for key in
                                   ('completedWafers', 'minProductRate', 'changeovers', 'setupMinutes')}
     selected = simulate(data, dict(options, bakeWindowHours=best_window, explainChanges=True), best_policy)
-    if objective(selected) != objective(best):
+    if objective(selected) != best_score:
         raise AssertionError('诊断回放与所选候选评分不一致')
     parameters = copy.deepcopy(best_policy)
     if parameters and 'operationBias' in parameters:
@@ -186,7 +186,7 @@ def search_schedules(data, options, windows, simulate):
     best = selected
     best['trials'] = trials
     best['optimization'] = {
-        'algorithm': algorithm, 'version': 3,
+        'algorithm': algorithm, 'version': 4,
         'objective': 'leximin-attainment, wafers, scheduled-lots, changeovers, preparation-time, makespan',
         'evaluations': len(trials), 'decodes': len(trials) + 1, 'evaluationBudget': budget,
         'localSearchBudget': iterations if algorithm == 'search' else None,

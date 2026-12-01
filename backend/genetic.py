@@ -1,8 +1,9 @@
 """Seeded genetic search over policies decoded by the event scheduler."""
+import math
 import random
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
-from input_rules import flow_product, row_key
+from input_rules import flow_product, parse_datetime, row_key
 
 
 class Chromosome(NamedTuple):
@@ -15,18 +16,19 @@ class Chromosome(NamedTuple):
     products: tuple = ()
     recipes: tuple = ()
     operations: tuple = ()
+    match_tolerance: Optional[float] = None
 
     def policy(self):
         return {'name': 'ga', 'workWeight': self.work, 'tailWeight': self.tail,
                 'recipeAffinity': self.affinity, 'stageWeight': self.stage, 'holdHours': self.hold,
                 'productBias': dict(self.products), 'recipeBias': dict(self.recipes),
-                'operationBias': dict(self.operations)}
+                'operationBias': dict(self.operations), 'matchTolerance': self.match_tolerance}
 
 
 def _crossover(first, second, rng):
     controls = [rng.choice(pair) for pair in zip(first[:6], second[:6])]
     genes = []
-    for left, right in zip(first[6:], second[6:]):
+    for left, right in zip(first[6:-1], second[6:-1]):
         # Keep groups of related operations from a parent together by lot key.
         parents = {}
         for key, _ in left + right:
@@ -40,12 +42,16 @@ def _crossover(first, second, rng):
                 if parents[group] == side:
                     combined[key] = weight
         genes.append(tuple(sorted(combined.items())))
-    return Chromosome(*controls, *genes)
+    tolerance = first.match_tolerance
+    if tolerance != second.match_tolerance:
+        tolerance = rng.choice((tolerance, second.match_tolerance))
+    return Chromosome(*controls, *genes, tolerance)
 
 
 def _mutate(chromosome, available, windows, rng):
     values = list(chromosome)
-    slot = rng.randrange(len(values))
+    # Readiness matching is introduced by the service-level feedback.
+    slot = rng.randrange(len(values) - 1)
     if slot == 0:
         values[slot] = rng.choice((0.0, 0.15, 0.2, 0.4, 0.6))
     elif slot == 1:
@@ -72,6 +78,66 @@ def _mutate(chromosome, available, windows, rng):
     return Chromosome(*values)
 
 
+class Feedback(NamedTuple):
+    weak_products: tuple
+    delayed_ops: tuple
+    full_attainment: bool
+    changeovers: int
+
+
+def schedule_feedback(result):
+    pending = {}
+    for lot in result['lots']:
+        complete = lot['complete']
+        if complete is not None and math.isfinite(complete) and complete >= result['monthEnd']:
+            pending.setdefault(lot['prod'], []).append(lot)
+    rates = sorted((p['rate'], p['ppn']) for p in result['productStats']
+                   if p['mps'] > 0 and p['rate'] < 1 and p['ppn'] in pending)
+    weak = tuple(product for _, product in rates[:4])
+    bottlenecks = []
+    for product in weak[:2]:
+        lot = min(pending[product], key=lambda item: (item['complete'], -item['wafer'], item['key']))
+        ready = parse_datetime(lot['release']).timestamp() * 1000
+        waits = []
+        for task in lot['routeTasks']:
+            if task['step'].startswith('CP'):
+                waits.append((task['blockStart'] - ready, task['opIndex']))
+            ready = task['end']
+        if waits:
+            _, index = max(waits)
+            bottlenecks.append((lot['key'], index))
+    metrics = result['metrics']
+    return Feedback(weak, tuple(bottlenecks),
+                    metrics['totalWafers'] > 0 and metrics['completedWafers'] == metrics['totalWafers'],
+                    metrics['changeovers'])
+
+
+def _with_bias(candidate, slot, key, amount):
+    biases = dict(getattr(candidate, slot))
+    biases[key] = round(max(-1.0, biases.get(key, 0) + amount), 2)
+    return candidate._replace(**{slot: tuple(sorted(biases.items()))})
+
+
+def _directed_moves(candidate, feedback):
+    if feedback.weak_products:
+        for product in feedback.weak_products:
+            yield 'raise-product:' + product, _with_bias(candidate, 'products', product, -0.25)
+        for lot, index in feedback.delayed_ops:
+            yield 'relieve-cp-queue:' + lot, _with_bias(candidate, 'operations', (lot, index), -0.45)
+        for product in feedback.weak_products[:2]:
+            yield 'raise-product:' + product, _with_bias(candidate, 'products', product, -0.5)
+    elif feedback.full_attainment and feedback.changeovers:
+        longer_hold = candidate.hold + 4
+        if longer_hold <= 8:
+            yield 'adjust-state-hold', candidate._replace(hold=longer_hold)
+        if candidate.match_tolerance is None:
+            yield 'match-ready-state', candidate._replace(match_tolerance=0.35)
+        for delta in (-0.5, 0.5, -1, 1, -2, 2, -4):
+            hold = candidate.hold + delta
+            if 0 <= hold <= 8:
+                yield 'adjust-state-hold', candidate._replace(hold=hold)
+
+
 def evolve(data, windows, seed, population_size, budget, evaluate):
     rng = random.Random(seed)
     flows = data.get('flows') or {}
@@ -96,12 +162,13 @@ def evolve(data, windows, seed, population_size, budget, evaluate):
     convergence = []
     generation = 0
 
-    def record(candidate, phase):
+    def record(candidate, phase, move=''):
         nonlocal evaluated
-        score = evaluate(candidate.window, candidate.policy(), phase, '', generation)
-        if score is None:
+        evaluated_plan = evaluate(candidate.window, candidate.policy(), phase, move, generation)
+        if evaluated_plan is None:
             return False
-        population.append((score, candidate))
+        score, feedback = evaluated_plan
+        population.append((score, candidate, feedback))
         evaluated += 1
         return True
 
@@ -109,7 +176,7 @@ def evolve(data, windows, seed, population_size, budget, evaluate):
         record(starter, 'ga-initial')
     if population:
         convergence.append({'generation': 0, 'evaluated': evaluated})
-    seen = {candidate for _, candidate in population}
+    seen = {candidate for _, candidate, _ in population}
 
     def select(parents):
         return max(rng.sample(parents, min(3, len(parents))), key=lambda item: item[0])[1]
@@ -118,6 +185,19 @@ def evolve(data, windows, seed, population_size, budget, evaluate):
         generation += 1
         parents = sorted(population, key=lambda item: item[0], reverse=True)[:population_size]
         population = parents[:max(1, population_size // 4)]
+        # Keep the first generation exploratory, then spend part of each
+        # generation on improvements suggested by its leading schedule.
+        _, elite, feedback = parents[0]
+        if generation >= 2:
+            directed = 0
+            for move, candidate in _directed_moves(elite, feedback):
+                if evaluated >= budget or len(population) >= population_size or directed == 2:
+                    break
+                if candidate in seen:
+                    continue
+                seen.add(candidate)
+                if record(candidate, 'ga-guided', move):
+                    directed += 1
         trials = 0
         while evaluated < budget and len(population) < population_size and trials < population_size * 20:
             trials += 1

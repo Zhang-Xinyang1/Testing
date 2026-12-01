@@ -5,7 +5,7 @@ import unittest
 from test_scheduler import fixture
 from changeovers import CHANGE_TYPES, diagnostic_export, temperature_code, transition
 from diagnostics import inspect_run
-from scheduler import HOUR, MIN, input_fingerprint, run, utilization_record
+from scheduler import HOUR, MIN, _dispatch_key, input_fingerprint, run, simulate, utilization_record
 from server_core import validate_schedule
 
 
@@ -122,18 +122,55 @@ class PdfRulesTests(unittest.TestCase):
         browser['meta']['loadedAt'] = 'refresh'
         self.assertEqual(input_fingerprint(data), input_fingerprint(browser))
 
+    def test_same_state_reservation_prevents_idle_machine_order_from_stealing_lots(self):
+        data = fixture(2)
+        data['mps'] = [{'ppn': p, 'platform': 'A', 'mps': 25} for p in ('P', 'Q')]
+        data['eqp'][0].update(type='A', recipe='R-X2', card='C2')
+        data['eqp'][1].update(type='A', recipe='R-X1', card='C1')
+        data['flows'] = {p: [['CP1', r, 1], ['BAKE', '210C24H', None], ['CP2', r, 1]]
+                         for p, r in [('P', 'R-X1'), ('Q', 'R-X2')]}
+        data['recipes'] = [{'recipe': r, 'cards': [c]} for r, c in [('R-X1', 'C1'), ('R-X2', 'C2')]]
+        for lot, product in zip(data['lots'], ('P', 'Q')):
+            lot[1], lot[2] = product, 'A'
+        data = validate_schedule(data)
+        options = {'bakeWindowHours': 0, 'explainChanges': True}
+        policy = {'name': 'test', 'workWeight': 0.2, 'tailWeight': 0.5}
+        sequential = simulate(data, options, policy)
+        self.assertEqual(sum(t['setup'] for t in sequential['cpTasks'] if t['step'] == 'CP1'), 480 * MIN)
+        for equipment in (data['eqp'], list(reversed(data['eqp']))):
+            result = simulate(dict(data, eqp=equipment), options, dict(policy, matchTolerance=0))
+            first = {t['prod']: (t['machine'], t['setup']) for t in result['cpTasks'] if t['step'] == 'CP1'}
+            self.assertEqual(first, {'P': ('M2', 0), 'Q': ('M1', 0)})
+            findings = inspect_run({'input': data, 'result': result})[0]
+            self.assertFalse([finding for finding in findings if finding['code'].startswith('R')])
+
+    def test_dispatch_cache_retains_month_end_check_and_changes_with_the_operation(self):
+        lot = {'index': 0, 'ops': [['CP1', 'R1', 5], ['CP2', 'R2', 3]], 'remainingMs': [8, 3],
+               'monthEnd': 100, 'fairRank': 0.5, 'prod': 'P', 'id': 'L', 'key': 'L'}
+        policy = {'workWeight': 0, 'tailWeight': 0.5, 'recipeBias': {'R2': -0.25}}
+        earlier = _dispatch_key(lot, 92, policy, 100)
+        later = _dispatch_key(lot, 93, policy, 100)
+        self.assertFalse(earlier[0])
+        self.assertTrue(later[0])
+        self.assertEqual(earlier[1:], later[1:])
+        lot['index'] = 1
+        next_op = _dispatch_key(lot, 93, policy, 100)
+        self.assertFalse(next_op[0])
+        self.assertNotEqual(earlier[1], next_op[1])
+
     def test_ga_normal_entry_decodes_offspring_and_is_reproducible(self):
         data = single_machine_case(4)
         data['recipes'].append({'recipe': 'R-X2', 'cards': ['C1']})
         data['flows']['P'] = [['CP1', 'R', 2.4], ['BAKE', '210C24H', None], ['CP2', 'R-X2', 1]]
-        options = {'evaluationBudget': 10, 'seed': 3, 'bakeWindowHours': 0}
+        options = {'evaluationBudget': 12, 'seed': 3, 'bakeWindowHours': 0}
         result = run(validate_schedule(data), options)
         repeated = run(validate_schedule(data), options)
         self.assertEqual(result['optimization']['algorithm'], 'ga')
         self.assertEqual(result['optimization'], repeated['optimization'])
         self.assertEqual(result['cpTasks'], repeated['cpTasks'])
-        self.assertEqual(result['optimization']['evaluations'], 10)
-        self.assertEqual(result['optimization']['decodes'], 11)
+        self.assertEqual(result['optimization']['evaluations'], 12)
+        self.assertEqual(result['optimization']['decodes'], 13)
+        self.assertTrue(any(item['phase'] == 'ga-guided' for item in result['trials']))
         self.assertTrue(any(item['phase'] == 'ga-offspring' for item in result['trials']))
         self.assertGreaterEqual(len(result['optimization']['convergence']), 2)
         payload = json.loads(json.dumps(diagnostic_export(result), allow_nan=False))

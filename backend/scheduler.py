@@ -276,19 +276,22 @@ def _remaining_times(ops, wafer):
 
 
 def _dispatch_key(lot, now, policy, month_ms):
-    remaining = lot['remainingMs'][lot['index']]
-    score = (lot['fairRank']
-             - policy['workWeight'] * lot.get('prodWorkShare', 0)
-             - policy['tailWeight'] * remaining / max(1, month_ms)
-             - policy.get('stageWeight', 0) * lot['index'] / len(lot['ops'])
-             + policy.get('productBias', {}).get(lot['prod'], 0)
-             + policy.get('lotBias', {}).get(lot['key'], 0)
-             + policy.get('operationBias', {}).get((lot['key'], lot['index']), 0)
-             + policy.get('recipeBias', {}).get(lot['ops'][lot['index']][1], 0))
-    # Defer work that cannot possibly finish this month, but still schedule it
-    # later so the returned horizon contains every feasible lot.
-    return (now + remaining > lot['monthEnd'], score,
-            lot['fairRank'], lot['prod'], lot['id'], lot['key'])
+    index = lot['index']
+    remaining = lot['remainingMs'][index]
+    cached = lot.get('_dispatchPriority')
+    if cached is None or cached[0] != index:
+        score = (lot['fairRank']
+                 - policy['workWeight'] * lot.get('prodWorkShare', 0)
+                 - policy['tailWeight'] * remaining / max(1, month_ms)
+                 - policy.get('stageWeight', 0) * index / len(lot['ops'])
+                 + policy.get('productBias', {}).get(lot['prod'], 0)
+                 + policy.get('lotBias', {}).get(lot['key'], 0)
+                 + policy.get('operationBias', {}).get((lot['key'], index), 0)
+                 + policy.get('recipeBias', {}).get(lot['ops'][index][1], 0))
+        cached = index, (score, lot['fairRank'], lot['prod'], lot['id'], lot['key'])
+        lot['_dispatchPriority'] = cached
+    # Only the month-end feasibility flag depends on the current clock.
+    return (now + remaining > lot['monthEnd'], *cached[1])
 
 
 def initialize_resources(ctx):
@@ -600,6 +603,7 @@ def simulate(data, options, policy=None):
     _assign_preferred_types(ctx)
     recipe_policy = policy.get('recipeAffinity', 0) if policy else 0
     hold_ms = policy.get('holdHours', 0) * HOUR if policy else 0
+    match_tolerance = policy.get('matchTolerance') if policy else None
     if recipe_policy == 2:
         _recipe_homes(ctx, forbidden)
     durations = data.get('cardSetupMinutes') or {}
@@ -625,12 +629,14 @@ def simulate(data, options, policy=None):
         elif op[0] == 'BAKE':
             queue = bake_queues.setdefault(op[1], [])
             queue.append(lot)
-            _sort_fair(queue)
+            if policy is None:
+                _sort_fair(queue)
         else:
             key = lot['prod'] + '|' + str(lot['index'])
             queue = cp_queues.setdefault(key, [])
             queue.append(lot)
-            _sort_fair(queue)
+            if policy is None:
+                _sort_fair(queue)
     now, loops = start, 0
     while (len(events) or any(cp_queues[k] for k in cp_queues)
            or any(bake_queues[k] for k in bake_queues)):
@@ -644,14 +650,17 @@ def simulate(data, options, policy=None):
 
         dispatch = {}
         if policy is not None:
-            for queue in list(cp_queues.values()) + list(bake_queues.values()):
+            candidates = [lot for queue in cp_queues.values() for lot in queue]
+            for lot in candidates:
+                dispatch[lot['key']] = _dispatch_key(lot, now, policy, month_end - start)
+            candidates.sort(key=lambda lot: dispatch[lot['key']])
+            for queue in bake_queues.values():
                 for lot in queue:
-                    dispatch[lot['key']] = _dispatch_key(
-                        lot, now, policy, month_end - start)
+                    dispatch[lot['key']] = _dispatch_key(lot, now, policy, month_end - start)
                 queue.sort(key=lambda lot: dispatch[lot['key']])
-            candidates = sorted(
-                (lot for queue in cp_queues.values() for lot in queue),
-                key=lambda lot: dispatch[lot['key']])
+            if explain:
+                for queue in cp_queues.values():
+                    queue.sort(key=lambda lot: dispatch[lot['key']])
         else:
             candidates = None
 
@@ -664,10 +673,11 @@ def simulate(data, options, policy=None):
                 op = lot['ops'][lot['index']]
                 if op[0].startswith('CP'):
                     arriving[op[1]].append((when, lot, op[2]))
-        if recipe_policy:
+        if recipe_policy or match_tolerance is not None:
             for lot in candidates:
                 recipe = lot['ops'][lot['index']][1]
                 by_recipe.setdefault(recipe, []).append(lot)
+        ready_machines = []
         for machine in ctx['machines']:
             if not machine['available']:
                 continue
@@ -691,6 +701,14 @@ def simulate(data, options, policy=None):
                 if available_at > now:
                     next_time = min(next_time, available_at)
                     continue
+            ready_machines.append(machine)
+
+        matches = match_ready_cp(ready_machines, candidates, by_recipe, ctx['recipeCards'],
+                                 forbidden, durations, dispatch, now, match_tolerance)
+        if matches:
+            # Execute assignments before any unpaired machine can claim their lots.
+            ready_machines.sort(key=lambda machine: machine['id'] not in matches)
+        for machine in ready_machines:
             slot_cache = {}
             setup_cache = {}
             best, best_card, best_setup = None, None, 0
@@ -718,6 +736,8 @@ def simulate(data, options, policy=None):
                     else:
                         preferred = sorted(preferred, key=lambda lot: dispatch[lot['key']][0])
                         pending = heapq.merge(preferred, other, key=lambda lot: dispatch[lot['key']][0])
+            if machine['id'] in matches:
+                pending = (matches[machine['id']],)
             for lot in pending:
                 op = lot['ops'][lot['index']]
                 if policy is None and lot.get('preferredType') and machine['type'] != lot['preferredType']:
@@ -773,7 +793,7 @@ def simulate(data, options, policy=None):
             if candidates is not None:
                 queue.remove(lot)
                 candidates.remove(lot)
-                if recipe_policy:
+                if recipe_policy or match_tolerance is not None:
                     by_recipe[op[1]].remove(lot)
             else:
                 queue.pop(0)
@@ -885,6 +905,7 @@ def simulate(data, options, policy=None):
         now = next_time if next_time > now else now + 1
 
     for lot in ctx['lots']:
+        lot.pop('_dispatchPriority', None)
         if not math.isfinite(lot['complete']) and not lot.get('unscheduledReason'):
             lot['unscheduledReason'] = '无可用腔体或资源'
         if not math.isfinite(lot['complete']):
@@ -934,6 +955,64 @@ def simulate(data, options, policy=None):
         actual=sum(row['actual'] for row in actual_products) if actual_products else None,
         actualCoverage=len(actual_products), plannedProducts=len(result['productStats']))
     return result
+
+
+def match_ready_cp(machines, candidates, queues, cards, forbidden, durations, dispatch, now, tolerance):
+    """Reserve no-setup pairs across simultaneous idle CP machines."""
+    if tolerance is None or len(machines) < 2:
+        return {}
+
+    def can_start(machine, lot, setup):
+        process_ms = lot['ops'][lot['index']][2] * MIN * lot['wafer']
+        return earliest_slot(machine, now, process_ms + setup) == now
+
+    limits = {}
+    by_recipe = defaultdict(list)
+    for machine in machines:
+        recipe, installed = machine['recipe'], machine['card']
+        key = machine['id']
+        if not (recipe in queues and installed in cards.get(recipe, ())
+                and key + '|' + recipe not in forbidden):
+            continue
+        limit = None
+        for lot in candidates:
+            target = lot['ops'][lot['index']][1]
+            compatible_cards = cards.get(target)
+            if (not compatible_cards or machine['type'] not in lot['allowedTypes']
+                    or key + '|' + target in forbidden):
+                continue
+            prep = 0
+            if target != recipe:
+                next_card = min(compatible_cards, key=lambda card: (
+                    card != installed, durations.get(card, 120)))
+                _, recipe_minutes, card_minutes = transition(recipe, installed, target, next_card, durations)
+                prep = (recipe_minutes + card_minutes) * MIN
+            if can_start(machine, lot, prep):
+                late, score = dispatch[lot['key']][:2]
+                limit = late, score + tolerance
+                break
+        if limit is not None:
+            limits[key] = limit
+            by_recipe[recipe].append(machine)
+
+    matches = {}
+    for recipe, keepers in by_recipe.items():
+        ready = queues[recipe]
+        capacity = {machine['id']: sum(machine['type'] in lot['allowedTypes'] for lot in ready)
+                    for machine in keepers} if len(keepers) > 1 else {}
+        for lot in ready:
+            priority = dispatch[lot['key']][:2]
+            choices = [machine for machine in keepers
+                       if priority <= limits[machine['id']]
+                       and machine['type'] in lot['allowedTypes']
+                       and can_start(machine, lot, 0)]
+            if choices:
+                machine = min(choices, key=lambda candidate: (capacity.get(candidate['id'], 0), candidate['id']))
+                matches[machine['id']] = lot
+                keepers.remove(machine)
+                if not keepers:
+                    break
+    return matches
 
 
 def actual_completions(data, start, end):
