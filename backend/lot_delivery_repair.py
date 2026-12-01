@@ -25,9 +25,10 @@ class Slot(NamedTuple):
 
 
 class RepairSearch:
-    def __init__(self, graph, reference, graph_budget):
+    def __init__(self, graph, reference, graph_budget, *, call_limit=None):
         self.graph, self.reference = graph, reference
         self.graph_budget = graph_budget
+        self.call_limit = graph_budget if call_limit is None else call_limit
         self.baseline, self.monthly, self.whole, self.last = graph.original_score()
         self.resource_end = self.last_resource_end(reference)
         self.position_budget = min(MAX_POSITIONS, max(4_800, graph_budget * 120))
@@ -275,7 +276,7 @@ class RepairSearch:
         for index, (_, _, first, _, root) in enumerate(winners):
             first_resources = {resource for edit in first for resource in edit.chains}
             for _, _, second, _, _ in winners[index + 1:]:
-                if self.report['graphEvaluations'] >= self.graph_budget:
+                if self.report['graphEvaluations'] >= self.call_limit:
                     return
                 if first_resources.intersection(resource for edit in second for resource in edit.chains):
                     continue
@@ -319,7 +320,7 @@ class RepairSearch:
             choices.extend(edit._replace(detail=dict(edit.detail, step='CP1')) for edit in catalog[root])
             candidates = []
             for edit in choices:
-                if self.report['graphEvaluations'] >= self.graph_budget:
+                if self.report['graphEvaluations'] >= self.call_limit:
                     break
                 kind = ('bake-teammate' if edit.detail['lotKey'] != root else
                         'cp1' if edit.detail.get('step', 'CP1') == 'CP1' else 'downstream')
@@ -353,7 +354,8 @@ class RepairSearch:
                 and plan.span <= self.reference.span and self.last_resource_end(plan) <= self.resource_end)
 
 
-def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET, continue_route=True, suffix_card=False):
+def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET, continue_route=True, suffix_card=False,
+                        calibration_in_budget=False):
     started = time.perf_counter()
     report = {'applied': False, 'graphEvaluations': 0, 'calibrationEvaluations': 0, 'extraFullDecodes': 0}
     if not ctx['lots'] or any(not math.isfinite(lot['complete']) or not lot['routeTasks'] for lot in ctx['lots']):
@@ -379,9 +381,10 @@ def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET, continue_route=True,
             (credited, monthly, whole, occupied) or max(reference.end[route[-1]] for _, route in graph.lot_routes) != last):
         return dict(report, skipReason='reference-graph-mismatch', runtimeMs=_elapsed(started))
     cap = min(budget, MAX_WORK // len(graph.operations))
-    if not cap:
+    call_limit = min(cap, budget - 1) if calibration_in_budget else cap
+    if call_limit <= 0:
         return dict(report, skipReason='graph-budget-exhausted', runtimeMs=_elapsed(started))
-    search = RepairSearch(graph, reference, cap)
+    search = RepairSearch(graph, reference, cap, call_limit=call_limit)
     search_started = time.perf_counter()
     search.run()
     if continue_route and search.best is None:

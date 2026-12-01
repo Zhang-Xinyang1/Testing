@@ -20,7 +20,7 @@ PRODUCTION_OPTIONS = {
     'gaCpReassignment': True, 'gaCpBlocks': True, 'gaCpStartRefinement': True,
     'gaCpCrossPlatformExchange': True, 'gaCpCrossPlatformBudget': 900,
     'gaCpIterativeRefinement': True, 'gaCp1DeadlineRefinement': True,
-    'gaLotDeliveryRepair': True, 'gaLotSuffixCardRepair': True,
+    'gaLotDeliveryRepair': True, 'gaLotSuffixCardRepair': True, 'gaLotFinalCpRepair': True,
 }
 
 

@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 
 from cp_delivery import _apply_edit, advance_cp1_deadlines, merge_cp_campaigns
 from cp_reassignment import ScheduleGraph
+from final_cp_repair import repair_final_cp
 from late_route_repair import LateRouteRepair
 from lot_delivery_repair import RepairSearch, Slot, repair_lot_delivery
 from scheduler import HOUR, MIN, gap, parse_date
@@ -42,6 +43,40 @@ def add_lot(ctx, *tasks):
 
 
 class CpDeliveryTests(unittest.TestCase):
+    def test_final_cp_tail_uses_two_qualified_machines_and_preserves_bake(self):
+        ctx = example(40)
+        start = ctx['start']
+        incumbent = cp(ctx, 'occupant', 'CP1', 0, start, 45 * HOUR)
+        add_lot(ctx, incumbent)
+        first = cp(ctx, 'target', 'CP3', 1, incumbent['end'], 2 * HOUR)
+        last = cp(ctx, 'target', 'CP4', 2, first['end'], 10 * HOUR, 'S')
+        add_lot(ctx, first, last)
+        target = ctx['lots'][-1]
+        bake = {'id': 'B1', 'start': start, 'processStart': start + 2 * HOUR,
+                'release': start + 26 * HOUR, 'end': start + 28 * HOUR, 'lots': [target]}
+        route_bake = {'step': 'BAKE', 'opIndex': 0, 'batchId': bake['id'], 'start': start, 'end': bake['release']}
+        target['routeTasks'].insert(0, route_bake)
+        ctx['chambers'].append({'id': 'chamber', '_blocks': [], 'batches': [bake]})
+        for machine_id, recipe in (('N', 'R'), ('O', 'S')):
+            ctx['machines'].append(dict(ctx['machines'][0], id=machine_id, tasks=[], initialRecipe=recipe, initialCard=recipe + '1'))
+            ctx['data']['eqp'].append({'id': machine_id})
+        ctx['data']['constraints'] = [{'eqp': 'N', 'recipe': 'S'}, {'eqp': 'O', 'recipe': 'R'}]
+        ctx['machines'][2]['_blocks'] = [[bake['release'], bake['release'] + HOUR]]
+        before = copy.deepcopy(ctx)
+
+        skipped = repair_final_cp(ctx, gap, budget=1)
+        self.assertEqual(skipped['skipReason'], 'shared-graph-budget-exhausted')
+        self.assertEqual(ctx, before)
+
+        result = repair_final_cp(ctx, gap, budget=2)
+        self.assertTrue(result['applied'], result)
+        self.assertEqual(result['calibrationEvaluations'] + result['graphEvaluations'], 2)
+        self.assertEqual(result['deliveryGainsByPpn'], {'target': 25})
+        self.assertEqual([(row['step'], row['toMachine']) for row in result['move']['adjustments']], [('CP3', 'N'), ('CP4', 'O')])
+        self.assertEqual((first['start'], last['end']), (bake['release'], start + 38 * HOUR))
+        self.assertEqual((bake['start'], bake['release'], bake['end']), (start, start + 26 * HOUR, start + 28 * HOUR))
+        self.assertEqual(result['lostMonthLots'], [])
+
     def test_reuse_follows_actual_successor_and_respects_explicit_card_type(self):
         ctx = example(24)
         start = ctx['start']

@@ -1586,11 +1586,25 @@ def apply_cp_delivery_stages(incumbent, decoded, options):
         incumbent, decoded = _apply_protected_cp_stage(
             incumbent, decoded, 'cp1DeadlineRefinement', 'cp1-deadline-refinement', advance_cp1_deadlines)
     if options.get('gaLotDeliveryRepair'):
-        from lot_delivery_repair import repair_lot_delivery
+        from lot_delivery_repair import DEFAULT_BUDGET, repair_lot_delivery
 
-        incumbent, _ = _apply_protected_cp_stage(
+        final_cp = options.get('gaLotFinalCpRepair', False)
+        incumbent, decoded = _apply_protected_cp_stage(
             incumbent, decoded, 'lotDeliveryRepair', 'lot-delivery-bottleneck-repair', repair_lot_delivery,
+            calibration_in_budget=final_cp,
             suffix_card=options.get('gaLotSuffixCardRepair', False))
+        if final_cp:
+            from final_cp_repair import repair_final_cp
+
+            prior = incumbent['optimization']['lotDeliveryRepair']
+            used = prior['graphEvaluations'] + prior['calibrationEvaluations']
+            protected = [row['lotKey'] for row in prior.get('newMonthLots', ())] if prior['applied'] else ()
+            incumbent, _ = _apply_protected_cp_stage(
+                incumbent, decoded, 'lotFinalCpRepair', 'lot-final-cp-tail-repair', repair_final_cp,
+                budget=DEFAULT_BUDGET - used, protected_lots=protected)
+            tail = incumbent['optimization']['lotFinalCpRepair']
+            tail['sharedGraphBudget'] = DEFAULT_BUDGET
+            tail['sharedGraphCalls'] = used + tail['graphEvaluations'] + tail['calibrationEvaluations']
     return incumbent
 
 

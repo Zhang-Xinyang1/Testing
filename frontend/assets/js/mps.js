@@ -92,7 +92,8 @@
       var merge = opt.cpSameMachineMerge;
       var deadline = opt.cp1DeadlineRefinement;
       var deliveryRepair = opt.lotDeliveryRepair;
-      var originalPlan = (cpStart && cpStart.selected) || [exchange, secondRound, merge, deadline, deliveryRepair].some(function (stage) {
+      var finalCpRepair = opt.lotFinalCpRepair;
+      var originalPlan = (cpStart && cpStart.selected) || [exchange, secondRound, merge, deadline, deliveryRepair, finalCpRepair].some(function (stage) {
         return stage && stage.applied;
       }) ? '基准方案 · ' : '';
       html += '<div class="note-card">已比较 '+num(opt.evaluations)+' 个候选排程。原方案 → 选中方案：最低产品达成率 '+pct(opt.baseline.minProductRate,1)+' → '+pct(opt.selected.minProductRate,1)+'；月内完成 '+num(opt.baseline.completedWafers)+' → '+num(opt.selected.completedWafers)+' wafer' +
@@ -106,7 +107,8 @@
         'cp-same-machine-merge': '同机同配方同针卡跨段合并',
         'cp1-deadline-refinement': 'CP1 最晚完工试排',
         'lot-delivery-bottleneck-repair': '欠产批工序瓶颈联合修复',
-        'lot-suffix-card-repair': '后缀时段与针卡联合修复'
+        'lot-suffix-card-repair': '后缀时段与针卡联合修复',
+        'lot-final-cp-tail-repair': '末炉放行后 CP 联合改排'
       }[opt.selectedPlanStage];
       if (selectedStage) html += '<div class="note-card">最终采用至 ' + esc(selectedStage) + '。</div>';
       if (opt.deliveryComparison) html += deliveryComparison(opt.deliveryComparison, opt.selectedTrial);
@@ -169,6 +171,7 @@
       html += cpGraphStage('CP1 最晚完工试排', deadline);
       html += cpGraphStage(deliveryRepair && deliveryRepair.solutionStage === 'lot-suffix-card-repair' ?
         '后缀时段与针卡联合修复' : '欠产批工序瓶颈联合修复', deliveryRepair);
+      html += cpGraphStage('末炉放行后 CP 联合改排', finalCpRepair);
       if (opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
         html += '<div class="note-card">月末交付沿用常规 GA 的全部候选。分配预算时的领先方案尚无已验收的定向产品微调。</div>';
       }
@@ -197,10 +200,13 @@
       'reference-graph-infeasible': '基准工序图未通过复算',
       'reference-graph-mismatch': '零移动试算与基准不一致',
       'graph-budget-exhausted': '工序图规模超过本阶段预算',
+      'shared-graph-budget-exhausted': '交付修复的剩余图预算不足以校准和试排',
       'no-eligible-transfers': '没有合格的转移动作',
       'no-eligible-edit': '没有合格的试排动作',
       'no-late-lots': '所有已排批次均在统计月内完成',
       'no-protected-delivery-gain': '试排未能在保护条件内增加月内出片',
+      'no-month-feasible-final-cp-tail': '没有末炉已放行且余下 CP 工时能赶上月界的欠产批',
+      'no-protected-final-cp-delivery-gain': '末炉后改排未找到通过保护条件的月内增量',
       'no-protected-improvement': '试排没有通过保护条件并改善结果',
       'final-audit-failed': '最终硬约束复核未通过'
     };

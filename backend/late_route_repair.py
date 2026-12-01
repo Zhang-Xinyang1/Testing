@@ -22,7 +22,7 @@ class LateRouteRepair:
         for before, after in sorted(self.graph.edges):
             self.predecessors[after].append(before)
         self.initial_evaluations = search.report['graphEvaluations']
-        self.budget = min(MAX_GRAPHS, search.graph_budget - self.initial_evaluations)
+        self.budget = min(MAX_GRAPHS, search.call_limit - self.initial_evaluations)
         self.report = {'applied': False, 'graphEvaluations': 0, 'evaluationBudget': self.budget,
                        'positionsChecked': 0, 'positionBudget': MAX_POSITIONS, 'stages': []}
 
