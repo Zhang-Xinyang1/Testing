@@ -1574,6 +1574,11 @@ def apply_cp_delivery_stages(incumbent, decoded, options):
     if options.get('gaCp1DeadlineRefinement'):
         incumbent, decoded = _apply_protected_cp_stage(
             incumbent, decoded, 'cp1DeadlineRefinement', 'cp1-deadline-refinement', advance_cp1_deadlines)
+    if options.get('gaLotDeliveryRepair'):
+        from lot_delivery_repair import repair_lot_delivery
+
+        incumbent, _ = _apply_protected_cp_stage(
+            incumbent, decoded, 'lotDeliveryRepair', 'lot-delivery-bottleneck-repair', repair_lot_delivery)
     return incumbent
 
 
@@ -1583,7 +1588,9 @@ def _apply_protected_cp_stage(incumbent, decoded, report_key, stage, search, **s
 
     started = time.perf_counter()
     working = copy.deepcopy(decoded)
+    copy_ms = round(1000 * (time.perf_counter() - started), 2)
     report = search(working, gap, **search_options)
+    report['copyMs'] = copy_ms
     optimization = incumbent['optimization']
     optimization[report_key] = report
     if 'before' in report:
@@ -1592,8 +1599,12 @@ def _apply_protected_cp_stage(incumbent, decoded, report_key, stage, search, **s
     if not report['applied']:
         report['stageRuntimeMs'] = round(1000 * (time.perf_counter() - started), 2)
         return incumbent, decoded
+    audit_started = time.perf_counter()
     improved = render_decoded_schedule(working, report['after']['occupiedThrough'], True)
+    report['renderMs'] = round(1000 * (time.perf_counter() - audit_started), 2)
+    audit_started = time.perf_counter()
     check, _ = inspect_run({'input': working['data'], 'result': improved})
+    report['auditMs'] = round(1000 * (time.perf_counter() - audit_started), 2)
     hard = [item for item in check if item['code'].startswith('R')]
     report['hardViolations'] = hard
     before, after = _schedule_ends(incumbent), _schedule_ends(improved)
@@ -1602,6 +1613,9 @@ def _apply_protected_cp_stage(incumbent, decoded, report_key, stage, search, **s
     if (hard or _delivery_shortfalls(improved, incumbent) or
             any(task['type'] != types[task['machine']] for task in improved['cpTasks']) or
             any(after[key] > value for key, value in before.items()) or
+            improved['metrics']['completedWafers'] < incumbent['metrics']['completedWafers'] or
+            improved['metrics']['changeovers'] > incumbent['metrics']['changeovers'] or
+            _whole_schedule_changeovers(improved) > _whole_schedule_changeovers(incumbent) or
             improved['metrics']['completedWafers'] != report['after']['completedWafers'] or
             improved['metrics']['changeovers'] != report['after']['changeovers'] or
             _whole_schedule_changeovers(improved) != report['after']['wholeScheduleChangeovers'] or

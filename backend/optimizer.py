@@ -374,6 +374,9 @@ def search_schedules(data, options, windows, simulate):
     cp1_deadline = options.get('gaCp1DeadlineRefinement', False)
     if type(cp_iterative) is not bool or type(cp1_deadline) is not bool:
         raise ValueError('gaCpIterativeRefinement 与 gaCp1DeadlineRefinement 须为布尔值')
+    lot_delivery_repair = options.get('gaLotDeliveryRepair', False)
+    if type(lot_delivery_repair) is not bool:
+        raise ValueError('gaLotDeliveryRepair 须为布尔值')
     baseline_budget = options.get('gaMonthEndBaselineBudget')
     cross_policy_slots = 2 if cross_policy else 1
     month_end_slots = cross_policy_slots + int(polish)
@@ -654,7 +657,8 @@ def search_schedules(data, options, windows, simulate):
                 month_end_comparison is not None and month_end_comparison['selected'])
     replay_options = dict(options, bakeWindowHours=best_window, explainChanges=True,
                           _reassignCpAfterDecode=reassign, _reassignCpBlocksAfterDecode=algorithm == 'ga' and cp_blocks,
-                          _captureDecodedContext=algorithm == 'ga' and (cp_exchange or cp_iterative or cp1_deadline))
+                          _captureDecodedContext=algorithm == 'ga' and (
+                              cp_exchange or cp_iterative or cp1_deadline or lot_delivery_repair))
     selected = simulate(data, replay_options, best_policy)
     selected_score = objective(selected)
     reassignment = selected.pop('cpReassignment', None)
@@ -718,6 +722,7 @@ def search_schedules(data, options, windows, simulate):
         'gaCpCrossPlatformExchange': cp_exchange if algorithm == 'ga' else None,
         'gaCpIterativeRefinement': cp_iterative if algorithm == 'ga' else None,
         'gaCp1DeadlineRefinement': cp1_deadline if algorithm == 'ga' else None,
+        'gaLotDeliveryRepair': lot_delivery_repair if algorithm == 'ga' else None,
         'objective': 'leximin-attainment, wafers, scheduled-lots, changeovers, preparation-time, makespan',
         'evaluations': len(trials), 'decodes': len(trials) + 1, 'evaluationBudget': budget,
         'totalDecodes': len(trials) + 1 + (cp_start_report['extraDecodes'] if cp_start_report else 0),

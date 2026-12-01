@@ -45,6 +45,8 @@ def main():
                         help='在选定方案上增加第二轮跨型和一轮同机跨段合并')
     parser.add_argument('--ga-cp1-deadline-refinement', action='store_true',
                         help='试排按最晚完工时刻提前 CP1')
+    parser.add_argument('--ga-lot-delivery-repair', action='store_true',
+                        help='在已采用方案上联合试排欠产批和实际下游瓶颈')
     parser.add_argument('--ga-month-end-baseline-budget', type=int,
                         help='先完整运行指定候选数的参考 GA，再用总预算剩余名额试排')
     parser.add_argument('--changeovers-output', type=Path, help='换线诊断 JSON 导出')
@@ -77,6 +79,7 @@ def main():
                            'gaCpCrossPlatformBudget': args.ga_cp_cross_platform_budget,
                            'gaCpIterativeRefinement': args.ga_cp_iterative_refinement,
                            'gaCp1DeadlineRefinement': args.ga_cp1_deadline_refinement,
+                           'gaLotDeliveryRepair': args.ga_lot_delivery_repair,
                            'gaMonthEndBaselineBudget': args.ga_month_end_baseline_budget}
                 if args.no_ga_cp_start_refinement:
                     options['gaCpStartRefinement'] = False

@@ -91,7 +91,8 @@
       var secondRound = opt.cpCrossPlatformSecondRound;
       var merge = opt.cpSameMachineMerge;
       var deadline = opt.cp1DeadlineRefinement;
-      var originalPlan = (cpStart && cpStart.selected) || [exchange, secondRound, merge, deadline].some(function (stage) {
+      var deliveryRepair = opt.lotDeliveryRepair;
+      var originalPlan = (cpStart && cpStart.selected) || [exchange, secondRound, merge, deadline, deliveryRepair].some(function (stage) {
         return stage && stage.applied;
       }) ? '基准方案 · ' : '';
       html += '<div class="note-card">已比较 '+num(opt.evaluations)+' 个候选排程。原方案 → 选中方案：最低产品达成率 '+pct(opt.baseline.minProductRate,1)+' → '+pct(opt.selected.minProductRate,1)+'；月内完成 '+num(opt.baseline.completedWafers)+' → '+num(opt.selected.completedWafers)+' wafer' +
@@ -103,7 +104,8 @@
         'cp-cross-platform-exchange': '跨机型联合移机',
         'cp-cross-platform-second-round': '第二轮跨机型联合移机',
         'cp-same-machine-merge': '同机同配方同针卡跨段合并',
-        'cp1-deadline-refinement': 'CP1 最晚完工试排'
+        'cp1-deadline-refinement': 'CP1 最晚完工试排',
+        'lot-delivery-bottleneck-repair': '欠产批工序瓶颈联合修复'
       }[opt.selectedPlanStage];
       if (selectedStage) html += '<div class="note-card">最终采用至 ' + esc(selectedStage) + '。</div>';
       if (opt.deliveryComparison) html += deliveryComparison(opt.deliveryComparison, opt.selectedTrial);
@@ -164,6 +166,7 @@
       html += cpGraphStage('第二轮跨机型联合移机', secondRound);
       html += cpGraphStage('同机同配方同针卡跨段合并', merge);
       html += cpGraphStage('CP1 最晚完工试排', deadline);
+      html += cpGraphStage('欠产批工序瓶颈联合修复', deliveryRepair);
       if (opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
         html += '<div class="note-card">月末交付沿用常规 GA 的全部候选。分配预算时的领先方案尚无已验收的定向产品微调。</div>';
       }
@@ -194,6 +197,8 @@
       'graph-budget-exhausted': '工序图规模超过本阶段预算',
       'no-eligible-transfers': '没有合格的转移动作',
       'no-eligible-edit': '没有合格的试排动作',
+      'no-late-lots': '所有已排批次均在统计月内完成',
+      'no-protected-delivery-gain': '试排未能在保护条件内增加月内出片',
       'no-protected-improvement': '试排没有通过保护条件并改善结果',
       'final-audit-failed': '最终硬约束复核未通过'
     };
@@ -206,7 +211,10 @@
         ' 次，全程换线 ' + num(stage.before.wholeScheduleChangeovers) + ' → ' +
         num(stage.after.wholeScheduleChangeovers) + ' 次。';
     }
-    var chosen = stage.move && (stage.move.moved || (stage.move.lotId ? [{lot: stage.move.lotId, step: 'CP1'}] : []));
+    var chosen = stage.move && (stage.move.moved || (stage.move.adjustments || []).map(function (row) {
+      return {lot: row.lotId, step: row.step};
+    }));
+    if (chosen && !chosen.length && stage.move.lotId) chosen = [{lot: stage.move.lotId, step: 'CP1'}];
     if (!chosen && stage.movedOperations) {
       chosen = stage.movedOperations.map(function (row) { return {lot: row.lotId, step: row.step}; });
     }
