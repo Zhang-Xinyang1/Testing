@@ -253,3 +253,25 @@ test('the diagnostic export preserves every counted event and MPS actual source'
   assert.equal(parsed.productStats[0].actualRecords[0].id, 'source-row');
   assert.equal(parsed.productStats[0].actual, 0);
 });
+
+test('the MPS view shows the extra CP trial and the changeovers of the returned plan', () => {
+  const env = environment(), app = env.app, view = {};
+  app.$ = selector => selector === '#view-mps' ? view : null;
+  app.state.data = {meta: {}, lots: [], mps: []};
+  const baseline = {minProductRate: 0.7, completedWafers: 200, changeovers: 6};
+  const trial = {extraDecodes: 1, selected: true, machineType: '<T>', runtimeMs: 4500,
+    comparison: {referenceChangeovers: 5, candidateChangeovers: 4,
+      referenceWholeScheduleChangeovers: 9, candidateWholeScheduleChangeovers: 8}};
+  app.state.result = {
+    options: {strategy: 'attainment'}, lots: [], metrics: {minProductRate: 0.7, meanProductRate: 0.8},
+    optimization: {evaluations: 16, baseline, selected: {...baseline, changeovers: 4}, cpStartRefinement: trial}
+  };
+  vm.runInContext(env.read('mps.js'), env.context);
+  app.renderMps();
+  assert.match(view.innerHTML, /CP 首工序定向试排 · &lt;T&gt; · 1 次额外完整排程 · 耗时 4.50 秒/);
+  assert.match(view.innerHTML, /已采用，月内换线 5 → 4 次，全排程换线 9 → 8 次/);
+  trial.selected = false;
+  trial.rejection = 'schedule-ended-later';
+  app.renderMps();
+  assert.match(view.innerHTML, /保留原方案，完工或资源占用延后/);
+});

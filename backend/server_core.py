@@ -17,7 +17,7 @@ PRODUCTION_DEFAULTS = os.path.join(ROOT, 'config', 'production-defaults.json')
 PRODUCTION_OPTIONS = {
     'algorithm': 'ga', 'seed': 73129, 'evaluationBudget': 16, 'gaDualReference': True,
     'gaMonthEndRefinement': True, 'gaMonthEndCrossPolicy': True, 'gaMonthEndPolish': True,
-    'gaCpReassignment': True, 'gaCpBlocks': True,
+    'gaCpReassignment': True, 'gaCpBlocks': True, 'gaCpStartRefinement': True,
 }
 
 

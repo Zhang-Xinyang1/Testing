@@ -86,6 +86,8 @@
     html += '<div class="note-card">优化目标：产品 MPS 达成率均衡。最低产品达成率 '+pct(r.metrics.minProductRate,1)+'，产品达成率平均 '+pct(r.metrics.meanProductRate,1)+'。全厂总量达成率与产品均衡指标分别展示。</div>';
     if (r.optimization && r.optimization.selected) {
       var opt = r.optimization;
+      var cpStart = opt.cpStartRefinement;
+      var originalPlan = cpStart && cpStart.selected ? '基准方案 · ' : '';
       html += '<div class="note-card">已比较 '+num(opt.evaluations)+' 个候选排程。原方案 → 选中方案：最低产品达成率 '+pct(opt.baseline.minProductRate,1)+' → '+pct(opt.selected.minProductRate,1)+'；月内完成 '+num(opt.baseline.completedWafers)+' → '+num(opt.selected.completedWafers)+' wafer' +
         (Number.isFinite(opt.selected.changeovers) ? ' · 月内换线 '+num(opt.baseline.changeovers)+' → '+num(opt.selected.changeovers)+' 次' : '') +
         '。优先保障 MPS 达成，再比较换线次数。</div>';
@@ -95,9 +97,9 @@
       if (opt.cpReassignment && opt.cpReassignment.applied) {
         var cp = opt.cpReassignment;
         var graph = opt.cpGraphEvaluations;
-        html += '<div class="note-card">CP 局部重排 · 选解时评估 ' + num(graph.candidates) +
+        html += '<div class="note-card">' + originalPlan + 'CP 局部重排 · 选解时评估 ' + num(graph.candidates) +
           ' 份工序排序 · 诊断回放评估 ' + num(graph.diagnosticReplay) +
-          ' 份 · 最终采用 ' + num(cp.acceptedMoves) + ' 次调整 · 月内少 ' + num(cp.monthlySavings) +
+          ' 份 · 采用 ' + num(cp.acceptedMoves) + ' 次调整 · 月内少 ' + num(cp.monthlySavings) +
           ' 次换线 · 全排程少 ' + num(cp.wholeScheduleSavings) + ' 次 · 回放局部计算 ' +
           cp.runtimeMs.toFixed(1) + ' ms。</div>';
       }
@@ -108,7 +110,7 @@
           var reason = blocks.skipReason === 'unresolved-wip' ? '有在制记录无法关联到已核验的资源和占用时间' : '没有可完整重算的 Lot 路线';
           html += '<div class="note-card">CP 同配方同针卡成组重排保留原方案。' + reason + '。</div>';
         } else {
-          html += '<div class="note-card">CP 同配方同针卡成组重排 · 评估 ' + num(blocks.graphEvaluations) +
+          html += '<div class="note-card">' + originalPlan + 'CP 同配方同针卡成组重排 · 评估 ' + num(blocks.graphEvaluations) +
             ' 份工序排序 · 采用 ' + num(blocks.acceptedMoves) + ' 次移动 · 月内换线 ' +
             num(blocks.before.changeovers) + ' → ' + num(blocks.after.changeovers) + ' 次 · 全排程换线 ' +
             num(blocks.before.wholeScheduleChangeovers) + ' → ' + num(blocks.after.wholeScheduleChangeovers) +
@@ -117,6 +119,23 @@
               (wip.frozenCpMachines.length ? ' 保留 ' + num(wip.frozenCpMachines.length) + ' 台存在后续或边界重叠在制占用的 CP 原安排。' : '') +
               ' 保留 ' + num(wip.bake.length) + ' 个 BAKE 在制 Lot 的腔体占用。' : '') + '</div>';
         }
+      }
+      if (cpStart && cpStart.extraDecodes) {
+        var check = cpStart.comparison;
+        var rejection = {
+          'delivery-decreased': '存在产品或总量减产',
+          'unscheduled-lots-increased': '未排 Lot 增加',
+          'monthly-changeovers-increased': '月内换线增加',
+          'whole-schedule-changeovers-increased': '全排程换线增加',
+          'schedule-ended-later': '完工或资源占用延后',
+          'hard-constraint-violation': '硬约束复核未通过',
+          'no-improvement': '月出片和换线持平'
+        };
+        html += '<div class="note-card">CP 首工序定向试排 · ' + esc(cpStart.machineType) + ' · ' +
+          num(cpStart.extraDecodes) + ' 次额外完整排程 · 耗时 ' + (cpStart.runtimeMs / 1000).toFixed(2) + ' 秒 · ' +
+          (cpStart.selected ? '已采用，月内换线 ' + num(check.referenceChangeovers) + ' → ' + num(check.candidateChangeovers) +
+            ' 次，全排程换线 ' + num(check.referenceWholeScheduleChangeovers) + ' → ' + num(check.candidateWholeScheduleChangeovers) + ' 次。' :
+            '保留原方案，' + esc(rejection[cpStart.rejection] || '未达到验收条件') + '。') + '</div>';
       }
       if (opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
         html += '<div class="note-card">月末交付沿用常规 GA 的全部候选。分配预算时的领先方案尚无已验收的定向产品微调。</div>';

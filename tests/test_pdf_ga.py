@@ -1,11 +1,13 @@
 import copy
 import json
 import unittest
+from unittest.mock import Mock, patch
 
 from test_scheduler import fixture
 from changeovers import CHANGE_TYPES, diagnostic_export, temperature_code, transition
 from diagnostics import inspect_run
-from scheduler import HOUR, MIN, _dispatch_key, input_fingerprint, run, simulate, utilization_record
+from optimizer import _cp_start_rejection, _cp_start_targets, _try_cp_start_refinement
+from scheduler import HOUR, MIN, _dispatch_key, input_fingerprint, parse_date, run, simulate, utilization_record
 from server_core import validate_schedule
 
 
@@ -18,6 +20,93 @@ def single_machine_case(count=2):
     data['eqp'][0]['recipe'] = 'R'
     data['flows']['P'] = [['CP1', 'R', 10], ['BAKE', '210C24H', None], ['CP2', 'R', 20]]
     return data
+
+
+class CpStartRefinementTests(unittest.TestCase):
+    def setUp(self):
+        start = parse_date('2026-09-01')
+        cutoff = start + 24 * HOUR
+        self.reference = {
+            'start': start, 'monthEnd': cutoff, 'horizonEnd': cutoff + 48 * HOUR,
+            'wip': [], 'machines': [], 'batches': [], 'cpTasks': [], 'lots': [],
+            'productStats': [{'ppn': 'P', 'predicted': 20, 'mps': 150}],
+            'metrics': {'completedWafers': 20, 'unscheduledLots': 0, 'changeovers': 2},
+        }
+        for row, (machine_type, quantity, hours, queued) in enumerate([
+                ('T', 2, 1, False), ('T', 20, 3, True), ('T', 20, 4, True), ('T', 20, 5, True),
+                ('T', 20, 6, True), ('U', 25, 1, True), ('U', 25, 2, True),
+        ]):
+            begin = cutoff + HOUR if queued else start
+            task = {'kind': 'cp', 'step': 'CP1', 'type': machine_type, 'opIndex': 0,
+                    'blockStart': begin, 'start': begin, 'end': begin + hours * HOUR}
+            key = str(row)
+            self.reference['cpTasks'].append(task)
+            self.reference['lots'].append({'id': key, 'key': key, 'prod': 'P', 'wafer': quantity,
+                                           'complete': cutoff + (10 + hours) * HOUR, 'routeTasks': [task],
+                                           'release': '2026-09-01T01:00' if row > 0 else '2026-09-01'})
+
+    def test_selects_backlogged_type_and_credits_four_short_late_routes_once(self):
+        machine_type, wafers, targets = _cp_start_targets(self.reference)
+        self.assertEqual((machine_type, wafers), ('T', 80))
+        self.assertEqual([lot['id'] for lot, _ in targets], ['0', '1', '2', '3'])
+        alternate = copy.deepcopy(self.reference)
+        alternate['metrics']['changeovers'] = 1
+        decode = Mock(return_value=alternate)
+        parent = {'operationBias': {('0', 0): -0.25, ('7', 0): 0.5}}
+        with patch('diagnostics.inspect_run', return_value=([], None)):
+            selected, report, policy = _try_cp_start_refinement({}, {}, self.reference, parent, 16, decode)
+        decode.assert_called_once()
+        self.assertEqual(decode.call_args.args[2]['operationBias'], {
+            ('0', 0): -0.5, ('1', 0): -0.25, ('2', 0): -0.25, ('3', 0): -0.25, ('7', 0): 0.5})
+        self.assertEqual(parent['operationBias'], {('0', 0): -0.25, ('7', 0): 0.5})
+        self.assertEqual(policy, decode.call_args.args[2])
+        self.assertIs(selected, alternate)
+        self.assertEqual((report['extraDecodes'], report['selected'], report['hardViolations']), (1, True, []))
+
+    def test_violating_candidate_keeps_reference_and_skip_conditions_do_not_decode(self):
+        def lower_changeovers(data, options, policy):
+            alternate = copy.deepcopy(self.reference)
+            alternate['metrics']['changeovers'] -= 1
+            return alternate
+
+        decode = Mock(side_effect=lower_changeovers)
+        with patch('diagnostics.inspect_run', return_value=([{'code': 'R01'}], None)):
+            selected, report, _ = _try_cp_start_refinement({}, {}, self.reference, {}, 16, decode)
+        self.assertIs(selected, self.reference)
+        self.assertEqual(report['rejection'], 'hard-constraint-violation')
+        decode.reset_mock()
+        for reason in ('wip', 'single-release', 'no-cp1-backlog'):
+            reference = copy.deepcopy(self.reference)
+            if reason == 'wip':
+                reference['wip'] = [{'lotId': 'W'}]
+            elif reason == 'single-release':
+                for lot in reference['lots']:
+                    lot['release'] = '2026-09-01'
+            else:
+                reference['productStats'][0]['predicted'] = 150
+            selected, report, _ = _try_cp_start_refinement({}, {}, reference, {}, 16, decode)
+            self.assertIs(selected, reference)
+            self.assertEqual((report['skipReason'], report['extraDecodes']), (reason, 0))
+        decode.assert_not_called()
+
+    def test_each_acceptance_guard_can_reject_independently(self):
+        valid = {'decreasedProducts': 0, 'referenceWafers': 100, 'candidateWafers': 100,
+                 'referenceUnscheduledLots': 0, 'candidateUnscheduledLots': 0,
+                 'referenceChangeovers': 10, 'candidateChangeovers': 9,
+                 'referenceWholeScheduleChangeovers': 14, 'candidateWholeScheduleChangeovers': 13,
+                 'referenceEnds': {'lastLotEnd': 9, 'lastResourceEnd': 11, 'horizonEnd': 11},
+                 'candidateEnds': {'lastLotEnd': 9, 'lastResourceEnd': 11, 'horizonEnd': 11}}
+        self.assertIsNone(_cp_start_rejection(valid))
+        for update, reason in [({'decreasedProducts': 1}, 'delivery-decreased'),
+                               ({'candidateWafers': 99}, 'delivery-decreased'),
+                               ({'candidateUnscheduledLots': 1}, 'unscheduled-lots-increased'),
+                               ({'candidateChangeovers': 11}, 'monthly-changeovers-increased'),
+                               ({'candidateWholeScheduleChangeovers': 15}, 'whole-schedule-changeovers-increased'),
+                               ({'candidateEnds': {'lastLotEnd': 10}}, 'schedule-ended-later'),
+                               ({'candidateEnds': {'lastResourceEnd': 12}}, 'schedule-ended-later'),
+                               ({'candidateChangeovers': 10, 'candidateWholeScheduleChangeovers': 14}, 'no-improvement')]:
+            with self.subTest(reason=reason, update=update):
+                self.assertEqual(_cp_start_rejection(dict(valid, **update)), reason)
 
 
 class PdfRulesTests(unittest.TestCase):

@@ -6,7 +6,8 @@ No move edits task timestamps or bypasses resource/route constraints.
 """
 import copy
 import math
-from collections import Counter
+import time
+from collections import Counter, defaultdict
 
 from changeovers import machine_changeovers
 from genetic import evolve, schedule_feedback
@@ -217,6 +218,99 @@ def _delivery_rejection(comparison):
     return None
 
 
+def _cp_start_targets(reference):
+    cutoff = reference['monthEnd']
+    short = {row['ppn'] for row in reference['productStats'] if row['predicted'] < row['mps']}
+    queued = Counter()
+    late = defaultdict(list)
+    for lot in reference['lots']:
+        complete = lot['complete']
+        if lot['prod'] not in short or complete is None or not math.isfinite(complete) or complete < cutoff:
+            continue
+        first = next((task for task in lot['routeTasks'] if task.get('kind') == 'cp'), None)
+        if not first or first['step'] != 'CP1':
+            continue
+        machine_type = first['type']
+        late[machine_type].append((lot, first))
+        if first['blockStart'] >= cutoff:
+            queued[machine_type] += lot['wafer']
+    if not queued:
+        return None, 0, []
+    machine_type = min(queued, key=lambda key: (-queued[key], key))
+    # Use the queue to find the constrained type, then rank its late lots by route work.
+    targets = sorted(late[machine_type], key=lambda pair: (
+        sum(task['end'] - task['start'] for task in pair[0]['routeTasks']), pair[0]['complete']))[:4]
+    return machine_type, queued[machine_type], targets
+
+
+def _schedule_ends(result):
+    last_lot = max([result['start']] + [lot['complete'] for lot in result['lots']
+                                       if lot['complete'] is not None and math.isfinite(lot['complete'])])
+    last_resource = max([result['start']] + [task['end'] for task in result['cpTasks']]
+                        + [batch['end'] for batch in result['batches']])
+    return {'lastLotEnd': last_lot, 'lastResourceEnd': last_resource, 'horizonEnd': result['horizonEnd']}
+
+
+def _cp_start_rejection(comparison):
+    if comparison['decreasedProducts'] or comparison['candidateWafers'] < comparison['referenceWafers']:
+        return 'delivery-decreased'
+    if comparison['candidateUnscheduledLots'] > comparison['referenceUnscheduledLots']:
+        return 'unscheduled-lots-increased'
+    if comparison['candidateChangeovers'] > comparison['referenceChangeovers']:
+        return 'monthly-changeovers-increased'
+    if comparison['candidateWholeScheduleChangeovers'] > comparison['referenceWholeScheduleChangeovers']:
+        return 'whole-schedule-changeovers-increased'
+    if any(value > comparison['referenceEnds'][key] for key, value in comparison['candidateEnds'].items()):
+        return 'schedule-ended-later'
+    if (comparison['candidateWafers'] == comparison['referenceWafers'] and
+            comparison['candidateChangeovers'] == comparison['referenceChangeovers'] and
+            comparison['candidateWholeScheduleChangeovers'] == comparison['referenceWholeScheduleChangeovers']):
+        return 'no-improvement'
+    return None
+
+
+def _try_cp_start_refinement(data, options, reference, parent, reference_trial, simulate):
+    report = {'extraDecodes': 0, 'runtimeMs': 0, 'selected': False}
+    if reference['wip']:
+        return reference, dict(report, skipReason='wip'), parent
+    if not _has_staggered_releases(reference['start'], (lot['release'] for lot in reference['lots'])):
+        return reference, dict(report, skipReason='single-release'), parent
+    if parent is None:
+        return reference, dict(report, skipReason='no-dispatch-policy'), parent
+    machine_type, queued_wafers, targets = _cp_start_targets(reference)
+    if not targets:
+        return reference, dict(report, skipReason='no-cp1-backlog'), parent
+
+    started = time.perf_counter()
+    bias = dict(parent.get('operationBias', {}))
+    adjustments = []
+    for lot, task in targets:
+        key = lot['key'], task['opIndex']
+        reference_bias = bias.get(key)
+        bias[key] = (reference_bias or 0) - 0.25
+        adjustments.append({'lotKey': lot['key'], 'lotId': lot['id'], 'ppn': lot['prod'], 'step': task['step'],
+                            'opIndex': task['opIndex'], 'referenceOperationBias': reference_bias, 'operationBias': bias[key]})
+    candidate_policy = dict(parent, operationBias=bias)
+    alternate = simulate(data, options, candidate_policy)
+    comparison = _compare_delivery(reference, alternate, reference_trial, 'cp-start-refinement')
+    comparison.update(referenceEnds=_schedule_ends(reference), candidateEnds=_schedule_ends(alternate))
+    rejected = _cp_start_rejection(comparison)
+    violations = None
+    if rejected is None:
+        from diagnostics import inspect_run
+
+        findings, _ = inspect_run({'input': data, 'result': alternate})
+        violations = [finding for finding in findings if finding['code'].startswith('R')]
+        if violations:
+            rejected = 'hard-constraint-violation'
+    report.update(extraDecodes=1, runtimeMs=round((time.perf_counter() - started) * 1000, 2),
+                  selected=rejected is None, rejection=rejected, machineType=machine_type,
+                  waitingWafersAtCutoff=queued_wafers, targetOperations=adjustments, comparison=comparison,
+                  hardViolations=violations, cpReassignment=alternate.pop('cpReassignment', None),
+                  cpBlockReassignment=alternate.pop('cpBlockReassignment', None))
+    return (alternate, report, candidate_policy) if rejected is None else (reference, report, parent)
+
+
 def search_schedules(data, options, windows, simulate):
     algorithm = options.get('algorithm', 'ga')
     if algorithm not in ('greedy', 'search', 'ga'):
@@ -267,6 +361,9 @@ def search_schedules(data, options, windows, simulate):
         raise ValueError('gaMonthEndPolish 必须为布尔值')
     if algorithm == 'ga' and polish and (not cross_policy or budget < 16):
         raise ValueError('GA 双策略后试排须开启月末双策略，并分配至少 16 个候选')
+    cp_start_refinement = options.get('gaCpStartRefinement', polish and cp_blocks)
+    if type(cp_start_refinement) is not bool:
+        raise ValueError('gaCpStartRefinement 必须为布尔值')
     baseline_budget = options.get('gaMonthEndBaselineBudget')
     cross_policy_slots = 2 if cross_policy else 1
     month_end_slots = cross_policy_slots + int(polish)
@@ -545,9 +642,9 @@ def search_schedules(data, options, windows, simulate):
                                   ('completedWafers', 'minProductRate', 'changeovers', 'setupMinutes')}
     reassign = (algorithm == 'ga' and cp_reassignment and
                 month_end_comparison is not None and month_end_comparison['selected'])
-    selected = simulate(data, dict(options, bakeWindowHours=best_window, explainChanges=True,
-                                   _reassignCpAfterDecode=reassign,
-                                   _reassignCpBlocksAfterDecode=algorithm == 'ga' and cp_blocks), best_policy)
+    replay_options = dict(options, bakeWindowHours=best_window, explainChanges=True,
+                          _reassignCpAfterDecode=reassign, _reassignCpBlocksAfterDecode=algorithm == 'ga' and cp_blocks)
+    selected = simulate(data, replay_options, best_policy)
     selected_score = objective(selected)
     reassignment = selected.pop('cpReassignment', None)
     block_reassignment = selected.pop('cpBlockReassignment', None)
@@ -574,14 +671,19 @@ def search_schedules(data, options, windows, simulate):
             raise AssertionError('CP 局部重排与交付或换线统计不一致')
     elif selected_score != best_score or selected['productStats'] != best['productStats']:
         raise AssertionError('诊断回放与所选候选评分不一致')
-    parameters = copy.deepcopy(best_policy)
+    cp_start_report = None
+    selected_policy = best_policy
+    if algorithm == 'ga' and cp_start_refinement:
+        selected, cp_start_report, selected_policy = _try_cp_start_refinement(
+            data, replay_options, selected, best_policy, best_trial, simulate)
+    parameters = copy.deepcopy(selected_policy)
     for keyed_parameter in ('operationBias', 'monthEndRouteTailMs'):
         if parameters and keyed_parameter in parameters:
             parameters[keyed_parameter] = [[*key, value] for key, value in parameters[keyed_parameter].items()]
     best = selected
     best['trials'] = trials
     best['optimization'] = {
-        'algorithm': algorithm, 'version': 10,
+        'algorithm': algorithm, 'version': 11,
         'gaDeliveryProtection': protect_delivery if algorithm == 'ga' else None,
         'gaDualReference': dual_reference if algorithm == 'ga' else None,
         'deliveryComparison': delivery_comparison,
@@ -600,12 +702,16 @@ def search_schedules(data, options, windows, simulate):
             'diagnosticReplay': reassignment['graphEvaluations'] if reassignment else 0,
         },
         'gaRefinement': refine if algorithm == 'ga' else None,
+        'gaCpStartRefinement': cp_start_refinement if algorithm == 'ga' else None,
+        'cpStartRefinement': cp_start_report,
         'objective': 'leximin-attainment, wafers, scheduled-lots, changeovers, preparation-time, makespan',
         'evaluations': len(trials), 'decodes': len(trials) + 1, 'evaluationBudget': budget,
+        'totalDecodes': len(trials) + 1 + (cp_start_report['extraDecodes'] if cp_start_report else 0),
         'localSearchBudget': iterations if algorithm == 'search' else None,
         'seed': seed if algorithm == 'ga' else None, 'populationSize': population if algorithm == 'ga' else None,
         'convergence': convergence, 'selectedTrial': best_trial,
-        'selectedPolicy': best_policy['name'] if best_policy else 'legacy',
+        'selectedPlanStage': 'cp-start-refinement' if cp_start_report and cp_start_report['selected'] else 'diagnostic-replay',
+        'selectedPolicy': selected_policy['name'] if selected_policy else 'legacy',
         'selectedPolicyParameters': parameters,
         'baseline': baseline, 'selected': summary(best),
         'globalOptimalityProven': False,
