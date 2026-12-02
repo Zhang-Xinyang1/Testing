@@ -131,11 +131,14 @@ class ExactSchedulerTest(unittest.TestCase):
         closed = parse_date(START) + 28 * HOUR
         self.assertEqual(solved['rank'], (2, 0, 0, -closed, -closed))
         self.assertEqual(solved['bakeOccupiedEndCandidates'], 0)
+        self.assertEqual(solved['bakeOccupiedEndMaxLagTicks'], 0)
         data['flows']['A'][1][2] = 40
         solved = self.run_case(data)
         self.assertEqual(solved['bakeOccupiedEndCandidates'], 1)
         self.assertEqual(solved['rank'][4], -closed)
         self.assertGreater(solved['rank'][3], solved['rank'][4])
+        maximum_lag_us = solved['bakeOccupiedEndMaxLagTicks'] * solved['modelTimeQuantumUs']
+        self.assertEqual(maximum_lag_us, 40 * MIN * 1000)
 
     def test_equal_release_lot_order_preserves_the_complete_root_optimum(self):
         data = data_for({'A': [['CP1', 'R', 15], ['BAKE', '210C24H', 24]]},

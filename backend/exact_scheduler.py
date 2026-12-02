@@ -194,18 +194,19 @@ def _operation_duration(lot, step, amount):
 
 
 def _undominated_bake_ends(ctx, routes, grid):
-    # A batch's release plus cooldown can exceed the last lot only if its
-    # member route can finish before that cooldown ends.
-    result = []
+    """Return BAKE cooling ends that can exceed the last lot and their maximum lag."""
+    cooldown = grid.duration(COOLDOWN)
+    result, lag = [], 0
     for lot in ctx['lots']:
         tail = 0
         for op in reversed(routes.get(lot['key'], ())):
-            if tail >= COOLDOWN:
+            if tail >= cooldown:
                 break
             if op.step == 'BAKE':
-                result.append(op.end + grid.duration(COOLDOWN))
-            tail += _operation_duration(lot, op.step, op.minutes)
-    return result
+                result.append(op.end + cooldown)
+                lag = max(lag, cooldown - tail)
+            tail += grid.duration(_operation_duration(lot, op.step, op.minutes))
+    return result, lag
 
 
 def _time_domain(ctx, time_quantum_us=None, hint=None, cp_order_template=None, score_endpoints=()):
@@ -1190,8 +1191,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     finish = model.new_int_var(0, horizon, 'last_lot')
     occupied = model.new_int_var(0, horizon, 'occupied_through')
     model.add_max_equality(finish, [0, *(route[-1].end for route in routes.values())])
-    bake_end_candidates = _undominated_bake_ends(ctx, routes, grid)
+    bake_end_candidates, bake_end_lag = _undominated_bake_ends(ctx, routes, grid)
     model.add_max_equality(occupied, [finish, *bake_end_candidates])
+    if bake_end_lag:
+        model.add(occupied <= finish + bake_end_lag)
     wafers = sum(lot['wafer'] * monthly[lot['key']] for lot in ctx['lots'] if lot['key'] in monthly)
     primary_upper = sum(lot['wafer'] for lot in ctx['lots'] if lot['key'] in routes
                         and routes[lot['key']][-1].end.proto.domain[0] < grid.at(ctx['monthEnd']))
@@ -1246,6 +1249,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                       monthlyChangeoverCap=monthly_changeover_cap,
                       monthlyTypeCover=type_cover,
                       bakeOccupiedEndCandidates=len(bake_end_candidates),
+                      bakeOccupiedEndMaxLagTicks=bake_end_lag,
                       lotSymmetryGroups=len(lot_classes), lotOrderingRows=symmetry_rows,
                       monthlyWaferCardinalityCuts=cardinality_cuts,
                       capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
@@ -1358,6 +1362,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 bakeEncoding=bake_encoding,
                 bakePools=bake_stats,
                 bakeOccupiedEndCandidates=len(bake_end_candidates),
+                bakeOccupiedEndMaxLagTicks=bake_end_lag,
                 cardDominance=card_stats,
                 requestedSolverPresolve=solver_presolve,
                 lazyLinkRoundBudget=lazy_link_seconds,
