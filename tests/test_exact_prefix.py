@@ -45,7 +45,8 @@ class ExactPrefixTest(unittest.TestCase):
         self.assertEqual(lot['routeTasks'][-1]['start'], batch['release'])
         self.assertEqual(lot['complete'], batch['release'] + 7 * MIN)
         linked = solve_prefix(fixture, wall_seconds=8, cp_encoding='lazy', minimum_wafers=2,
-                              lazy_link_seconds=2, lazy_physical_arcs=True, monthly_windows=True)
+                              lazy_link_seconds=2, lazy_physical_arcs=True, monthly_windows=True, bake_encoding='sorted')
         self.assertEqual((linked['stage']['status'], linked['stage']['value'], linked['stage']['bound']),
                          ('FEASIBLE', 2, None))
         self.assertEqual(linked['timing']['monthlyWindows']['requiredMonthlyLots'], 1)
+        self.assertEqual(linked['prefix']['batches'][0]['end'], batch['end'])

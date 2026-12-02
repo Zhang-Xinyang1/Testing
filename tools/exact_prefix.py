@@ -68,6 +68,7 @@ def main():
     parser.add_argument('--wall-seconds', type=float, required=True)
     parser.add_argument('--time-quantum-us', type=int)
     parser.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='lazy')
+    parser.add_argument('--bake-encoding', choices=('pooled', 'sorted'), default='pooled')
     parser.add_argument('--lazy-physical-arcs', action='store_true')
     parser.add_argument('--lazy-link-seconds', type=float)
     parser.add_argument('--monthly-windows', action='store_true')
@@ -99,7 +100,8 @@ def main():
                               objective=args.objective, hint=hint, reference=reference, cp_encoding=args.cp_encoding,
                               time_quantum_us=args.time_quantum_us, progress=progress if args.progress_jsonl else None,
                               lazy_physical_arcs=args.lazy_physical_arcs, minimum_wafers=args.minimum_wafers,
-                              lazy_link_seconds=args.lazy_link_seconds, monthly_windows=args.monthly_windows)
+                              lazy_link_seconds=args.lazy_link_seconds, monthly_windows=args.monthly_windows,
+                              bake_encoding=args.bake_encoding)
     else:
         output = dict(prefix=None, stage=dict(status='NOT_RUN', objective=args.objective), timing={})
     output['timing']['wallSeconds'] = monotonic() - started

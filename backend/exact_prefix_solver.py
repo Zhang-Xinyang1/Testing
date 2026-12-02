@@ -8,6 +8,7 @@ from time import monotonic
 from ortools.sat.python import cp_model
 
 from exact_bake_pools import add_pooled_bake_resources
+from exact_bake_sorted import add_sorted_bake_resources
 from exact_calendar import add_flexible_calendars
 from exact_cp_resources import add_cp_resources
 from exact_lazy_cp import add_lazy_cp_resources
@@ -78,13 +79,16 @@ def _extract_prefix(ctx, routes, cp, bake, calendar, solver, grid):
 
 def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers', hint=None, reference=None,
                  time_quantum_us=None, cp_encoding='explicit', progress=None, lazy_physical_arcs=False,
-                 minimum_wafers=None, lazy_link_seconds=None, monthly_windows=False):
+                 minimum_wafers=None, lazy_link_seconds=None, monthly_windows=False, bake_encoding='pooled'):
     """Solve a primary maximum or strict production-rank challenge on an extendible prefix."""
     started = monotonic()
     if not isfinite(wall_seconds) or wall_seconds <= 0 or objective not in OBJECTIVES:
         raise ValueError('Invalid finite prefix budget or objective')
     if cp_encoding not in ('explicit', 'lazy') or (objective == 'monthlyChangeovers' and reference is None):
         raise ValueError('The monthly CP tier requires a complete reference schedule and a supported encoding')
+    bake_builders = {'pooled': add_pooled_bake_resources, 'sorted': add_sorted_bake_resources}
+    if bake_encoding not in bake_builders:
+        raise ValueError('Unsupported prefix BAKE encoding')
     if lazy_physical_arcs and cp_encoding != 'lazy':
         raise ValueError('Physical arcs require lazy CP encoding')
     if minimum_wafers is not None and (objective != 'completedWafers' or reference is not None
@@ -120,8 +124,8 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
         cp = add_cp_resources(model, cp_operations, ctx['machines'], data, grid.at, grid.duration,
                               grid.at(ctx['monthEnd']), hint=resource_hint, calendar_intervals=calendar.cp_intervals)
     calendar.bind_cp(cp)
-    bake = add_pooled_bake_resources(model, bake_operations, ctx['chambers'], grid.at, grid.duration,
-                                     domain.horizon, hint=resource_hint, calendar_intervals=calendar.bake_intervals)
+    bake = bake_builders[bake_encoding](model, bake_operations, ctx['chambers'], grid.at, grid.duration,
+                                        domain.horizon, hint=resource_hint, calendar_intervals=calendar.bake_intervals)
     wafers = sum(lot['wafer'] * monthly[lot['key']] for lot in ctx['lots'])
     prefix, target = {}, None
     required_wafers = minimum_wafers
@@ -148,7 +152,7 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
     stats = dict(variableCount=len(model.proto.variables), constraintCount=len(model.proto.constraints),
                  cpOperations=len(cp_operations), bakeOperations=len(bake_operations),
                  modelSeconds=monotonic() - started - model.hint_seconds, hintSeconds=model.hint_seconds,
-                 monthlyWindows=tightening)
+                 monthlyWindows=tightening, bakeEncoding=bake_encoding, bakePools=bake.pool_sizes)
     if progress is not None:
         progress(dict(stats, event='model', domain=asdict(domain), modelTimeQuantumUs=grid.quantum))
     remaining = wall_seconds - (monotonic() - started)
@@ -184,5 +188,5 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
                                cutoffMs=grid.absolute(domain.cutoff), horizonMs=grid.absolute(domain.horizon),
                                domain=asdict(domain), assumedPrefix=prefix, strictTarget=target,
                                minimumWafers=minimum_wafers, lazyLinkRoundBudget=lazy_link_seconds,
-                               cpEncoding=cp_encoding, lazyPhysicalArcs=lazy_physical_arcs,
+                               cpEncoding=cp_encoding, bakeEncoding=bake_encoding, lazyPhysicalArcs=lazy_physical_arcs,
                                timing=stats | dict(totalSeconds=monotonic() - started)))
