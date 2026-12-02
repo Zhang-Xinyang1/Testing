@@ -163,7 +163,8 @@ def classify(result, path, settings):
     if (result.get('mode') != 'full' or result.get('proofPartition') != path
             or result.get('allMonthly') != settings['allMonthly']
             or result.get('modelTimeQuantumUs') != settings['timeQuantumUs']
-            or result.get('cpEncoding', 'explicit') != settings.get('cpEncoding', 'explicit')):
+            or result.get('cpEncoding', 'explicit') != settings.get('cpEncoding', 'explicit')
+            or result.get('bakeEncoding', 'explicit') != settings.get('bakeEncoding', 'explicit')):
         return None
     challenge = result.get('strictImprovement')
     expected = settings['objective'] or 'completedWafers'
@@ -207,6 +208,7 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
                    '--workers', '1', '--time-quantum-us', str(settings['timeQuantumUs']),
                    '--capacity-cuts', settings['capacityCuts'], '--proof-partition', str(predicates),
                    '--cp-encoding', settings.get('cpEncoding', 'explicit'), '--record-model-digest',
+                   '--bake-encoding', settings.get('bakeEncoding', 'explicit'),
                    '--solver-presolve', settings.get('solverPresolve', 'auto'), '--progress-jsonl', str(events)]
         for item in ('options', 'hint'):
             if settings[item]:
@@ -263,7 +265,8 @@ def main():
     creation.add_argument('--time-quantum-us', type=int, required=True)
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
     creation.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='explicit')
-    creation.add_argument('--solver-presolve', choices=('auto', 'on', 'off'), default='auto')
+    creation.add_argument('--bake-encoding', choices=('explicit', 'pooled'), default='explicit')
+    creation.add_argument('--solver-presolve', choices=('auto', 'on', 'off', 'light'), default='auto')
     division = commands.add_parser('split')
     division.add_argument('node')
     division.add_argument('--decision', type=Path, required=True)
@@ -286,6 +289,7 @@ def main():
         settings = dict(input=identity(args.input), options=identity(args.options), hint=identity(args.hint),
                         objective=args.objective, allMonthly=args.all_monthly, timeQuantumUs=args.time_quantum_us,
                         capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding,
+                        bakeEncoding=args.bake_encoding,
                         solverPresolve=args.solver_presolve, code=source_identity())
         queue.mkdir(parents=True)
     elif not (queue / 'queue.sqlite3').is_file():

@@ -13,6 +13,7 @@ from ortools.sat.python import cp_model
 
 from borrow_rules import grace_evidence, observed_cp_task, observed_lots
 from changeovers import REFERENCE_MINUTES, temperature_code
+from exact_bake_pools import add_pooled_bake_resources
 from exact_bake_resources import add_bake_resources
 from exact_calendar import add_flexible_calendars
 from exact_capacity_cuts import add_cp_capacity_cuts
@@ -661,7 +662,7 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             else available * fractions[index] / sum(fractions[index:]))
         solver.parameters.num_workers = workers
         solver.parameters.random_seed = seed
-        if all_monthly and index == first_index and model.proto.solution_hint.vars:
+        if all_monthly and index == first_index and model.proto.solution_hint.vars and solver_presolve != 'light':
             # The incumbent can be missing only a few on-time Lots.
             # Give CP-SAT a repair attempt before unrestricted search.
             solver.parameters.repair_hint = True
@@ -672,6 +673,10 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             solver.parameters.cp_model_presolve = False
             solver.parameters.symmetry_level = 0
             solver.parameters.linearization_level = 0
+        elif solver_presolve == 'light':
+            solver.parameters.max_presolve_iterations = 1
+            solver.parameters.cp_model_probing_level = 0
+            solver.parameters.symmetry_level = 0
         started = monotonic()
         stage_budget = solver.parameters.max_time_in_seconds
         rounds = None
@@ -688,6 +693,8 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
                    branches=solver.num_branches, previousObjectivesProven=proven_prefix,
                    boundScope=scope, firstFeasibleSeconds=(witness.first_wall if rounds is None else None),
                    solverPresolve=solver.parameters.cp_model_presolve, solutionInfo=solver.solution_info())
+        if solver_presolve == 'light':
+            row['presolveMode'] = 'light'
         if rounds is not None:
             row.update(relaxationRounds=rounds, linkedCpArcs=lazy_cp.linked_arcs)
             if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -779,7 +786,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 neighborhood_flexible_calendar=False, all_monthly=False,
                 neighborhood_fill_on_time=False, cp_order_template=None,
                 partition=(), capacity_cut_mode='none', record_model_digest=False, cp_encoding='explicit',
-                cp_refinements=(), save_refinements=None, solver_presolve=None):
+                cp_refinements=(), save_refinements=None, solver_presolve=None, bake_encoding='explicit'):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -802,8 +809,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('按需加载 CP 前驱适用于无冗余工作量行的完整全月或严格改进模型')
     if (cp_refinements or save_refinements is not None) and cp_encoding != 'lazy':
         raise ValueError('CP 前驱补边档案只适用于按需加载模型')
-    if solver_presolve is not None and type(solver_presolve) is not bool:
-        raise ValueError('预处理选项须为布尔值')
+    if solver_presolve is not None and type(solver_presolve) is not bool and solver_presolve != 'light':
+        raise ValueError('无效的求解器预处理选项')
+    if bake_encoding not in ('explicit', 'pooled') or (bake_encoding == 'pooled' and mode != 'full'):
+        raise ValueError('同质炉腔池只适用于完整模型')
     if (neighborhood_window_hours is not None or group_neighborhood is not None
             or neighborhood_flexible_calendar or neighborhood_fill_on_time) and mode != 'neighborhood':
         raise ValueError('工序时间窗和机群改派只适用于精确邻域')
@@ -923,10 +932,17 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if group is not None:
         _require_group_moves(model, cp, ctx['machines'], group, group_minimum)
     cp_seconds = monotonic() - started - case_seconds
-    bake = add_bake_resources(model, bake_ops, ctx['chambers'], grid.at, grid.duration,
-                              horizon, hint=hint, lock_incumbent_batches=fixed,
-                              lock_incumbent_order=fixed_order,
-                              calendar_intervals=bake_intervals, movable_keys=bake_movable)
+    bake_stats = None
+    if bake_encoding == 'pooled':
+        bake = add_pooled_bake_resources(model, bake_ops, ctx['chambers'], grid.at, grid.duration,
+                                         horizon, hint=hint, calendar_intervals=bake_intervals)
+        bake_stats = dict(poolSizes=bake.pool_sizes, originalOptions=bake.original_options,
+                          pooledOptions=bake.pooled_options)
+    else:
+        bake = add_bake_resources(model, bake_ops, ctx['chambers'], grid.at, grid.duration,
+                                  horizon, hint=hint, lock_incumbent_batches=fixed,
+                                  lock_incumbent_order=fixed_order,
+                                  calendar_intervals=bake_intervals, movable_keys=bake_movable)
     bake_seconds = monotonic() - started - case_seconds - cp_seconds
     finish = model.new_int_var(0, horizon, 'last_lot')
     occupied = model.new_int_var(0, horizon, 'occupied_through')
@@ -965,7 +981,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                       variableCount=len(model.proto.variables),
                       constraintCount=len(model.proto.constraints),
                       activeVariables=active_vars, hintedVariables=hint_vars,
-                      capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None))
+                      capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
+                      bakePools=bake_stats))
     scope = {'full': 'all-production-decisions-with-preplaced-cancellation-status',
              'nominal-calendar': 'fixed-production-calendar',
              'fixed-order': 'fixed-assignments-batches-and-orders',
@@ -1039,6 +1056,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 allMonthly=all_monthly,
                 proofPartition=list(partition),
                 cpEncoding=cp_encoding,
+                bakeEncoding=bake_encoding,
+                bakePools=bake_stats,
                 requestedSolverPresolve=solver_presolve,
                 routeWindowOperations=len(route_bounds.timing_windows) if route_bounds is not None else 0,
                 routeInfeasibleLots=len(route_bounds.infeasible_lots) if route_bounds is not None else 0,

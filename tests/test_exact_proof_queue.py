@@ -81,8 +81,9 @@ class TestProofQueue(unittest.TestCase):
         self.assertTrue(snapshots)
         self.assertEqual([len(snapshot) for snapshot in snapshots], sorted(map(len, snapshots)))
         replay = solve_exact(fixture, wall_seconds=8, all_monthly=True, cp_encoding='lazy',
-                             cp_refinements=snapshots[-1])
+                             cp_refinements=snapshots[-1], bake_encoding='pooled', solver_presolve='light')
         self.assertEqual(replay['rank'], reference['rank'])
+        self.assertTrue(all(row['presolveMode'] == 'light' for row in replay['stages']))
         challenge = solve_exact(fixture, wall_seconds=8, hint=refined['schedule'], all_monthly=True,
                                 strict_improve='monthlyChangeovers', cp_encoding='lazy')
         self.assertEqual(challenge['stages'][0]['status'], 'INFEASIBLE')

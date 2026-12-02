@@ -63,7 +63,8 @@ def main():
     parser.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='explicit',
                         help='build all CP predecessor links or materialize them during full proof search')
     parser.add_argument('--cp-refinements', type=Path, help='read and update a CP predecessor refinement snapshot')
-    parser.add_argument('--solver-presolve', choices=('auto', 'on', 'off'), default='auto')
+    parser.add_argument('--bake-encoding', choices=('explicit', 'pooled'), default='explicit')
+    parser.add_argument('--solver-presolve', choices=('auto', 'on', 'off', 'light'), default='auto')
     parser.add_argument('--cp-order-template', type=Path,
                         help='optional JSON rows of lotKey, opIndex and proposed machine, card or order marker')
     parser.add_argument('--neighborhood-size', type=int, default=6)
@@ -186,7 +187,9 @@ def main():
                                cp_encoding=args.cp_encoding, progress=progress if args.progress_jsonl else None,
                                cp_refinements=refinements,
                                save_refinements=save_refinements if args.cp_refinements else None,
-                               solver_presolve={'auto': None, 'on': True, 'off': False}[args.solver_presolve])
+                               solver_presolve={'auto': None, 'on': True, 'off': False, 'light': 'light'}[
+                                   args.solver_presolve],
+                               bake_encoding=args.bake_encoding)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')
