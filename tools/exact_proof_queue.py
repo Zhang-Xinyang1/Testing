@@ -200,6 +200,8 @@ def classify(result, path, settings):
         return None
     if result.get('monthlyTypeCoverRegions', []) != settings.get('monthlyTypeCoverRegions', []):
         return None
+    if result.get('monthlyTypeCardCapacity', False) != settings.get('monthlyTypeCardCapacity', False):
+        return None
     challenge = result.get('strictImprovement')
     expected = 'monthlyChangeovers' if cap is not None else settings['objective'] or 'completedWafers'
     if settings['objective'] and (not challenge or challenge.get('objective') != expected):
@@ -248,6 +250,8 @@ def _proof_command(settings, predicates, result_path, events, wall_seconds):
             command.extend(('--monthly-changeover-cap', str(settings['monthlyChangeoverCap'])))
         for region in settings.get('monthlyTypeCoverRegions', ()):
             command.extend(('--monthly-type-region', ','.join(region)))
+        if settings.get('monthlyTypeCardCapacity'):
+            command.append('--monthly-type-card-capacity')
         if settings.get('compactCards'):
             command.append('--compact-cards')
     if settings.get('lotSymmetry'):
@@ -342,6 +346,7 @@ def main():
     creation.add_argument('--all-monthly', action='store_true')
     creation.add_argument('--monthly-changeover-cap', type=int)
     creation.add_argument('--monthly-type-region', action='append', default=[])
+    creation.add_argument('--monthly-type-card-capacity', action='store_true')
     creation.add_argument('--time-quantum-us', type=int, required=True)
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
     creation.add_argument('--cp-encoding', choices=('explicit', 'lazy', 'sorted'), default='explicit')
@@ -375,6 +380,8 @@ def main():
             parser.error('a monthly changeover cap requires a complete all-monthly model and no incumbent objective')
         if args.monthly_type_region and (args.monthly_changeover_cap is None or len(args.monthly_type_region) != 2):
             parser.error('exactly two type regions can strengthen a monthly changeover cap')
+        if args.monthly_type_card_capacity and not args.monthly_type_region:
+            parser.error('typed card capacity requires the full joint type-cover options')
         if args.model_domain == 'prefix' and (args.objective not in OBJECTIVES[:2] or args.all_monthly
                 or args.cp_encoding == 'sorted' or args.bake_encoding == 'explicit'
                 or args.compact_cards or args.capacity_cuts != 'none'
@@ -398,6 +405,7 @@ def main():
                         objective=args.objective, allMonthly=args.all_monthly, timeQuantumUs=args.time_quantum_us,
                         monthlyChangeoverCap=args.monthly_changeover_cap,
                         monthlyTypeCoverRegions=[item.split(',') for item in args.monthly_type_region],
+                        monthlyTypeCardCapacity=args.monthly_type_card_capacity,
                         modelDomain=args.model_domain, prefixMonthlyWindows=args.prefix_monthly_windows,
                         prefixCompletionSeconds=args.prefix_completion_seconds,
                         capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding,

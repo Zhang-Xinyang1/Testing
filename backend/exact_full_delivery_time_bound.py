@@ -19,6 +19,8 @@ SOURCE_PATHS = ('tools/exact_time_bound.py', 'backend/exact_full_delivery_time_b
                 'backend/exact_changeover_bound.py', 'backend/scheduler.py', 'backend/input_rules.py',
                 'backend/platforms.py', 'backend/changeovers.py', 'backend/diagnostics.py',
                 'backend/borrow_rules.py')
+TYPED_CARD_SOURCE_PATHS = SOURCE_PATHS + ('backend/exact_typed_card_cover.py',
+                                         'backend/exact_weighted_changeover_bound.py')
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -215,7 +217,20 @@ def _card_families(data, forced_recipes):
         yield cards
 
 
-def full_delivery_time_bound(data, *, types, cutoff_ms, options=None, grace_window='expanded'):
+def _typed_mounts(data, machines, selected, types, origin, cutoff):
+    from exact_typed_card_cover import minimum_card_mount, type_card_requirements
+
+    result = {}
+    for kind in types:
+        indices = {index for index in selected if machines[index]['type'] == kind}
+        _, cards, _, known = _carry_states(data, {machines[index]['id'] for index in indices}, origin, cutoff)
+        forced, _ = _forced_routes(data, machines, sum(1 << index for index in indices))
+        requirements, costs = type_card_requirements(data, (kind,), {0: cards}, 0 if known else 1)
+        result[kind] = minimum_card_mount(requirements[0], costs, forced)
+    return result
+
+
+def full_delivery_time_bound(data, *, types, cutoff_ms, options=None, grace_window='expanded', typed_card_cover=False):
     """Exclude a cutoff when obligatory CP work exceeds usable group capacity.
 
     A schedule delivering all scorable lots by the cutoff must perform the
@@ -251,7 +266,9 @@ def full_delivery_time_bound(data, *, types, cutoff_ms, options=None, grace_wind
         raise ValueError('Card mounting durations must be nonnegative')
     mounts = [min(floor(_duration(card_delays.get(card, REFERENCE_MINUTES), MIN)) for card in family)
               for family in _card_families(data, forced) if card_known and not cards.intersection(family)]
-    pure, card_prep = sum(forced.values()), sum(mounts)
+    pure, legacy_card_prep = sum(forced.values()), sum(mounts)
+    typed = _typed_mounts(data, machines, selected, types, origin, cutoff_ms) if typed_card_cover else {}
+    card_prep = max(legacy_card_prep, sum(typed.values()))
     required = pure + recipe_prep + card_prep
     calendar = _region_calendar(data, options or {}, ids, origin, cutoff_ms)
     # Production diagnostics compare the claimed grace anchor with the
@@ -261,7 +278,7 @@ def full_delivery_time_bound(data, *, types, cutoff_ms, options=None, grace_wind
     excluded = shortage > 0
     lower = ({objective: {'strictlyAfterMs': cutoff_ms} for objective in ('lastLot', 'occupiedThrough')}
              if excluded else {})
-    return dict(method=METHOD, scope=SCOPE, inputSha256=input_fingerprint(data),
+    result = dict(method=METHOD, scope=SCOPE, inputSha256=input_fingerprint(data),
                 status='CUTOFF_EXCLUDED' if excluded else 'INCONCLUSIVE', requiredMonthlyWafers=wafers,
                 types=types, machineCount=len(ids), cutoffMs=cutoff_ms, originMs=origin, monthEndMs=month_end,
                 graceWindow=grace_window, usedCapacityUpperMs=calendar[capacity_field],
@@ -270,3 +287,6 @@ def full_delivery_time_bound(data, *, types, cutoff_ms, options=None, grace_wind
                 requiredRecipePreparationMs=recipe_prep, forcedCardComponents=len(mounts),
                 requiredCardMountingMs=card_prep, mandatoryWorkMs=required, capacity=calendar,
                 shortageMs=shortage, lowerBounds=lower)
+    if typed_card_cover:
+        result.update(typedCardCover=True, legacyCardMountingMs=legacy_card_prep, typedCardMountingMs=typed)
+    return result

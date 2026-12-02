@@ -299,10 +299,10 @@ def recalculate_changeover_bound(data, evidence):
 def recalculate_time_bound(domain, evidence):
     if not evidence:
         return []
-    from exact_full_delivery_time_bound import (METHOD, SCOPE, SOURCE_PATHS, full_delivery_time_bound,
-                                                integer_timestamp)
+    from exact_full_delivery_time_bound import (METHOD, SCOPE, SOURCE_PATHS, TYPED_CARD_SOURCE_PATHS,
+                                                full_delivery_time_bound, integer_timestamp)
 
-    current_sources = {path: file_sha256(ROOT / path) for path in SOURCE_PATHS}
+    sources = {path: file_sha256(ROOT / path) for path in TYPED_CARD_SOURCE_PATHS}
     reports = []
     for recorded, provenance in evidence:
         report = dict(provenance, method=METHOD)
@@ -316,6 +316,9 @@ def recalculate_time_bound(domain, evidence):
             options = source["options"]
             require(recorded.get("frozenFileSha256") == source["fileSha256"], "frozen file hash mismatch")
             require(recorded.get("optionsSha256") == sha256_json(options), "frozen options hash mismatch")
+            tightened = recorded.get("typedCardCover", False)
+            require(type(tightened) is bool, "invalid typed-card settings")
+            current_sources = sources if tightened else {path: sources[path] for path in SOURCE_PATHS}
             require(recorded.get("sources") == current_sources, "time certificate source hash mismatch")
             require(recorded.get("nativeSolverCalled") is False, "unrecognized time replay provenance")
             cutoff = recorded["cutoffMs"]
@@ -325,7 +328,7 @@ def recalculate_time_bound(domain, evidence):
             require(isinstance(types, list) and all(isinstance(group, str) for group in types),
                     "missing time certificate type settings")
             result = full_delivery_time_bound(domain["data"], types=types, cutoff_ms=cutoff, options=options,
-                                              grace_window=recorded["graceWindow"])
+                                              grace_window=recorded["graceWindow"], typed_card_cover=tightened)
             require(all(json.dumps(recorded.get(key), sort_keys=True, allow_nan=False)
                         == json.dumps(value, sort_keys=True, allow_nan=False)
                         for key, value in result.items()), "recalculated deadline or capacity witness differs")
@@ -338,6 +341,7 @@ def recalculate_time_bound(domain, evidence):
                 "case": case, "frozenFileSha256": source["fileSha256"], "optionsSha256": sha256_json(options),
                 "requiredMonthlyWafers": result["requiredMonthlyWafers"], "types": result["types"],
                 "graceWindow": result["graceWindow"], "cutoffMs": cutoff, "requestedCutoff": recorded["requestedCutoff"],
+                "typedCardCover": tightened,
                 "strictlyAfterRelativeMs": cutoff - result["originMs"], "mandatoryWorkMs": result["mandatoryWorkMs"],
                 "capacityUpperMs": result["usedCapacityUpperMs"], "shortageMs": result["shortageMs"],
                 "recalculatedSourceSha256": current_sources,

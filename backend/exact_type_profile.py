@@ -69,9 +69,37 @@ def partition_type_cover(cover, decisions):
                   for item, positive in decisions]
     rows = [row for row in cover['jointTypeMasks']
             if all(bool(row[index] & bit) == positive for index, bit, positive in conditions)]
+    return _joint_subset(cover, rows, partitionJointProfilesBefore=len(cover['jointTypeMasks']))
+
+
+def _joint_subset(cover, rows, **details):
+    recipes = cover['jointRecipeOrder']
     supported = {recipe: sorted({row[index] for row in rows}) for index, recipe in enumerate(recipes)}
     return dict(cover, hasRelaxedCover=bool(rows), supportedTypeMasks=supported, jointTypeMasks=rows,
-                partitionJointProfilesBefore=len(cover['jointTypeMasks']), jointProfileCount=len(rows))
+                jointProfileCount=len(rows), **details)
+
+
+def prune_typed_card_profiles(data, complete_cover, branch_cover):
+    """Filter the branch using a replay of a stronger original-capacity test."""
+    if (not branch_cover.get('hasRelaxedCover') or complete_cover.get('jointStatus') != 'COMPLETE'
+            or complete_cover.get('pureTypeIntroductionsLowerBound') != complete_cover['through']):
+        return branch_cover, {'status': 'not-applicable'}
+    from exact_profile_anchor_certificate import EXCLUDED, joint_profile_anchor_certificate
+    from exact_joint_profile_identity import require_joint_profile
+
+    certificate = joint_profile_anchor_certificate(data, threshold=complete_cover['through'],
+                                                   regions=complete_cover['regions'], typed_card_cover=True)
+    profiles = {tuple(require_joint_profile(complete_cover, row['fixedJointProfile'])): row['outcome']
+                for row in certificate['profiles']}
+    if profiles.keys() != {tuple(row) for row in complete_cover['jointTypeMasks']}:
+        raise ValueError('The typed card-capacity evidence changed the base joint type table')
+    base_rows = branch_cover['jointTypeMasks']
+    allowed = [row for row in base_rows if profiles[tuple(row)] != EXCLUDED]
+    return _joint_subset(branch_cover, allowed), {
+        'status': 'verified', 'certificateSha256': certificate['certificateSha256'],
+        'globallyExcludedProfiles': certificate['excludedProfileCount'],
+        'branchProfilesBefore': len(base_rows), 'branchProfilesAfter': len(allowed),
+    }
 
 
 def add_monthly_type_profiles(model, cp, operations, machines, type_order, supported,

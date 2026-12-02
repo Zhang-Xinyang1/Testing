@@ -59,6 +59,8 @@ def main():
                         help='challenge an inclusive monthly changeover budget in the complete all-monthly model')
     parser.add_argument('--monthly-type-region', action='append', default=[],
                         help='use a necessary two-region CP type cover, with each region a comma-separated TYPE list')
+    parser.add_argument('--monthly-type-card-capacity', action='store_true',
+                        help='exclude saturated profiles by actual typed card coverage and original capacity')
     parser.add_argument('--proof-partition', type=Path, help='JSON complementary decision path for a proof leaf')
     parser.add_argument('--record-model-digest', action='store_true',
                         help='hash the actual CP-SAT proto before each objective solve')
@@ -243,6 +245,7 @@ def main():
                                lazy_physical_arcs=args.lazy_physical_arcs, fixed_template_operations=fixed_template,
                                monthly_changeover_cap=args.monthly_changeover_cap,
                                monthly_type_regions=[item.split(',') for item in args.monthly_type_region],
+                               monthly_type_card_capacity=args.monthly_type_card_capacity,
                                cp_reorder_machines=args.reorder_cp_machine)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,

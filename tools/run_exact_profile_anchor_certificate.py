@@ -14,6 +14,7 @@ def main():
     parser.add_argument('input', type=Path)
     parser.add_argument('--region', action='append', help='supply twice with comma-separated CP types')
     parser.add_argument('--threshold', type=int)
+    parser.add_argument('--typed-card-cover', action='store_true', help='bound mounting using actual card coverage within each type')
     parser.add_argument('--replay', type=Path)
     parser.add_argument('--out', type=Path, help='private full evidence outside the repository')
     args = parser.parse_args()
@@ -23,8 +24,8 @@ def main():
             parser.error('Full profile data must stay outside the repository')
     if args.replay is None and (args.out is None or len(args.region or ()) != 2 or args.threshold is None):
         parser.error('Generating evidence requires --out, --threshold and two --region flags')
-    if args.replay and (args.region or args.threshold is not None):
-        parser.error('Replay uses the recorded regions and threshold')
+    if args.replay and (args.region or args.threshold is not None or args.typed_card_cover):
+        parser.error('Replay uses the recorded regions, threshold and card coverage settings')
 
     payload = read_json(args.input)
     data = payload.get('input', payload)
@@ -36,7 +37,8 @@ def main():
         evidence = replay_joint_profile_anchor_certificate(data, wrapper.get('certificate', wrapper))
     else:
         evidence = joint_profile_anchor_certificate(data, threshold=args.threshold,
-                                                    regions=[area.split(',') for area in args.region])
+                                                    regions=[area.split(',') for area in args.region],
+                                                    typed_card_cover=args.typed_card_cover)
     if payload.get('inputSha256', evidence['inputSha256']) != evidence['inputSha256']:
         raise ValueError('Frozen wrapper fingerprint differs from the reconstructed source')
     if args.out:

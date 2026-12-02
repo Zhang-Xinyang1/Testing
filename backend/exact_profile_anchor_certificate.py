@@ -5,6 +5,7 @@ from math import ceil
 
 from exact_changeover_bound import _indices, _machine_masks, _machines, _required_work
 from exact_saturated_shared_capacity import PROFILE_SCOPE, RECIPE_PREP, _digest, _joint_selectors, _prepare
+from exact_typed_card_cover import minimum_card_mount, type_card_requirements
 from exact_weighted_changeover_bound import _carry, _type_mask
 from exact_weighted_type_cover import _card_groups
 from input_rules import resolve_wip
@@ -17,7 +18,7 @@ EXCLUDED = 'EXCLUDED_BY_CAPACITY'
 OPEN = 'OPEN'
 
 
-def _card_components(data, names):
+def _card_components(data, names, typed=False):
     data = normalize_platforms(data)
     data['wip'] = resolve_wip(data)
     start = parse_date(data['meta']['start'])
@@ -31,7 +32,8 @@ def _card_components(data, names):
             used |= job.machines
     _, _, cards, unknown = _carry(machines, start, used, {name: i for i, name in enumerate(names)})
     masks = tuple(groups[name] for name in names)
-    return _card_groups(data, machines, names, masks, work, cards, unknown, True)
+    components, membership = _card_groups(data, machines, names, masks, work, cards, unknown, True)
+    return components, membership, type_card_requirements(data, names, cards, unknown) if typed else None
 
 
 def _typed_recipes(prepared):
@@ -56,36 +58,46 @@ def _typed_recipes(prepared):
     return demand, carry_types, anchor
 
 
-def _capacity_rows(recipe_masks, demand, carried, anchor, components, membership, regions):
+def _capacity_rows(recipe_masks, demand, carried, anchor, components, membership, regions, typed_cards=None):
     new_types, mounted, idle = Counter(), 0, Counter()
+    selected = defaultdict(set)
     blocked_recipe_count = 0
     for recipe, mask in recipe_masks.items():
         if any(not (eligible & mask) for eligible in demand[recipe]):
             blocked_recipe_count += 1
         old = carried.get(recipe, 0)
         for kind in _indices(mask):
+            selected[kind].add(recipe)
             mounted |= membership.get((recipe, kind), 0)
             if old & (1 << kind):
                 idle[kind] += anchor[recipe, kind][0]
             else:
                 new_types[kind] += 1
-    rows = []
+    rows, typed_mounting = [], None
+    if typed_cards is not None:
+        requirements, costs = typed_cards
+        typed_mounting = {kind: minimum_card_mount(requirements[kind], costs, recipes)
+                          for kind, recipes in selected.items()}
     for names, region, capacity in regions:
         # Each observed recipe/type occurs in the real assignment. A job forced into this
         # region contributes its entire relaxed pure load. An empty assignment is kept open here.
         pure = sum(duration for recipe, mask in recipe_masks.items() for eligible, duration in demand[recipe].items()
                    if (chosen := eligible & mask) and not chosen & ~region)
         recipe_prep = RECIPE_PREP * sum(new_types[kind] for kind in _indices(region))
-        card_prep = sum(components[bit][1] for bit in _indices(mounted) if region & (1 << components[bit][0]))
+        old_card_prep = sum(components[bit][1] for bit in _indices(mounted) if region & (1 << components[bit][0]))
+        new_card_prep = sum(typed_mounting.get(kind, 0) for kind in _indices(region)) if typed_mounting is not None else 0
+        card_prep = max(old_card_prep, new_card_prep)
         anchor_ms = sum(idle[kind] for kind in _indices(region))
         total = pure + recipe_prep + card_prep + anchor_ms
         rows.append(dict(types=names, pureWorkMs=pure, newRecipePreparationMs=recipe_prep,
                          cardComponentMountMs=card_prep, anchoredIdleMs=anchor_ms, necessaryLoadMs=total,
                          capacityUpperMs=capacity, excessMs=total-capacity))
+        if typed_cards is not None:
+            rows[-1].update(legacyCardComponentMountMs=old_card_prep, typedCardMountMs=new_card_prep)
     return rows, sum(new_types.values()), blocked_recipe_count
 
 
-def joint_profile_anchor_certificate(data, *, threshold, regions):
+def joint_profile_anchor_certificate(data, *, threshold, regions, typed_card_cover=False):
     """Recompute every source-derived row and exclude only strict capacity excesses."""
     prepared = _prepare(data, threshold, regions, False, use_joint_profiles=True, use_anchor_idle=True)
     source = _joint_selectors(prepared)
@@ -95,14 +107,14 @@ def joint_profile_anchor_certificate(data, *, threshold, regions):
     areas = [(area, sum(1 << type_index[name] for name in area), sum(cap[name] for name in area))
              for area in prepared.record['regions']]
     demand, carried, anchor = _typed_recipes(prepared)
-    components, membership = _card_components(data, names)
+    components, membership, typed = _card_components(data, names, typed_card_cover)
     anchor_provenance = [dict(recipe=recipe, machineType=names[kind], minimumIdleMs=minimum, eligibleDevices=devices)
                          for (recipe, kind), (minimum, devices) in sorted(anchor.items())]
     profiles = []
     for index, fixed in enumerate(source['profiles'], 1):
         selected = dict(zip(fixed['recipeOrder'], fixed['typeMasks']))
         capacity_rows, introduced, blocked = _capacity_rows(selected, demand, carried, anchor,
-                                                             components, membership, areas)
+                                                             components, membership, areas, typed)
         if introduced != threshold:
             raise ValueError('Source-derived joint row did not match the proved pure introduction threshold')
         record = dict(fixedJointProfile=fixed, profileIndex=index, profileSha256=fixed['profileSha256'],
@@ -117,6 +129,8 @@ def joint_profile_anchor_certificate(data, *, threshold, regions):
                        jointTableSha256=source['jointTableSha256'], profileCount=len(profiles),
                        excludedProfileCount=sum(row['outcome'] == EXCLUDED for row in profiles),
                        anchorProvenance=anchor_provenance, profiles=profiles)
+    if typed_card_cover:
+        certificate['typedCardCover'] = True
     if saturation := prepared.record.get('typeSaturation'):
         certificate['pureTypeSaturationEvidence'] = saturation | {'weights': list(saturation['weights'])}
     return certificate | {'certificateSha256': _digest(certificate)}
@@ -124,7 +138,8 @@ def joint_profile_anchor_certificate(data, *, threshold, regions):
 
 def replay_joint_profile_anchor_certificate(data, evidence):
     """Require exact source replay before any profile capacity result is reused."""
-    candidate = joint_profile_anchor_certificate(data, threshold=evidence['threshold'], regions=evidence['regions'])
+    candidate = joint_profile_anchor_certificate(data, threshold=evidence['threshold'], regions=evidence['regions'],
+                                                 typed_card_cover=evidence.get('typedCardCover', False))
     if candidate != evidence:
         raise ValueError('The joint profile evidence differs from the exact source replay')
     return candidate

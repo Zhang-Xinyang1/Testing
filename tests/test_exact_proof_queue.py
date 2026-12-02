@@ -79,6 +79,27 @@ class TestProofQueue(unittest.TestCase):
                 self.assertEqual(result['stages'][0]['status'], 'OPTIMAL')
                 self.assertEqual(result['schedule']['cpTasks'][0]['machine'], expected)
 
+    def test_full_type_leaf_replays_typed_card_capacity_before_pruning(self):
+        from test_exact_scheduler import ortools
+
+        if ortools is None:
+            self.skipTest('install requirements-exact.txt to exercise the CP-SAT partition model')
+        from exact_scheduler import solve_exact
+        from test_exact_profile_anchor_certificate import REGIONS, fixture
+
+        data = fixture()
+        data['flows']['L2'][0][2] = 800
+        for row in data['lots']:
+            row.extend(['W1', '2026-09-01', '2026-09-01', 1])
+        for recipe in data['recipes']:
+            recipe['cards'].append('Link')
+        result = solve_exact(data, wall_seconds=5, all_monthly=True, monthly_changeover_cap=1,
+                             monthly_type_regions=REGIONS, monthly_type_card_capacity=True)
+        local = result['monthlyTypeCover']['typedCardCapacity']
+        self.assertEqual((local['globallyExcludedProfiles'], local['branchProfilesBefore'], local['branchProfilesAfter']),
+                         (1, 1, 0))
+        self.assertEqual(result['stages'][0]['status'], 'INFEASIBLE')
+
     def test_prefix_proof_results_are_bound_to_their_cover_and_witnesses_need_replay(self):
         path = [dict(decision=dict(kind='lot-in-month', lotKey='DEMO'), positive=True)]
         settings = dict(self.settings, modelDomain='prefix', allMonthly=False, prefixMonthlyWindows=True,

@@ -873,7 +873,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 compact_cards=False, strict_reference=None, lazy_link_seconds=None,
                 resource_order_template=None, neighborhood_selection=None, primary_only=False, lot_symmetry=False,
                 lazy_physical_arcs=False, fixed_template_operations=(), template_suffix_start_floor=None,
-                monthly_changeover_cap=None, monthly_type_regions=(), cp_reorder_machines=()):
+                monthly_changeover_cap=None, monthly_type_regions=(), monthly_type_card_capacity=False,
+                cp_reorder_machines=()):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -895,6 +896,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     monthly_type_regions = tuple(tuple(region) for region in monthly_type_regions)
     if monthly_type_regions and (not capped_goal or len(monthly_type_regions) != 2):
         raise ValueError('配方机型容量筛选需要完整全月换线门槛及两个区域')
+    if monthly_type_card_capacity and not monthly_type_regions:
+        raise ValueError('机型针卡容量筛选需要两个机型容量区域')
     if cp_order_template and not fixed_order:
         raise ValueError('CP 次序候选只适用于固定顺序模式')
     cp_reorder_machines = tuple(dict.fromkeys(cp_reorder_machines))
@@ -1101,14 +1104,19 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     type_cover, cover, installed = None, None, None
     domains = cp_machine_domains(partition_choices, (m['id'] for m in ctx['machines'])) if cp_encoding == 'lazy' else {}
     if monthly_type_regions:
-        from exact_type_profile import (add_monthly_type_profiles, machines_for_type_profiles,
-                                        partition_type_cover, replay_full_delivery_type_cover)
+        from exact_type_profile import (add_monthly_type_profiles, machines_for_type_profiles, partition_type_cover,
+                                        prune_typed_card_profiles, replay_full_delivery_type_cover)
 
-        cover, installed = replay_full_delivery_type_cover(data, ctx['machines'], monthly_changeover_cap, monthly_type_regions)
-        cover = partition_type_cover(cover, type_decisions)
+        complete_cover, installed = replay_full_delivery_type_cover(data, ctx['machines'], monthly_changeover_cap,
+                                                                    monthly_type_regions)
+        cover = partition_type_cover(complete_cover, type_decisions)
+        card_capacity = None
+        if monthly_type_card_capacity:
+            cover, card_capacity = prune_typed_card_profiles(data, complete_cover, cover)
         type_cover = {'status': cover['status'], 'capacityMs': cover['regionCapacityUpperMs'],
                       'baseIntroductions': cover['baseIntroductions'], 'jointStatus': cover.get('jointStatus'),
-                      'jointProfilesBeforePartition': cover.get('partitionJointProfilesBefore')}
+                      'jointProfilesBeforePartition': cover.get('partitionJointProfilesBefore'),
+                      'typedCardCapacity': card_capacity}
         if cover['status'] == 'COMPLETE':
             type_cover.update(cover['counts'])
             if not cover['hasRelaxedCover']:
@@ -1337,6 +1345,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 allMonthly=all_monthly,
                 monthlyChangeoverCap=monthly_changeover_cap,
                 monthlyTypeCoverRegions=[list(region) for region in monthly_type_regions],
+                monthlyTypeCardCapacity=monthly_type_card_capacity,
                 monthlyTypeCover=type_cover,
                 proofPartition=list(partition),
                 primaryOnly=primary_only,

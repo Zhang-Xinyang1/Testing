@@ -1,11 +1,16 @@
 """Check capacity arithmetic and row scope without the native solver."""
 
+from pathlib import Path
+import sys
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 
 from exact_profile_anchor_certificate import (
     EXCLUDED, OPEN, joint_profile_anchor_certificate, replay_joint_profile_anchor_certificate,
 )
 from exact_saturated_shared_capacity import PROFILE_SCOPE
+from exact_typed_card_cover import minimum_card_mount
 from scheduler import MIN
 from test_exact_changeover_bound import AFTER, BEFORE, data_for
 
@@ -61,6 +66,27 @@ class ProfileAnchorCertificateTests(unittest.TestCase):
         row, = certificate['profiles']
         self.assertEqual(row['outcome'], OPEN)
         self.assertEqual(row['regions'][0]['excessMs'], 0)
+
+    def test_initial_card_does_not_make_an_entire_connected_component_free(self):
+        data = fixture()
+        data['flows']['L2'][0][2] = 800
+        data['recipes'][0]['cards'].append('Link')
+        data['recipes'][1]['cards'].append('Link')
+        data['cardSetupMinutes'] = {'Link': 200}
+        old = joint_profile_anchor_certificate(data, threshold=1, regions=REGIONS)
+        stronger = joint_profile_anchor_certificate(data, threshold=1, regions=REGIONS, typed_card_cover=True)
+        self.assertEqual(old['profiles'][0]['outcome'], OPEN)
+        self.assertEqual(stronger['profiles'][0]['outcome'], EXCLUDED)
+        result = stronger['profiles'][0]['regions'][0]
+        self.assertEqual(result['legacyCardComponentMountMs'], 0)
+        self.assertEqual(result['typedCardMountMs'], 120 * MIN)
+        self.assertEqual(result['excessMs'], 20 * MIN)
+        self.assertEqual(replay_joint_profile_anchor_certificate(data, stronger), stronger)
+
+    def test_shared_card_requirements_charge_only_the_cheapest_cover(self):
+        requirements = {'R': {'A', 'B'}, 'S': {'B', 'C'}, 'T': {'C'}}
+        costs = {'A': 3, 'B': 7, 'C': 2}
+        self.assertEqual(minimum_card_mount(requirements, costs, {'R', 'S', 'T'}), 5)
 
 
 if __name__ == '__main__':

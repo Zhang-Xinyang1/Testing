@@ -40,6 +40,14 @@ class FullDeliveryTimeBoundTest(unittest.TestCase):
         self.assertEqual(weaker['forcedCardComponents'], 0)
         self.assertEqual(weaker['lowerBounds'], {})
 
+        data['recipes'][0]['cards'].append('C2')
+        old = full_delivery_time_bound(data, types=['A'], cutoff_ms=cutoff)
+        refined = full_delivery_time_bound(data, types=['A'], cutoff_ms=cutoff, typed_card_cover=True)
+        self.assertEqual(old['status'], 'INCONCLUSIVE')
+        self.assertEqual(refined['status'], 'CUTOFF_EXCLUDED')
+        self.assertEqual(refined['legacyCardMountingMs'], 0)
+        self.assertEqual(refined['typedCardMountingMs'], {'A': 2*HOUR})
+
     def test_prefix_capacity_counts_fixed_union_and_admits_broader_grace(self):
         data = data_for({'A': [['CP1', 'R', 60]]}, [('A', 1, START)], wip=[],
                         downtime=[{'eqp': 'CP-A', 'start': START, 'end': '2026-09-01 02:00:00'},
