@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 from exact_proof_evidence import TIME_UNIT, git_environment, is_commit, read_manifests, strict_target
 from exact_proof_ledger import (COMPLETE_SCOPE, GLOBAL_RELAXATION, OBJECTIVES, ROOT,
-                                lexicographic_levels, primary_bounds)
+                                RELEASE_TRANSFER, lexicographic_levels, primary_bounds,
+                                release_primary_transfers)
 
 
 def proof_artifact(**changes):
@@ -91,6 +92,62 @@ class ExactProofLedgerTests(unittest.TestCase):
         self.assertEqual(monthly["fullDeliveryLowerBoundEvidence"]["requiredPrefix"], {"completedWafers": 100})
         whole = levels["wholeChangeovers"]
         self.assertEqual((whole["status"], whole["lowerBound"], whole["upperBound"]), ("open", 55, None))
+
+
+class ReleasePrimaryTransferTests(unittest.TestCase):
+    @staticmethod
+    def domain(days, *, seed=1, grace=True, wip=None):
+        return {"data": {"lots": [[f"Lot-{i}", "A", "R", 50, f"2026-12-{day:02} 08:00:00"]
+                                  for i, day in enumerate(days)], "wip": wip or []},
+                "referenceOptions": {"seed": seed, "borrowTwoWaferGrace": grace}}
+
+    @staticmethod
+    def case(key, primal, *candidates):
+        return {"inputSha256": f"input-{key}", "domainSha256": f"domain-{key}",
+                "selectedPrimaryUpperBound": primary_bounds(primal, 100, candidates)[0],
+                "incumbent": {"score": {"completedWafers": primal}}}
+
+    def test_global_release_transfer_strictly_tightens_and_closes_audited_target(self):
+        domains = {"late": self.domain([2, 1], seed=7), "early": self.domain([1, 1])}
+        artifact = proof_artifact(artifactSha256="b" * 64)
+        cases = {"late": self.case("late", 95), "early": self.case("early", 93, artifact)}
+        selected, incoming, comparisons = release_primary_transfers(domains, cases)
+        evidence = selected["late"]
+        self.assertEqual((evidence["boundSource"], evidence["upperBound"]), (RELEASE_TRANSFER, 95))
+        self.assertEqual(evidence["sourcePrimaryUpperBound"]["artifactSha256"], "b" * 64)
+        self.assertEqual(evidence["sourceInputSha256"], "input-early")
+        self.assertEqual(evidence["targetInputSha256"], "input-late")
+        self.assertEqual(evidence["sourceToTargetReleases"]["donorEarlierLots"], 1)
+        self.assertEqual(evidence["targetToSourceReleases"]["donorLaterLots"], 1)
+        self.assertEqual(comparisons[0]["leftToRight"]["equalLots"], 1)
+        self.assertEqual(incoming["late"], [evidence])
+        self.assertEqual(incoming["early"], [])
+        self.assertTrue(evidence["selectedForTarget"])
+        levels = lexicographic_levels((95, 8, 9, 1000, 1000), facts(), evidence)
+        self.assertEqual(levels["completedWafers"]["provenScope"], COMPLETE_SCOPE)
+        self.assertEqual(levels["completedWafers"]["upperBoundSource"], RELEASE_TRANSFER)
+        self.assertEqual(levels["monthlyChangeovers"]["status"], "open")
+
+    def test_mixed_releases_wip_options_and_restricted_bounds_cannot_tighten(self):
+        earlier_with_bound = self.case("early", 91, proof_artifact())
+        for early, late, status in (
+            (self.domain([1, 3]), self.domain([2, 2]), "compared"),
+            (self.domain([1, 1], wip=[{"x": 1}]), self.domain([2, 2]), "ineligible"),
+            (self.domain([1, 1]), self.domain([2, 2], grace=False), "ineligible"),
+        ):
+            with self.subTest(status=status, early=early, late=late):
+                cases = {"early": earlier_with_bound, "late": self.case("late", 93)}
+                selected, incoming, comparisons = release_primary_transfers({"early": early, "late": late}, cases)
+                self.assertEqual(comparisons[0]["status"], status)
+                self.assertEqual(incoming["late"], [])
+                self.assertEqual(selected["late"]["upperBound"], 100)
+        domains = {"early": self.domain([1, 1]), "late": self.domain([2, 2])}
+        cases = {"early": self.case("early", 91, proof_artifact(modelScope="fixed-order")),
+                 "late": self.case("late", 93)}
+        selected, incoming, _ = release_primary_transfers(domains, cases)
+        self.assertEqual(selected["late"]["upperBound"], 100)
+        self.assertFalse(incoming["late"][0]["selectedForTarget"])
+        self.assertEqual(incoming["late"][0]["sourcePrimaryUpperBound"]["upperBound"], 100)
 
 
 class ReviewedProofTests(unittest.TestCase):

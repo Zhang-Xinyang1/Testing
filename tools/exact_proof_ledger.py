@@ -5,6 +5,7 @@ import argparse
 from collections import defaultdict
 from contextlib import closing
 from hashlib import sha256
+from itertools import combinations
 import json
 import math
 from pathlib import Path
@@ -24,6 +25,8 @@ PROOF_PLAN = "6d1b840e8eaae1fb556a627f37dfcf9b17380d11"
 GLOBAL_RELAXATION = "global-completion-relaxation"
 FULL_DELIVERY_SCOPE = "complete-production-domain-at-full-monthly-delivery"
 CHANGEOVER_SOURCE = "backend/exact_changeover_bound.py"
+RELEASE_TRANSFER_SOURCE = "backend/exact_release_transfer.py"
+RELEASE_TRANSFER = "global-upper-bound-by-lot-release-dominance"
 
 
 def archive_snapshot(archive):
@@ -45,7 +48,15 @@ def domain_inputs(fixtures, incumbent):
         data, digest, _, options, _, _ = work_root(fixtures, case)
         grace = bool(options.get("borrowTwoWaferGrace", data.get("borrowTwoWaferGrace", False)))
         key = digest, grace
-        entry = grouped.setdefault(key, {"data": data, "aliases": [], "businessOptions": {"borrowTwoWaferGrace": grace}})
+        entry = grouped.setdefault(key, {"data": data, "aliases": [], "referenceOptions": options,
+                                         "businessOptions": {"borrowTwoWaferGrace": grace}})
+        reference_options = entry["referenceOptions"]
+        if reference_options is not None and (
+            sha256_json({k: v for k, v in reference_options.items() if k != "seed"})
+            != sha256_json({k: v for k, v in options.items() if k != "seed"})
+        ):
+            # A shared proof identity is not enough to establish identical frozen run controls.
+            entry["referenceOptions"] = None
         entry["aliases"].append(case)
         require(incumbent[case]["inputSha256"] == digest, "archive and proof input differ")
     return grouped
@@ -138,7 +149,7 @@ def primary_bound_objection(row, demand):
 
 def primary_bounds(primal, demand, candidates):
     verified = []
-    selected = {"boundSource": "raw-positive-scorable-lot-demand", "upperBound": demand}
+    selected = {"boundSource": "raw-positive-scorable-lot-demand", "upperBound": demand, "scope": COMPLETE_SCOPE}
     for candidate in candidates:
         reason = primary_bound_objection(candidate, demand)
         verified.append({**candidate, "eligibleForGlobalBound": reason is None, "exclusion": reason})
@@ -146,8 +157,65 @@ def primary_bounds(primal, demand, candidates):
             require(candidate["upperBound"] >= primal,
                     f"global bound contradicts independently feasible schedule in {candidate['artifact']}")
             if candidate["upperBound"] < selected["upperBound"]:
-                selected = candidate
+                selected = {**candidate, "scope": COMPLETE_SCOPE}
     return selected, verified
+
+
+def release_primary_transfers(domains, cases):
+    """Bound W using the unchanged schedule of each later-release feasible plan.
+
+    Moving releases earlier preserves that plan's start times, resource use and
+    monthly wafer count. Use only each source's direct bound to keep provenance
+    independent of the order in which domain pairs are visited.
+    """
+    from exact_release_transfer import compare_release_inputs
+
+    selected = {key: case["selectedPrimaryUpperBound"] for key, case in cases.items()}
+    incoming = {key: [] for key in cases}
+    comparisons = []
+    for left_key, right_key in combinations(cases, 2):
+        left, right = domains[left_key], domains[right_key]
+        left_options, right_options = left["referenceOptions"], right["referenceOptions"]
+        label = {"leftDomainSha256": cases[left_key]["domainSha256"],
+                 "rightDomainSha256": cases[right_key]["domainSha256"]}
+        if left_options is None or right_options is None:
+            comparisons.append({**label, "status": "ineligible", "reason": "frozen alias options differ outside seed"})
+            continue
+        try:
+            forward = compare_release_inputs(left["data"], right["data"], left_options, right_options).report()
+            reverse = compare_release_inputs(right["data"], left["data"], right_options, left_options).report()
+        except ValueError as error:
+            comparisons.append({**label, "status": "ineligible", "reason": str(error)})
+            continue
+        comparisons.append({**label, "status": "compared", "leftToRight": forward, "rightToLeft": reverse})
+
+        for source_key, target_key, order, opposite in (
+            (left_key, right_key, forward, reverse), (right_key, left_key, reverse, forward),
+        ):
+            if not order["donorNoLaterThanTarget"]:
+                continue
+            source, target = cases[source_key], cases[target_key]
+            bound = source["selectedPrimaryUpperBound"]
+            if bound.get("scope") != COMPLETE_SCOPE or not count(bound.get("upperBound")):
+                continue
+            upper = bound["upperBound"]
+            require(upper >= target["incumbent"]["score"][OBJECTIVES[0]],
+                    "release-transferred global upper bound contradicts the audited target incumbent")
+            evidence = {
+                "boundSource": RELEASE_TRANSFER, "upperBound": upper, "scope": COMPLETE_SCOPE,
+                "sourceInputSha256": source["inputSha256"], "sourceDomainSha256": source["domainSha256"],
+                "targetInputSha256": target["inputSha256"], "targetDomainSha256": target["domainSha256"],
+                "sourcePrimaryUpperBound": bound,
+                "sourceToTargetReleases": order, "targetToSourceReleases": opposite,
+                "sharedNonSeedOptionsSha256": sha256_json({k: v for k, v in left_options.items() if k != "seed"}),
+            }
+            incoming[target_key].append(evidence)
+            if upper < selected[target_key]["upperBound"]:
+                selected[target_key] = evidence
+    for key, transfers in incoming.items():
+        for evidence in transfers:
+            evidence["selectedForTarget"] = selected[key] is evidence
+    return selected, incoming, comparisons
 
 
 def changeover_evidence_index(paths):
@@ -354,8 +422,9 @@ def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), chan
             certificates[label["inputSha256"]].append(receipt)
         else:
             rejected.append({**label, "status": "rejected", "reason": "input or objective is outside this ledger"})
-    cases = []
-    for (digest, _), domain in domains.items():
+    cases = {}
+    for key, domain in domains.items():
+        digest, _ = key
         facts, start = domain_facts(domain["data"])
         name = max(domain["aliases"], key=lambda case: rank(audits[case]["score"]))
         audit, incumbent = audits[name], snapshots[name]
@@ -373,8 +442,9 @@ def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), chan
         if top_level["upperBound"] < primary["upperBound"]:
             chosen = next(row for row in top_level["reviewedEvidence"] if row["status"] == "accepted")
             primary = {"boundSource": top_level["upperBoundSource"], "upperBound": top_level["upperBound"],
-                       "manifestSha256": chosen["manifestSha256"], "certificate": chosen["certificate"]}
-        cases.append({
+                       "scope": COMPLETE_SCOPE, "manifestSha256": chosen["manifestSha256"],
+                       "certificate": chosen["certificate"]}
+        cases[key] = {
             "canonicalCase": domain["aliases"][0],
             "scenarioAliases": domain["aliases"],
             **identity,
@@ -396,9 +466,24 @@ def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), chan
             "solverAttempts": attempt_evidence[digest],
             "levels": levels,
             "allLevelsProven": all(item["status"] == "proven" for item in levels.values()),
-        })
+        }
+    selected, transfers, comparisons = release_primary_transfers(domains, cases)
+    for key, case in cases.items():
+        case["releasePrimaryBoundTransfers"] = transfers[key]
+        if selected[key] is case["selectedPrimaryUpperBound"]:
+            continue
+        case["selectedPrimaryUpperBound"] = selected[key]
+        score = tuple(case["incumbent"]["score"][objective] for objective in OBJECTIVES)
+        identity = {field: case[field] for field in ("inputSha256", "businessOptions", "domainSha256")}
+        levels = lexicographic_levels(score, case, selected[key], domain=identity,
+                                      receipts=certificates[key[0]],
+                                      changeover_bounds=case["fullDeliveryChangeoverArtifacts"])
+        case["levels"] = levels
+        case["allLevelsProven"] = all(item["status"] == "proven" for item in levels.values())
     return {
-        "schemaVersion": 3,
+        "schemaVersion": 4,
+        "releaseComparisonImplementationSha256": file_sha256(ROOT / RELEASE_TRANSFER_SOURCE),
+        "releaseComparisons": comparisons,
         "unmatchedReviewedEvidence": rejected,
         "unmatchedFullDeliveryChangeoverEvidence": unmatched_changeover,
         "referenceProofPlanCommit": PROOF_PLAN,
@@ -408,9 +493,9 @@ def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), chan
         "generatorSha256": file_sha256(Path(__file__)),
         "uniqueInputCount": len(cases),
         "levelsProven": sum(
-            item["status"] == "proven" for case in cases for item in case["levels"].values()
+            item["status"] == "proven" for case in cases.values() for item in case["levels"].values()
         ),
-        "cases": cases,
+        "cases": list(cases.values()),
     }
 
 
