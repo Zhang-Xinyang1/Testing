@@ -1,0 +1,37 @@
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+
+from exact_joint_profile_queue import partition_plan
+from exact_joint_profile_identity import joint_profile_identity, require_joint_profile
+
+
+class JointProfileQueueTests(unittest.TestCase):
+    def setUp(self):
+        self.cover = dict(jointStatus='COMPLETE', inputSha256='example', through=3, typeOrder=['A', 'C'],
+                          jointRecipeOrder=['R', 'S'], jointTypeMasks=[[1, 2], [2, 1], [3, 2]])
+
+    def test_each_row_reaches_one_leaf_and_identity_is_replayable(self):
+        decisions, leaves = partition_plan(self.cover)
+        self.assertEqual(len(decisions), 2)
+        self.assertEqual(len(leaves), 3)
+        for row in self.cover['jointTypeMasks']:
+            node = 'root'
+            while node in decisions:
+                decision = decisions[node]
+                column = self.cover['jointRecipeOrder'].index(decision['recipe'])
+                bit = 1 << self.cover['typeOrder'].index(decision['machineType'])
+                node += '/1' if row[column] & bit else '/0'
+            self.assertEqual(require_joint_profile(self.cover, leaves[node]), row)
+
+    def test_incomplete_tables_and_full_hashes_for_unknown_rows_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'complete nonempty'):
+            partition_plan(dict(self.cover, jointStatus='INCOMPLETE'))
+        forged = joint_profile_identity(self.cover, [3, 3])
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            require_joint_profile(self.cover, forged)
+        moved = joint_profile_identity(dict(self.cover, through=4), [3, 2])
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            require_joint_profile(self.cover, moved)
