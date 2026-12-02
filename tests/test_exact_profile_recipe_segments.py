@@ -1,0 +1,72 @@
+"""Check projection and independent replay without loading the solver."""
+
+import unittest
+
+from test_exact_changeover_bound import AFTER, BEFORE, data_for
+from exact_profile_recipe_segments import build_profile_recipe_segments, solve_profile_recipe_segments, verify_profile_segment_witness
+from exact_saturated_shared_capacity import saturated_joint_profile_selectors
+from scheduler import HOUR, MIN
+
+
+REGIONS = (('CP-A',), ('CP-A',))
+
+
+def select(data, threshold):
+    profile, = saturated_joint_profile_selectors(data, threshold=threshold, regions=REGIONS)['profiles']
+    return profile
+
+
+def flowshop_fixture():
+    data = data_for([('L1', 'R1', 'CP-A', 60), ('L2', 'R1', 'CP-A', 60)],
+                    fixed=[(0, 'R0', BEFORE, AFTER, False)])
+    data['recipes'].append({'recipe': 'R2', 'cards': ['R2-card']})
+    for route in data['flows'].values():
+        route.append(['CP2', 'R2', 45])
+    return data
+
+
+class ProfileRecipeSegmentTests(unittest.TestCase):
+    def test_real_type_count_and_forced_pure_load_plus_setup(self):
+        data = flowshop_fixture()
+        result = solve_profile_recipe_segments(data, threshold=2, regions=REGIONS, selector=select(data, 2), build_only=True)
+        self.assertEqual(result['status'], 'SOURCE_DOMAIN_BUILT')
+        self.assertEqual(result['machineCountByType'], {'CP-A': 1})
+        self.assertEqual([row['minimum_length'] for row in result['segments']], [240*MIN, 210*MIN])
+        self.assertEqual(result['johnsonCohorts'], 1)
+        self.assertEqual(result['spans'][0]['route_span_ms'], 165*MIN)
+        self.assertEqual(result['spans'][0]['minimum_length'], 285*MIN)
+        self.assertNotIn('monthlyChangeoversLowerBound', result)
+        points = [[5*MIN, 245*MIN], [245*MIN, 455*MIN]]
+        witness = result | {'segmentEndpoints': points}
+        self.assertTrue(verify_profile_segment_witness(data, witness)['feasibleInSegmentRelaxation'])
+        with self.assertRaisesRegex(ValueError, 'real type device count'):
+            verify_profile_segment_witness(data, witness | {'segmentEndpoints': [points[0], [200*MIN, 410*MIN]]})
+
+    def test_held_old_recipe_keeps_only_one_device_until_a_forced_job_can_finish(self):
+        data = data_for([('old1', 'R1', 'CP-A', 120), ('old2', 'R1', 'CP-A', 120), ('new', 'R2', 'CP-A', 30)],
+                        machine_types=('CP-A', 'CP-A'),
+                        fixed=[(0, 'R1', BEFORE, AFTER, False), (1, 'R1', BEFORE, AFTER, False)])
+        data['lots'][0][4] = '2026-09-01T06:00:00+08:00'
+        data['lots'][1][4] = '2026-09-01T07:00:00+08:00'
+        result = build_profile_recipe_segments(data, threshold=1, regions=REGIONS, selector=select(data, 1))
+        held, novel = result['segments']
+        self.assertEqual(result['machineCountByType'], {'CP-A': 2})
+        self.assertTrue(held['carried'])
+        self.assertEqual(held['forced_operations'], 2)
+        self.assertEqual(held['minimum_start'], 0)
+        self.assertEqual(held['minimum_end'], 9*HOUR)
+        self.assertFalse(novel['carried'])
+        self.assertEqual(novel['minimum_length'], 150*MIN)
+
+    def test_flooring_both_endpoints_keeps_touching_intervals_feasible(self):
+        data = flowshop_fixture()
+        quantum = 11*MIN
+        result = build_profile_recipe_segments(data, threshold=2, regions=REGIONS, selector=select(data, 2),
+                                                quantum_ms=quantum)
+        coordinates = [[a*MIN//quantum, b*MIN//quantum] for a, b in ((5, 245), (245, 455))]
+        witness = result | {'segmentEndpoints': coordinates}
+        self.assertTrue(verify_profile_segment_witness(data, witness)['feasibleInSegmentRelaxation'])
+
+
+if __name__ == '__main__':
+    unittest.main()
