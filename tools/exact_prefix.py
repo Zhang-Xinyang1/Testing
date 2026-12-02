@@ -72,6 +72,7 @@ def main():
     parser.add_argument('--lazy-physical-arcs', action='store_true')
     parser.add_argument('--lazy-link-seconds', type=float)
     parser.add_argument('--monthly-windows', action='store_true')
+    parser.add_argument('--proof-partition', type=Path, help='JSON path of complementary Lot month decisions')
     parser.add_argument('--progress-jsonl', type=Path)
     parser.add_argument('--complete-out', type=Path, help='optionally reconstruct and verify the entire route')
     parser.add_argument('--completion-seconds', type=float, default=60)
@@ -85,6 +86,9 @@ def main():
         parser.error('--completion-seconds must be finite and positive')
     started = monotonic()
     payload = _read(args.input)
+    partition = _read(args.proof_partition) if args.proof_partition else []
+    if not isinstance(partition, list):
+        parser.error('--proof-partition must contain a JSON array')
     options = _read(args.options) if args.options else payload.get('options', {})
     hint, reference = _schedule(args.hint), _schedule(args.strict_reference)
     if args.progress_jsonl:
@@ -101,7 +105,7 @@ def main():
                               time_quantum_us=args.time_quantum_us, progress=progress if args.progress_jsonl else None,
                               lazy_physical_arcs=args.lazy_physical_arcs, minimum_wafers=args.minimum_wafers,
                               lazy_link_seconds=args.lazy_link_seconds, monthly_windows=args.monthly_windows,
-                              bake_encoding=args.bake_encoding)
+                              bake_encoding=args.bake_encoding, partition=partition)
     else:
         output = dict(prefix=None, stage=dict(status='NOT_RUN', objective=args.objective), timing={})
     output['timing']['wallSeconds'] = monotonic() - started

@@ -12,6 +12,7 @@ from exact_bake_sorted import add_sorted_bake_resources
 from exact_calendar import add_flexible_calendars
 from exact_cp_resources import add_cp_resources
 from exact_lazy_cp import add_lazy_cp_resources
+from exact_partition import parse_branch
 from exact_prefix_domain import add_prefix_routes, prefix_domain, tighten_monthly_prefix
 from exact_scheduler import (Operation, _ScheduleModel, _add_cp_task, _hint_timings, _load_lots,
                              _operation_duration, _production_calendar, _solve_lazy_stage, _time_domain)
@@ -79,7 +80,8 @@ def _extract_prefix(ctx, routes, cp, bake, calendar, solver, grid):
 
 def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers', hint=None, reference=None,
                  time_quantum_us=None, cp_encoding='explicit', progress=None, lazy_physical_arcs=False,
-                 minimum_wafers=None, lazy_link_seconds=None, monthly_windows=False, bake_encoding='pooled'):
+                 minimum_wafers=None, lazy_link_seconds=None, monthly_windows=False, bake_encoding='pooled',
+                 partition=()):
     """Solve a primary maximum or strict production-rank challenge on an extendible prefix."""
     started = monotonic()
     if not isfinite(wall_seconds) or wall_seconds <= 0 or objective not in OBJECTIVES:
@@ -97,6 +99,10 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
     if lazy_link_seconds is not None and (cp_encoding != 'lazy' or not isfinite(lazy_link_seconds)
             or lazy_link_seconds <= 0 or (minimum_wafers is None and reference is None)):
         raise ValueError('Link guidance needs a finite round budget and an explicit proof or feasibility target')
+    partition = tuple(partition)
+    monthly_branches = [parse_branch(branch) for branch in partition]
+    if any(decision['kind'] != 'lot-in-month' for decision, _ in monthly_branches):
+        raise ValueError('The month-prefix cover supports only complementary lot-in-month decisions')
     options = dict(options or {}, strategy='attainment', optimizationObjective='overall-mps')
     data = normalize_platforms(data)
     data['wip'] = resolve_wip(data)
@@ -112,6 +118,11 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
     domain = prefix_domain(ctx, grid, _operation_duration)
     model = _ScheduleModel(filter_hints=True)
     routes, monthly = add_prefix_routes(model, ctx, grid, domain, Operation, _operation_duration)
+    for decision, positive in monthly_branches:
+        key = decision['lotKey']
+        if key not in monthly:
+            raise ValueError('A prefix branch refers to an unknown scoreable Lot')
+        model.add(monthly[key] == int(positive))
     resource_hint = _prefix_hint(model, routes, monthly, grid, domain.cutoff, ctx['monthEnd'], hint)
     calendar = add_flexible_calendars(ctx, model, routes, grid, domain.horizon, hint)
     cp_operations = [op for route in routes.values() for op in route if op.step.startswith('CP')]
@@ -152,7 +163,8 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
     stats = dict(variableCount=len(model.proto.variables), constraintCount=len(model.proto.constraints),
                  cpOperations=len(cp_operations), bakeOperations=len(bake_operations),
                  modelSeconds=monotonic() - started - model.hint_seconds, hintSeconds=model.hint_seconds,
-                 monthlyWindows=tightening, bakeEncoding=bake_encoding, bakePools=bake.pool_sizes)
+                 monthlyWindows=tightening, bakeEncoding=bake_encoding, bakePools=bake.pool_sizes,
+                 lotMonthBranchCount=len(monthly_branches))
     if progress is not None:
         progress(dict(stats, event='model', domain=asdict(domain), modelTimeQuantumUs=grid.quantum))
     remaining = wall_seconds - (monotonic() - started)
@@ -187,6 +199,7 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
                                modelTimeQuantumUs=grid.quantum, sourceTimeQuantumUs=grid.constant_quantum,
                                cutoffMs=grid.absolute(domain.cutoff), horizonMs=grid.absolute(domain.horizon),
                                domain=asdict(domain), assumedPrefix=prefix, strictTarget=target,
+                               proofPartition=list(partition),
                                minimumWafers=minimum_wafers, lazyLinkRoundBudget=lazy_link_seconds,
                                cpEncoding=cp_encoding, bakeEncoding=bake_encoding, lazyPhysicalArcs=lazy_physical_arcs,
                                timing=stats | dict(totalSeconds=monotonic() - started)))

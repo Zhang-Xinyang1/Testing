@@ -12,6 +12,20 @@ if ortools is not None:
 
 @unittest.skipIf(ortools is None, 'install requirements-exact.txt for exact prefix tests')
 class ExactPrefixTest(unittest.TestCase):
+    def test_monthly_branch_cover_retains_the_best_of_both_leaves(self):
+        fixture = data_for({'A': [['CP1', 'R', 30]]}, [('A', 3, START), ('A', 2, START)])
+        root = solve_prefix(fixture, wall_seconds=8, cp_encoding='lazy')
+        decision = dict(kind='lot-in-month', lotKey='LOT-000001')
+        values = []
+        for positive in (False, True):
+            path = [dict(decision=decision, positive=positive)]
+            result = solve_prefix(fixture, wall_seconds=8, cp_encoding='lazy', partition=path)
+            self.assertEqual(result['proofPartition'], path)
+            self.assertEqual(result['stage']['status'], 'OPTIMAL')
+            values.append(result['stage']['value'])
+        self.assertEqual(values, [2, 5])
+        self.assertEqual(max(values), root['stage']['value'])
+
     def test_strict_month_and_optional_cp_match_the_full_optimum(self):
         fixture = data_for({'A': [['CP1', 'R', 90]], 'B': [['CP1', 'S', 45], ['QTIME1', '7', 7]],
                             'C': [['CP1', 'R', 60]]}, [('A', 3, START), ('B', 2, START),
