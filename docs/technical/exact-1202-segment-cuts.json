@@ -1,0 +1,62 @@
+{
+  "fixedProfileSha256": "c01f0fd9243c195406b2bfe2cf4fa631923228ded11930eb24cb19b0646a3e49",
+  "inputScope": "allcp, all 10,381 wafers, at most 63 monthly changeovers, one joint profile",
+  "quantumMs": 3600000,
+  "novelSegments": 63,
+  "carriedSegmentPlaceholders": 6,
+  "baselineAdjacentJohnsonCuts": 61,
+  "newNonconsecutivePairs": 51,
+  "violatedNonconsecutivePairs": 22,
+  "largestNonconsecutiveShortageHours": 510,
+  "volumeInequalities": 93,
+  "violatedVolumeInequalities": 34,
+  "volumeShortagesByRecipe": [
+    {
+      "recipe": "R29",
+      "types": [
+        "CP-A",
+        "CP-B",
+        "CP-C"
+      ],
+      "hours": 463
+    },
+    {
+      "recipe": "R30",
+      "types": [
+        "CP-A",
+        "CP-B",
+        "CP-C"
+      ],
+      "hours": 412
+    },
+    {
+      "recipe": "R18",
+      "types": [
+        "CP-A",
+        "CP-B",
+        "CP-C"
+      ],
+      "hours": 351
+    },
+    {
+      "recipe": "R20",
+      "types": [
+        "CP-A",
+        "CP-C"
+      ],
+      "hours": 345
+    },
+    {
+      "recipe": "R29",
+      "types": [
+        "CP-B",
+        "CP-C"
+      ],
+      "hours": 266
+    }
+  ],
+  "combinedNativeStatus": "UNKNOWN",
+  "combinedSingleWorkerSeconds": 50,
+  "combinedNativeBranches": 1899441,
+  "newFullDomainExclusions": 0
+}
