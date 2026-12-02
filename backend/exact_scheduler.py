@@ -1099,7 +1099,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
 
         cover, installed = replay_full_delivery_type_cover(data, ctx['machines'], monthly_changeover_cap, monthly_type_regions)
         type_cover = {'status': cover['status'], 'capacityMs': cover['regionCapacityUpperMs'],
-                      'baseIntroductions': cover['baseIntroductions']}
+                      'baseIntroductions': cover['baseIntroductions'], 'jointStatus': cover.get('jointStatus')}
         if cover['status'] == 'COMPLETE':
             type_cover.update(cover['counts'])
             if not cover['hasRelaxedCover']:
@@ -1134,9 +1134,11 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if calendar is not None:
         calendar.bind_cp(cp)
     if cover is not None and cover.get('hasRelaxedCover'):
+        joint = (cover['jointRecipeOrder'], cover['jointTypeMasks']) if cover.get('jointStatus') == 'COMPLETE' else None
         type_cover.update(add_monthly_type_profiles(model, cp, cp_ops, ctx['machines'], cover['typeOrder'],
                                                    cover['supportedTypeMasks'], installed=installed,
-                                                   introduction_cap=monthly_changeover_cap if installed is not None else None))
+                                                   introduction_cap=monthly_changeover_cap if installed is not None else None,
+                                                   joint=joint))
     add_partition_constraints(model, partition_choices, routes, monthly, cp, grid)
     capacity_cuts = None
     if all_monthly and mode == 'full' and capacity_cut_mode != 'none':

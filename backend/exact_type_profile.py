@@ -17,12 +17,16 @@ def replay_full_delivery_type_cover(data, machines, through, regions):
     stop = start + data['meta']['days'] * DAY
     capacities, _ = _capacities(data, start, stop, conservative=False)
     complete = {machine['type']: capacities.get(machine['type'], 0) for machine in machines}
-    report = pareto_type_cover(data, regions, through=through, type_capacity_upper_ms=complete)
+    report = pareto_type_cover(data, regions, through=through, type_capacity_upper_ms=complete,
+                               joint_limit=512, exact_type_introductions=through)
     installed = None
     if report.get('hasRelaxedCover'):
-        weighted = weighted_changeover_certificate(data, list(zip(regions, (65, 35))),
-                                                  through=max(0, through - 1), card_prep=True)
-        if through == 0 or weighted['monthlyChangeoversLowerBound'] >= through:
+        saturated = report.get('pureTypeIntroductionsLowerBound') == through
+        if not saturated:
+            weighted = weighted_changeover_certificate(data, list(zip(regions, (65, 35))),
+                                                      through=max(0, through - 1), card_prep=True)
+            saturated = weighted['monthlyChangeoversLowerBound'] >= through
+        if saturated:
             horizon = ceil(stop - start)
             resources, free = _machines(data, start, horizon)
             groups, eligible = _machine_masks(data, resources)
@@ -53,7 +57,7 @@ def machines_for_type_profiles(operations, machines, type_order, supported, inst
 
 
 def add_monthly_type_profiles(model, cp, operations, machines, type_order, supported,
-                              installed=None, introduction_cap=None):
+                              installed=None, introduction_cap=None, joint=None):
     """Restrict the set of production types, independent of machine order."""
     type_index = {kind: index for index, kind in enumerate(type_order)}
     machine_types = {cp.machine_indices[machine['id']]: type_index[machine['type']]
@@ -106,7 +110,7 @@ def add_monthly_type_profiles(model, cp, operations, machines, type_order, suppo
                 model.add(assignment == new_owners[key]).only_enforce_if(selected)
             by_recipe_type[op.recipe, kind].append(selected)
 
-    introductions = []
+    introductions, footprints = [], {}
     for recipe, profiles in sorted(supported.items()):
         mask = []
         for kind in range(len(type_order)):
@@ -124,10 +128,18 @@ def add_monthly_type_profiles(model, cp, operations, machines, type_order, suppo
         if profiles:
             footprint = model.new_int_var_from_domain(cp_model.Domain.from_values(sorted(profiles)), 'required_cp_type_profile')
             model.add(footprint == sum(mask))
+            footprints[recipe] = footprint
         else:
             model.add(False)
     if introduction_cap is not None:
         model.add(sum(introductions) == introduction_cap)
+    if joint is not None:
+        order, rows = joint
+        if rows and footprints:
+            model.add_allowed_assignments([footprints[recipe] for recipe in order], rows)
+        elif not rows:
+            model.add(False)
     return {'recipes': len(supported), 'machineTypeSelectors': selectors,
             'supportedProfiles': sum(len(profiles) for profiles in supported.values()),
+            'jointProfiles': len(joint[1]) if joint is not None else None,
             'typeIntroductionsUseEntireBudget': installed is not None, 'sharedTypeMachineVariables': len(new_owners)}

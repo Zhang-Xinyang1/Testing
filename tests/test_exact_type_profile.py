@@ -54,3 +54,19 @@ class ExactTypeProfileTests(unittest.TestCase):
         self.assertEqual(sorted(solver.value(machine) for machine in owners.values()), [0, 1])
         model.add(owners['A'] == owners['B'])
         self.assertEqual(solver.solve(model), cp_model.INFEASIBLE)
+
+    def test_joint_profiles_keep_only_jointly_supported_recipe_assignments(self):
+        model = cp_model.CpModel()
+        machines = [{'id': 'M1', 'type': 'A'}, {'id': 'M2', 'type': 'C'}]
+        owners = {recipe: model.new_int_var(0, 1, recipe) for recipe in ('R', 'S')}
+        cp = SimpleNamespace(machine_indices={'M1': 0, 'M2': 1}, machine_assignment=lambda lot, _: owners[lot])
+        operations = [SimpleNamespace(lot_key=recipe, op_index=0, present=None, recipe=recipe) for recipe in owners]
+        details = add_monthly_type_profiles(model, cp, operations, machines, ('A', 'C'), {'R': [1, 2], 'S': [1, 2]},
+                                            joint=(('S', 'R'), [(1, 2), (2, 1)]))
+        self.assertEqual(details['jointProfiles'], 2)
+        solver = cp_model.CpSolver()
+        solver.parameters.num_workers = 1
+        self.assertEqual(solver.solve(model), cp_model.OPTIMAL)
+        self.assertNotEqual(solver.value(owners['R']), solver.value(owners['S']))
+        model.add(owners['R'] == owners['S'])
+        self.assertEqual(solver.solve(model), cp_model.INFEASIBLE)
