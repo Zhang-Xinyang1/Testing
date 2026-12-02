@@ -85,6 +85,23 @@ class ProfileRecipeSegmentTests(unittest.TestCase):
         self.assertEqual(result['status'], 'FEASIBLE_SEGMENT_RELAXATION')
         self.assertEqual(result['segmentWitnessReplay'], verify_profile_segment_witness(data, result))
 
+    def test_coupled_work_includes_work_that_can_choose_either_segment(self):
+        data = data_for([('first', 'R1', 'CP-A', 90), ('second', 'R1', 'CP-B', 60),
+                         ('shared', 'R1', 'CP-A/CP-B', 77)], machine_types=('CP-A', 'CP-B'),
+                        fixed=[(0, 'R0', BEFORE, AFTER, False), (1, 'R0', BEFORE, AFTER, False)])
+        settings = dict(threshold=2, regions=REGIONS, selector=select(data, 2), quantum_ms=11*MIN)
+        before = build_profile_recipe_segments(data, **settings)
+        after = build_profile_recipe_segments(data, **settings, coupled_work=True)
+        fixed = {'segmentEndpoints': [[1, 20], [1, 17]]}
+        self.assertTrue(verify_profile_segment_witness(data, before | fixed)['feasibleInSegmentRelaxation'])
+        shared, = [row for row in after['coupledWork'] if len(row['segments']) == 2]
+        self.assertEqual(shared, {'segments': [0, 1], 'pureWorkMs': 227*MIN, 'minimumTicks': 41})
+        with self.assertRaisesRegex(ValueError, 'combined workload'):
+            verify_profile_segment_witness(data, after | fixed)
+        solved = solve_profile_recipe_segments(data, **settings, coupled_work=True, wall_seconds=5)
+        self.assertEqual(solved['status'], 'FEASIBLE_SEGMENT_RELAXATION')
+        self.assertEqual(verify_profile_segment_witness(data, solved)['checkedCoupledWorkRows'], 3)
+
     def test_flooring_both_endpoints_keeps_touching_intervals_feasible(self):
         data = flowshop_fixture()
         quantum = 11*MIN

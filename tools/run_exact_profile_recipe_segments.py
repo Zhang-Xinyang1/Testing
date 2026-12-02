@@ -26,6 +26,8 @@ def main():
     parser.add_argument('--min-free-mib', type=int, default=MIN_FREE_MIB)
     parser.add_argument('--core', type=int)
     parser.add_argument('--no-johnson', action='store_true')
+    parser.add_argument('--skipped-stages', action='store_true', help='also constrain nonconsecutive forced CP stages')
+    parser.add_argument('--coupled-work', action='store_true', help='bound aggregate work across novel recipe segments')
     parser.add_argument('--physical-owners', action='store_true',
                         help='select real eligible owners and use unavoidable calendar overlap')
     parser.add_argument('--build-only', action='store_true')
@@ -35,7 +37,10 @@ def main():
         parser.error('Write the private profile domain outside Git worktrees')
     if args.selector and len(args.region or ()) != 2:
         parser.error('Provide two --region flags matching the original profile cover')
-    if args.replay_assignment and (args.region or args.no_johnson or args.physical_owners or args.quantum_ms != 1):
+    if args.skipped_stages and args.no_johnson:
+        parser.error('Skipped CP stages require the Johnson bounds')
+    if args.replay_assignment and (args.region or args.no_johnson or args.physical_owners or args.quantum_ms != 1
+                                   or args.skipped_stages or args.coupled_work):
         parser.error('Witness replay uses its recorded model settings')
     if not 1 <= args.memory_mib <= 420 or args.min_free_mib < MIN_FREE_MIB:
         parser.error(f'Choose a hard limit up to 420 MiB and at least {MIN_FREE_MIB} MiB free physical memory')
@@ -102,7 +107,8 @@ def main():
     try:
         result = solve_profile_recipe_segments(data, threshold=selector['threshold'], regions=regions, selector=selector,
                                                quantum_ms=args.quantum_ms, johnson=not args.no_johnson,
-                                               physical_owners=args.physical_owners, wall_seconds=args.wall_seconds,
+                                               physical_owners=args.physical_owners, include_skipped_stages=args.skipped_stages,
+                                               coupled_work=args.coupled_work, wall_seconds=args.wall_seconds,
                                                build_only=args.build_only, progress=progress)
     except MemoryError:
         if job is not None and partial:

@@ -125,6 +125,22 @@ class SaturatedFlowShopTest(unittest.TestCase):
         self.assertFalse(saturated_flowshop_bounds(ctx, installed, lambda ms: ms // MIN,
                                                    operation_types=eligibility, machine_types=['C']))
 
+    def test_skipped_stage_counts_cp_bake_and_qtime_and_never_duplicates_endpoint(self):
+        lot = dict(key='one', allowedTypes=['A'], wafer=2,
+                   ops=[('CP1', 'R', 5), ('CP2', 'S', 9), ('QTIME1', '7', 7),
+                        ('BAKE', '210C24H', 24), ('CP3', 'T', 11), ('CP4', 'T', 13)])
+        ctx = dict(lots=[lot], machines=[dict(id='A1', type='A', available=True)])
+        args = ctx, {'A1': 'F'}, lambda ms: ms // MIN
+        self.assertFalse(saturated_flowshop_bounds(*args))
+        cuts = saturated_flowshop_bounds(*args, include_skipped_stages=True)
+        r_t, = (cut for cut in cuts if (cut.first_recipe, cut.second_recipe) == ('R', 'T'))
+        self.assertTrue(r_t.skipped_stages)
+        job, = r_t.jobs
+        self.assertEqual((job.first, job.second), (('one', 0), ('one', 5)))
+        expected_transit = 18 + 7 + 26*60 + 22
+        self.assertEqual(job.transit_ticks, expected_transit)
+        self.assertEqual(r_t.minimum_span, 10 + expected_transit + 26)
+
     def test_union_keeps_ambiguous_operations_and_missing_keys_conservative(self):
         ctx = _sample()
         ctx['lots'] = sorted([lot for lot in ctx['lots'] if lot['key'] in ('a', 'd')], key=lambda lot: lot['key'])

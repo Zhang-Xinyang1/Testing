@@ -95,6 +95,7 @@ def run(args):
                     prioritySha256=digest(args.priority) if args.priority else None)
     if segment_quantum:
         settings['physicalSegmentsQuantumMs'] = segment_quantum
+        settings['strengthenedSegments'] = args.strengthened_segments
     ledger = read_json(ledger_path) if ledger_path.is_file() else dict(settings=settings, order=order, attempts={},
                                                                       closedByCapacityCertificate=closed)
     if ledger['settings'] != settings or ledger['order'] != order:
@@ -119,6 +120,8 @@ def run(args):
             runner = 'run_exact_profile_recipe_segments.py'
             options.extend(('--selector', str(files[node]), '--quantum-ms', str(segment_quantum),
                             '--min-free-mib', str(args.min_free_mib), '--physical-owners'))
+            if args.strengthened_segments:
+                options.extend(('--skipped-stages', '--coupled-work'))
         else:
             runner = 'run_exact_saturated_shared_capacity.py'
             options.extend(('--threshold', str(cover['through']), '--joint-profiles', '--card-prep',
@@ -157,11 +160,15 @@ def main():
     parser.add_argument('--core', type=int)
     parser.add_argument('--physical-segments-quantum-ms', type=int,
                         help='screen each profile using physical recipe segments on the given relaxed time grid')
+    parser.add_argument('--strengthened-segments', action='store_true',
+                        help='include skipped CP stages and shared recipe workload in each physical segment screen')
     args = parser.parse_args()
     if not isfinite(args.seconds) or args.seconds <= 0 or not 1 <= args.memory_mib <= 420:
         parser.error('Choose a positive budget and a hard memory cap up to 420 MiB')
     if args.physical_segments_quantum_ms is not None and args.physical_segments_quantum_ms <= 0:
         parser.error('Physical segment screening requires a positive quantum')
+    if args.strengthened_segments and args.physical_segments_quantum_ms is None:
+        parser.error('The additional cuts require a physical segment screen')
     if args.limit < 0 or args.min_free_mib < 3800:
         parser.error('Choose a nonnegative limit and at least 3800 MiB available physical memory')
     args.out = args.out.resolve()

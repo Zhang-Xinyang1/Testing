@@ -25,6 +25,7 @@ class CpFlowShopBound:
     transit_ticks: int
     johnson_ticks: int
     second_machine_type: str | None = None
+    skipped_stages: bool = False
 
     @property
     def first_machine_type(self):
@@ -51,9 +52,36 @@ def johnson_makespan(processing):
     return second_end
 
 
+def _route_job(lot, first, second, duration_ticks):
+    route, wafers = lot['ops'], lot['wafer']
+    before = duration_ticks(route[first][2] * MIN * wafers)
+    after = duration_ticks(route[second][2] * MIN * wafers)
+    waits = []
+    for step, _, amount in route[first+1:second]:
+        if step.startswith('CP'):
+            waits.append(duration_ticks(amount * MIN * wafers))
+        elif step == 'BAKE':
+            # The Lot is released after process end. Cooldown only retains the chamber.
+            waits.append(duration_ticks((amount + 2) * HOUR))
+        elif step == 'QTIME1':
+            waits.append(duration_ticks(amount * MIN))
+        else:
+            raise ValueError('Unknown operation between the selected CP stages')
+    if any(type(wait) is not int or wait < 0 for wait in waits):
+        raise ValueError('Inter-stage processing needs nonnegative integer ticks')
+    return CpFlowShopJob((lot['key'], first), (lot['key'], second), before, after, sum(waits))
+
+
+def _standalone_span(job):
+    return job.first_ticks + job.transit_ticks + job.second_ticks
+
+
 def saturated_flowshop_bounds(ctx, installed, duration_ticks, *, machine_types=None, minimum_jobs=2,
-                              operation_types=None):
-    """Collect mandatory consecutive CP pairs with individually forced types.
+                              operation_types=None, include_skipped_stages=False):
+    """Collect CP pairs with individually forced types.
+
+    Consecutive CP pairs use the requested minimum cohort size. Optional
+    skipped-stage pairs include single Lots and all mandatory transit work.
 
     The caller verifies that novel (recipe, type) pairs exhaust the
     changeover cap and that there are no later fixed recipe resets. A new
@@ -77,7 +105,7 @@ def saturated_flowshop_bounds(ctx, installed, duration_ticks, *, machine_types=N
     allowed = set(by_type) if machine_types is None else set(machine_types)
     carried = {kind: {installed[key] for key in devices}
                for kind, devices in by_type.items() if kind in allowed and all(installed.get(key) for key in devices)}
-    groups = defaultdict(list)
+    groups, skipped = defaultdict(list), defaultdict(list)
     for lot in ctx['lots']:
         lot_types = set(lot['allowedTypes'])
         if lot.get('unscheduledReason') or (operation_types is None and len(lot_types) != 1):
@@ -98,32 +126,35 @@ def saturated_flowshop_bounds(ctx, installed, duration_ticks, *, machine_types=N
             upstream, downstream = forced.get(first), forced.get(second)
             if upstream is None or downstream is None or upstream == downstream:
                 continue
-            before = duration_ticks(route[first][2] * MIN * lot['wafer'])
-            after = duration_ticks(route[second][2] * MIN * lot['wafer'])
-            waits = []
-            for step, _, amount in route[first+1:second]:
-                if step == 'QTIME1':
-                    waits.append(duration_ticks(amount * MIN))
-                elif step == 'BAKE':
-                    # A lot releases at bake process end. The chamber retains cooldown.
-                    waits.append(duration_ticks((amount + 2) * HOUR))
-                else:
-                    raise ValueError('Unknown operation between consecutive CP steps')
-            if any(type(wait) is not int or wait < 0 for wait in waits):
-                raise ValueError('Inter-stage processing needs nonnegative integer ticks')
-            groups[upstream, downstream].append(
-                CpFlowShopJob((lot['key'], first), (lot['key'], second), before, after, sum(waits)))
+            groups[upstream, downstream].append(_route_job(lot, first, second, duration_ticks))
+        if not include_skipped_stages:
+            continue
+        per_lot = {}
+        for offset, first in enumerate(cp_indices):
+            for second in cp_indices[offset+2:]:
+                upstream, downstream = forced.get(first), forced.get(second)
+                if upstream is None or downstream is None or upstream == downstream:
+                    continue
+                endpoints = upstream, downstream
+                job = _route_job(lot, first, second, duration_ticks)
+                # One Lot can have a repeated recipe. Represent it once per ordered
+                # pair of segments so its resource occurrence is never counted twice.
+                if endpoints not in per_lot or _standalone_span(job) > _standalone_span(per_lot[endpoints]):
+                    per_lot[endpoints] = job
+        for endpoints, job in per_lot.items():
+            skipped[endpoints].append(job)
 
     result = []
-    for ((first_type, first_recipe), (second_type, second_recipe)), jobs in sorted(groups.items()):
-        # Shifting all second-stage work by the same threshold leaves its
-        # serial resource feasible and gives ordinary upstream precedence.
-        for transit in sorted({job.transit_ticks for job in jobs}):
-            subset = tuple(job for job in jobs if job.transit_ticks >= transit)
-            if len(subset) >= minimum_jobs:
-                base = johnson_makespan((job.first_ticks, job.second_ticks) for job in subset)
-                result.append(CpFlowShopBound(first_type, first_recipe, second_recipe, subset, transit, base,
-                                              second_type))
+    for collections, minimum, skipped_stages in ((groups, minimum_jobs, False), (skipped, 1, True)):
+        for ((first_type, first_recipe), (second_type, second_recipe)), jobs in sorted(collections.items()):
+            # Shifting every second-stage operation by the chosen common
+            # transit threshold preserves its serial resource capacity.
+            for transit in sorted({job.transit_ticks for job in jobs}):
+                subset = tuple(job for job in jobs if job.transit_ticks >= transit)
+                if len(subset) >= minimum:
+                    base = johnson_makespan((job.first_ticks, job.second_ticks) for job in subset)
+                    result.append(CpFlowShopBound(first_type, first_recipe, second_recipe, subset, transit, base,
+                                                  second_type, skipped_stages))
     return tuple(result)
 
 
@@ -147,6 +178,7 @@ def add_saturated_flowshop_bounds(model, routes, bounds):
         model.add_max_equality(last, ends)
         model.add(last >= first + bound.minimum_span)
     return {'flowshopBounds': len(bounds),
+            'skippedStageFlowshopBounds': sum(bound.skipped_stages for bound in bounds),
             'crossTypeFlowshopBounds': sum(bound.second_machine_type is not None
                                            and bound.first_machine_type != bound.second_machine_type for bound in bounds),
             'maximumFlowshopBoundTicks': max((bound.minimum_span for bound in bounds), default=0)}

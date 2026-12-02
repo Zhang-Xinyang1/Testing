@@ -1254,7 +1254,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         device_types = {machine['id']: machine['type'] for machine in ctx['machines']}
         operation_types = {key: {device_types[device] for device in allowed} for key, allowed in domains.items()}
         type_cover['saturatedFlowshop'] = add_saturated_flowshop_bounds(
-            model, routes, saturated_flowshop_bounds(ctx, installed, grid.duration, operation_types=operation_types))
+            model, routes, saturated_flowshop_bounds(ctx, installed, grid.duration, operation_types=operation_types,
+                                                    include_skipped_stages=True))
         modeling_seconds += monotonic() - hull_started - (model.hint_seconds - old_hint_seconds)
     solve_started = monotonic()
     hint_seconds = solve_started - started - modeling_seconds

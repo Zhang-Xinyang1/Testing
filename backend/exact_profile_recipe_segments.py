@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
+from itertools import combinations
 from math import floor, isfinite
 from time import monotonic
 
@@ -101,14 +102,14 @@ def _segment_for(recipe, kind, rows, mandatory, typed, physical, slots, release_
     return result, viable, pool
 
 
-def _span_specs(source, prepared, segment_indices, quantum):
+def _span_specs(source, prepared, segment_indices, quantum, include_skipped_stages):
     _, _, _, machines, _, lots, observations, _ = source
     names = prepared.record['typeOrder']
     installed = {prepared.machines[m]: recipe for recipe, mask in prepared.carried.items() for m in _indices(mask)}
     capabilities = _type_sets(observations, prepared, names)
     named = {key: possible if observations[key].duration else set() for key, possible in capabilities.items()}
     cohorts = saturated_flowshop_bounds(dict(machines=machines, lots=lots), installed, floor,
-                                        operation_types=named)
+                                        operation_types=named, include_skipped_stages=include_skipped_stages)
     specs = []
     for cohort in cohorts:
         upstream = (cohort.first_recipe, cohort.first_machine_type)
@@ -119,7 +120,29 @@ def _span_specs(source, prepared, segment_indices, quantum):
         span = cohort.minimum_span+RECIPE_PREP
         specs.append(_Johnson(segment_indices[upstream], segment_indices[downstream], span//quantum,
                               cohort.minimum_span, len(cohort.jobs)))
-    return tuple(specs)
+    return tuple(specs), sum(cohort.skipped_stages for cohort in cohorts)
+
+
+def _volume_specs(observations, types, segments, quantum):
+    jobs_by_recipe = defaultdict(Counter)
+    for key, job in observations.items():
+        if possible := types[key]:
+            jobs_by_recipe[job.recipe][frozenset(possible)] += job.duration
+    novel = defaultdict(dict)
+    for index, segment in enumerate(segments):
+        if not segment.carried:
+            novel[segment.recipe][segment.kind] = index
+    for recipe, by_type in sorted(novel.items()):
+        for size in range(1, len(by_type)+1):
+            for subset in combinations(sorted(by_type), size):
+                work = sum(amount for types, amount in jobs_by_recipe[recipe].items() if types.issubset(subset))
+                if not work:
+                    continue
+                # Each floored segment length loses less than one tick. The sum
+                # is integral, even when the original source clocks may be real.
+                required = (work + size*RECIPE_PREP) // quantum - size + 1
+                yield dict(segments=[by_type[kind] for kind in subset], pureWorkMs=work,
+                           minimumTicks=max(0, required))
 
 
 def _type_sets(observations, prepared, names):
@@ -147,7 +170,7 @@ def _project_device_calendar(free, movable, horizon, quantum):
 
 
 def build_profile_recipe_segments(data, *, threshold, regions, selector, quantum_ms=1, johnson=True,
-                                  physical_owners=False):
+                                  physical_owners=False, include_skipped_stages=False, coupled_work=False):
     """Rebuild a source-derived leaf and expose integer domains without native search."""
     if type(quantum_ms) is not int or quantum_ms < 1:
         raise ValueError('Segment clock quantum must be a positive integer millisecond count')
@@ -161,8 +184,9 @@ def build_profile_recipe_segments(data, *, threshold, regions, selector, quantum
     release_by_device = [max((max(0, floor(parse_date(row['end'])-origin)) for row in machine['wip']
                               if parse_date(row['end']) >= origin), default=0) for machine in machines]
     capacity = {name: sum(machine['available'] and machine['type'] == name for machine in machines) for name in names}
+    operation_types = _type_sets(observations, prepared, names)
     eligible, forced = defaultdict(list), defaultdict(list)
-    for key, poss in _type_sets(observations, prepared, names).items():
+    for key, poss in operation_types.items():
         row = observations[key]
         for name in poss:
             eligible[row.recipe, name].append(row)
@@ -187,7 +211,8 @@ def build_profile_recipe_segments(data, *, threshold, regions, selector, quantum
     if new_count != threshold:
         raise ValueError('Novel recipe/type intervals no longer exhaust the certified threshold')
     segment_indices = {(segment.recipe, segment.kind): index for index, segment in enumerate(segments)}
-    spans = _span_specs(source, prepared, segment_indices, quantum_ms) if johnson else ()
+    spans, skipped_cohorts = (_span_specs(source, prepared, segment_indices, quantum_ms, include_skipped_stages)
+                             if johnson else ((), 0))
     if any(segments[row.second].maximum_end - segments[row.first].minimum_start < row.minimum_length
            for row in spans):
         errors.append(dict(reason='infeasible-johnson-span-domain'))
@@ -205,6 +230,14 @@ def build_profile_recipe_segments(data, *, threshold, regions, selector, quantum
                              maximumJohnsonRouteSpanMs=max((span.route_span_ms for span in spans), default=0),
                              segments=[asdict(item) for item in segments], spans=[asdict(item) for item in spans],
                              staticInfeasibility=errors)
+    if include_skipped_stages:
+        report['skippedStageCohorts'] = skipped_cohorts
+    if coupled_work:
+        volumes = list(_volume_specs(observations, operation_types, segments, quantum_ms))
+        report['coupledWork'] = volumes
+        if any(sum(segments[index].maximum_end-segments[index].minimum_start for index in row['segments'])
+               < row['minimumTicks'] for row in volumes):
+            errors.append(dict(reason='insufficient-combined-novel-recipe-segment-capacity'))
     if physical_owners:
         movable = _movable_windows(data, origin)
         names_with_candidates = {name for owners in candidate_devices for name in owners}
@@ -221,7 +254,9 @@ def verify_profile_segment_witness(data, report):
     rebuilt = build_profile_recipe_segments(data, threshold=report['threshold'], regions=report['regions'],
                                              selector=report['fixedJointProfile'], quantum_ms=report['quantumMs'],
                                              johnson=report['johnson'],
-                                             physical_owners='ownerCandidates' in report)
+                                             physical_owners='ownerCandidates' in report,
+                                             include_skipped_stages='skippedStageCohorts' in report,
+                                             coupled_work='coupledWork' in report)
     if any(report.get(key) != rebuilt[key] for key in ('jointTableSha256', 'segmentDomainSha256', 'inputSha256')):
         raise ValueError('The interval witness refers to a different segment domain')
     return _verify_endpoints(rebuilt, report['segmentEndpoints'], report.get('segmentOwners'))
@@ -284,8 +319,13 @@ def _verify_endpoints(report, endpoints, owners=None):
     for span in report['spans']:
         if endpoints[span['second']][1]-endpoints[span['first']][0] < span['minimum_length']:
             raise ValueError('Segment witness violates a Johnson span bound')
+    for row in report.get('coupledWork', ()):
+        if sum(endpoints[index][1]-endpoints[index][0] for index in row['segments']) < row['minimumTicks']:
+            raise ValueError('The segment witness violates the combined workload of a recipe across its eligible types')
     result = dict(checkedSegments=len(specs), checkedJohnsonSpans=len(report['spans']),
                   overlapPeakByType=peak, feasibleInSegmentRelaxation=True)
+    if 'coupledWork' in report:
+        result['checkedCoupledWorkRows'] = len(report['coupledWork'])
     if 'ownerCandidates' in report:
         result['checkedPhysicalOwners'] = _verify_owners(report, endpoints, owners)
     return result
@@ -335,12 +375,14 @@ def _add_physical_segments(model, report, starts, durations, ends):
 
 
 def solve_profile_recipe_segments(data, *, threshold, regions, selector, quantum_ms=1, johnson=True,
-                                   physical_owners=False, wall_seconds=25, build_only=False, progress=None):
+                                   physical_owners=False, include_skipped_stages=False, coupled_work=False,
+                                   wall_seconds=25, build_only=False, progress=None):
     if not isfinite(wall_seconds) or wall_seconds <= 0:
         raise ValueError('Use a finite positive wall-clock budget')
     began = monotonic()
     result = build_profile_recipe_segments(data, threshold=threshold, regions=regions, selector=selector,
-                                           quantum_ms=quantum_ms, johnson=johnson, physical_owners=physical_owners)
+                                           quantum_ms=quantum_ms, johnson=johnson, physical_owners=physical_owners,
+                                           include_skipped_stages=include_skipped_stages, coupled_work=coupled_work)
     result.update(status='SOURCE_DOMAIN_BUILT', wallBudgetSeconds=wall_seconds, buildSeconds=monotonic()-began,
                   decisionScope='necessary-profile-segment-relaxation')
     if progress:
@@ -367,6 +409,8 @@ def solve_profile_recipe_segments(data, *, threshold, regions, selector, quantum
         model.add_cumulative(members, [1]*len(members), result['machineCountByType'][kind])
     for span in result['spans']:
         model.add(ends[span['second']]-starts[span['first']] >= span['minimum_length'])
+    for row in result.get('coupledWork', ()):
+        model.add(sum(durations[index] for index in row['segments']) >= row['minimumTicks'])
     owners = _add_physical_segments(model, result, starts, durations, ends) if physical_owners else ()
     if invalid := model.validate():
         raise ValueError(invalid)
