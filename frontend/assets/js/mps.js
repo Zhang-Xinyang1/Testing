@@ -114,7 +114,8 @@
         'lot-same-state-backfill': '同配方同针卡插入与空档回填',
         'lot-critical-finish-card-reuse': '临界欠产批末测共卡',
         'lot-same-product-final-cp-swap': '同产品末道 CP 对调',
-        'borrow-two-wafer-grace': '借机前最后两片例外'
+        'borrow-two-wafer-grace': '借机前最后两片例外',
+        'borrow-joint-tail-repair': '借机顺延及末端联合修复'
       }[opt.selectedPlanStage];
       if (selectedStage) html += '<div class="note-card">最终采用至 ' + esc(selectedStage) + '。</div>';
       if (opt.deliveryComparison) html += deliveryComparison(opt.deliveryComparison, opt.selectedTrial);
@@ -185,6 +186,14 @@
       html += cpGraphStage('同产品末道 CP 对调', finalSwap);
       if (borrowGrace) {
         html += cpGraphStage('借机前最后两片例外', borrowGrace);
+        var joint = borrowGrace.jointTail;
+        if (joint && joint.triggered) {
+          var kept = joint.applied && borrowGrace.applied;
+          html += '<div class="note-card">借机顺延及末端联合修复' + (kept ? '已采用' : '保留原方案') +
+            ' · 交接候选 ' + num(joint.seedEvaluations || 0) + ' 张工序图 · 末端候选 ' + num(joint.tailEvaluations || 0) +
+            ' 张 · 校准 ' + num(joint.calibrationEvaluations || 0) + ' 张' +
+            (kept ? ' · 新增月内完成 ' + num(joint.after.completedWafers - borrowGrace.before.completedWafers) + ' 片' : '') + '。</div>';
+        }
         if (borrowGrace.selected && borrowGrace.applied) {
           var shift = borrowGrace.selected;
           html += '<div class="note-card">' + esc(shift.borrowId) + ' · ' + esc(shift.lotId) + ' ' + esc(shift.step) +

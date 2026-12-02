@@ -2,10 +2,13 @@ import copy
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
+from borrow_joint_tail import handoff_targets
 from borrow_rules import grace_evidence, two_wafer_balance
+from cp_reassignment import Operation
 from diagnostics import inspect_run
 from scheduler import HOUR, MIN, parse_date, run
 
@@ -77,6 +80,32 @@ def hard(data, result):
 
 
 class BorrowGraceTests(unittest.TestCase):
+    def test_joint_handoff_requires_the_borrow_to_move_the_final_cp_inside_the_bound(
+        self,
+    ):
+        route = [0, 1, 2]
+        graph = SimpleNamespace(
+            lot_routes=[({"key": "lot", "wafer": 25}, route)],
+            cutoff=1000,
+            operations=[
+                Operation({}, "cp", 100, 0),
+                Operation({"opIndex": 3}, "cp", 200, 0),
+                Operation({}, "qtime", 10, 0),
+            ],
+            assigned=[0, 0, None],
+        )
+        strict = SimpleNamespace(end=[790, 1050, 1060])
+        grace = SimpleNamespace(end=[789, 1001, 1011])
+        (target,) = handoff_targets(graph, strict, grace, 0)
+        self.assertEqual(
+            (target.op_index, target.old_ready, target.ready, target.latest),
+            (3, 790, 789, 790),
+        )
+        self.assertEqual(handoff_targets(graph, strict, grace, 1), [])
+        self.assertEqual(handoff_targets(graph, strict, strict, 0), [])
+        grace.end[-1] = 999
+        self.assertEqual(handoff_targets(graph, strict, grace, 0), [])
+
     def test_audit_reconstructs_flexible_nominal_appointment_and_keeps_actual_rows(
         self,
     ):

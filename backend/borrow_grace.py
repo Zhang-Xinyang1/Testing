@@ -1,12 +1,14 @@
 """Test small calendar changes around one planned borrow at a time."""
 
 from collections import Counter, defaultdict
+from copy import deepcopy
 from bisect import bisect_left
 from math import isfinite
 from time import perf_counter
 from typing import NamedTuple
 
 from borrow_rules import HOUR, grace_evidence, observed_cp_task, observed_lots
+from borrow_joint_tail import ROOT_BUDGET, TailSearch, handoff_targets
 from cp_delivery import Edit, _apply_edit
 from cp_exchange import _elapsed, _metrics
 from cp_reassignment import ScheduleGraph, _wip_protection
@@ -295,6 +297,126 @@ def _format_metrics(search, plan, last):
     return result
 
 
+def _commit_proposal(graph, proposal, plan):
+    machine = graph.machines[proposal.resource]
+    record = proposal.record
+    old = [proposal.witness["nominalStart"], proposal.witness["nominalEnd"]]
+    new = [proposal.witness["actualStart"], proposal.witness["actualEnd"]]
+    restored = record["status"] == "cancel"
+    reserved = (
+        sorted([*machine["reserved"], new])
+        if restored
+        else _after_removing(machine["reserved"], old, new)
+    )
+    if reserved is None:
+        return False
+    machine["reserved"], machine["_blocks"] = reserved, proposal.blocks
+    record.update(
+        start=new[0],
+        end=new[1],
+        status="delayed",
+        delay=new[0] - old[0],
+        grace=proposal.witness,
+        reserved=True,
+    )
+    if restored:
+        record.pop("reason", None)
+        record.pop("suggestion", None)
+        machine["borrows"].append(record)
+        machine["borrowMs"] += record["duration"]
+    else:
+        machine["borrows"] = [
+            record if row["id"] == record["id"] else row for row in machine["borrows"]
+        ]
+    _apply_edit(graph, proposal.edit)
+    graph.apply(plan)
+    return True
+
+
+def _joint_candidate(ctx, gap, search, nomination):
+    _, proposal, seed_plan, target, selected = nomination
+    isolated = deepcopy(ctx)
+    locked, anchors, _ = _wip_protection(isolated)
+    graph = ScheduleGraph(isolated, gap, locked, anchors)
+    record = next(
+        row for row in isolated["borrows"] if row["id"] == proposal.record["id"]
+    )
+    if not _commit_proposal(graph, proposal._replace(record=record), seed_plan):
+        return (
+            None,
+            {
+                "triggered": True,
+                "applied": False,
+                "skipReason": "missing-nominal-reservation",
+            },
+            None,
+        )
+    stage = TailSearch(isolated, gap, search, target, proposal.witness)
+    report, plan = stage.run()
+    if plan is None:
+        return None, report, None
+    report["after"]["resourceCalendarEnd"] = max(
+        [
+            report["after"]["lastResourceEnd"],
+            *(end for r in stage.g.resources for _, end in r["_blocks"]),
+        ]
+    )
+    old_completions = {
+        lot["key"]: search.reference.end[route[-1]]
+        for lot, route in search.graph.lot_routes
+    }
+    entered = [
+        {
+            "lotId": lot["id"],
+            "lotKey": lot["key"],
+            "ppn": lot["prod"],
+            "wafer": lot["wafer"],
+            "oldComplete": old_completions[lot["key"]],
+            "complete": plan.end[route[-1]],
+        }
+        for lot, route in stage.g.lot_routes
+        if plan.end[route[-1]] < stage.g.cutoff <= old_completions[lot["key"]]
+    ]
+    displaced = []
+    old_starts = {
+        (op.task["lotKey"], op.task["opIndex"]): search.reference.begin[i]
+        for i, op in enumerate(search.graph.operations)
+        if op.kind == "cp"
+    }
+    for key in stage.g.chains[proposal.resource]:
+        task = stage.g.operations[key].task
+        before = old_starts[task["lotKey"], task["opIndex"]]
+        if plan.begin[key] > before:
+            displaced.append(
+                {
+                    "lotId": task["lotId"],
+                    "lotKey": task["lotKey"],
+                    "step": task["step"],
+                    "originalBlockStart": before,
+                    "candidateBlockStart": plan.begin[key],
+                }
+            )
+    old_bakes = {
+        op.task["id"]: search.reference.begin[i]
+        for i, op in enumerate(search.graph.operations)
+        if op.kind == "bake"
+    }
+    report["selected"] = {
+        **selected,
+        "after": report["after"],
+        "rejected": [],
+        "displacedLotsOnMachine": displaced,
+        "predictedBakeClockChanges": sum(
+            plan.begin[i] != old_bakes[op.task["id"]]
+            for i, op in enumerate(stage.g.operations)
+            if op.kind == "bake"
+        ),
+    }
+    report["newMonthLots"] = entered
+    report["deliveryGainsByPpn"] = dict(plan.completed - search.baseline)
+    return isolated, report, plan
+
+
 def repair_borrow_grace(ctx, gap, *, budget=GRAPH_BUDGET):
     started = perf_counter()
     report = {
@@ -375,7 +497,7 @@ def repair_borrow_grace(ctx, gap, *, budget=GRAPH_BUDGET):
             p.node if p.node is not None else -1,
         )
     )
-    attempts, winner = [], None
+    attempts, winner, nominations = [], None, []
     rejected = Counter()
     for p in proposals[: budget - 1]:
         machine = graph.machines[p.resource]
@@ -471,6 +593,18 @@ def repair_borrow_grace(ctx, gap, *, budget=GRAPH_BUDGET):
         }
         attempts.append(attempt)
         rejected.update(failures)
+        if (
+            p.scope == "same-queue"
+            and trial is not None
+            and set(failures) <= {"no-protected-improvement", "end-boundary"}
+        ):
+            for target in handoff_targets(graph, reference, trial, p.resource):
+                priority = (
+                    -target.wafer,
+                    -(target.old_ready - target.ready),
+                    target.latest,
+                )
+                nominations.append((priority, p, trial, target, attempt))
         if not failures:
             score = (
                 -gain,
@@ -489,48 +623,55 @@ def repair_borrow_grace(ctx, gap, *, budget=GRAPH_BUDGET):
         rejected=dict(rejected),
         attempts=attempts,
     )
+    for nomination in sorted(nominations, key=lambda row: row[0])[:ROOT_BUDGET]:
+        improved, joint, plan = _joint_candidate(ctx, gap, search, nomination)
+        report["jointTail"] = joint
+        if improved is not None:
+            gain = sum(plan.completed.values()) - sum(search.baseline.values())
+            result = joint["after"]
+            score = (
+                -gain,
+                plan.monthly,
+                plan.whole,
+                result["lastLotEnd"],
+                result["lastResourceEnd"],
+                plan.span,
+                nomination[1].witness["remainingMinutes"],
+            )
+            if winner is not None and score >= winner[0]:
+                joint.update(applied=False, skipReason="ordinary-borrow-preferred")
+                continue
+            ctx.clear()
+            ctx.update(improved)
+            return dict(
+                report,
+                applied=True,
+                solutionStage="borrow-joint-tail-repair",
+                after=joint["after"],
+                selected=joint["selected"],
+                newMonthLots=joint["newMonthLots"],
+                lostMonthLots=[],
+                deliveryGainsByPpn=joint["deliveryGainsByPpn"],
+                runtimeMs=_elapsed(started),
+            )
+    if not nominations:
+        report["jointTail"] = {
+            "triggered": False,
+            "applied": False,
+            "skipReason": "no-causal-month-end-handoff",
+        }
     if winner is None:
         reason = (
             "no-protected-borrow-improvement" if proposals else "no-two-wafer-window"
         )
         return dict(report, skipReason=reason, runtimeMs=_elapsed(started))
-    _, p, edit, plan, selected = winner
-    machine = graph.machines[p.resource]
-    record = p.record
-    old = [p.witness["nominalStart"], p.witness["nominalEnd"]]
-    new = [p.witness["actualStart"], p.witness["actualEnd"]]
-    restored = record["status"] == "cancel"
-    reserved = (
-        sorted([*machine["reserved"], new])
-        if restored
-        else _after_removing(machine["reserved"], old, new)
-    )
-    if reserved is None:
+    _, p, _, plan, selected = winner
+    if not _commit_proposal(graph, p, plan):
         return dict(
             report,
             skipReason="missing-nominal-reservation",
             runtimeMs=_elapsed(started),
         )
-    machine["reserved"], machine["_blocks"] = reserved, p.blocks
-    record.update(
-        start=new[0],
-        end=new[1],
-        status="delayed",
-        delay=new[0] - old[0],
-        grace=p.witness,
-        reserved=True,
-    )
-    if restored:
-        record.pop("reason", None)
-        record.pop("suggestion", None)
-        machine["borrows"].append(record)
-        machine["borrowMs"] += record["duration"]
-    else:
-        machine["borrows"] = [
-            record if row["id"] == record["id"] else row for row in machine["borrows"]
-        ]
-    _apply_edit(graph, edit)
-    graph.apply(plan)
     entered = [
         {
             "lotId": lot["id"],
