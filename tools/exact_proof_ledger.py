@@ -1,0 +1,316 @@
+"""Build a lexicographic proof ledger from independently audited XMC schedules."""
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from contextlib import closing
+import json
+import math
+from pathlib import Path
+import sqlite3
+import subprocess
+
+from exact_incumbents import audit_snapshot, read_incumbent
+from run_exact_experiment import (
+    DAY, OBJECTIVES, ROOT, SCENARIOS, file_sha256, parse_date, rank, read_json,
+    require, resolve_wip, row_key, sha256_json, work_root,
+)
+
+
+PROOF_PLAN = "6d1b840e8eaae1fb556a627f37dfcf9b17380d11"
+COMPLETE_SCOPE = "complete-production-domain"
+GLOBAL_RELAXATION = "global-completion-relaxation"
+TIME_UNIT = "milliseconds-after-planning-start"
+
+
+def archive_snapshot(archive):
+    database_path = archive / "incumbents.sqlite3"
+    require(database_path.is_file(), "missing incumbent archive database")
+    with closing(sqlite3.connect(database_path.as_uri() + "?mode=ro", uri=True, timeout=30)) as database:
+        database.execute("BEGIN")
+        schedules = {name: read_incumbent(database, name) for name in SCENARIOS}
+    for case, schedule in schedules.items():
+        require(schedule is not None, f"missing archived schedule for {case}")
+        artifact = archive / schedule["archiveFile"]
+        require(file_sha256(artifact) == schedule["scheduleSha256"], "archived artifact hash mismatch")
+    return schedules
+
+
+def domain_inputs(fixtures, incumbent):
+    grouped = {}
+    for case in SCENARIOS:
+        data, digest, _, options, _, _ = work_root(fixtures, case)
+        grace = bool(options.get("borrowTwoWaferGrace", data.get("borrowTwoWaferGrace", False)))
+        key = digest, grace
+        entry = grouped.setdefault(key, {"data": data, "aliases": [], "businessOptions": {"borrowTwoWaferGrace": grace}})
+        entry["aliases"].append(case)
+        require(incumbent[case]["inputSha256"] == digest, "archive and proof input differ")
+    return grouped
+
+
+def count(value):
+    return type(value) is int and value >= 0
+
+
+def domain_facts(data):
+    start = parse_date(data["meta"]["start"])
+    month_end = start + data["meta"]["days"] * DAY
+    wip = resolve_wip(data)
+    excluded = {row["lotKey"] for row in wip}
+    excluded.update(row["lotKey"] for row in (data.get("importDiagnostics") or {}).get("excludedLots", ()))
+    quantities = [row[3] for index, row in enumerate(data["lots"]) if row_key(index) not in excluded]
+    require(all(type(value) in (int, float) and math.isfinite(value) and value > 0 and value == int(value)
+                for value in quantities), "nonpositive or nonintegral quantity prevents a demand certificate")
+    cp_machines = {m["id"] for m in data["eqp"] if "OVEN" not in m["type"].upper()}
+    post_month_cp_wip = sum(
+        1 for row in wip
+        if not row.get("chamber") and row.get("eqp") in cp_machines and parse_date(row["start"]) >= month_end
+    )
+    return {
+        "rawDemandUpperBound": int(sum(quantities)),
+        "scorableLotCount": len(quantities),
+        "fixedCpWipEventsStartingAtOrAfterMonthEnd": post_month_cp_wip,
+        "monthLengthMs": month_end - start,
+    }, start
+
+
+def evidence_index(paths):
+    by_digest = defaultdict(list)
+    for path in dict.fromkeys(paths):
+        hash_value = file_sha256(path)
+        rows = read_json(path)
+        if isinstance(rows, dict):
+            rows = [rows]
+        require(isinstance(rows, list), f"invalid primary-bound payload in {path.name}")
+        for row in rows:
+            digest = row.get("inputSha256")
+            require(isinstance(digest, str), f"missing primary-bound input digest in {path.name}")
+            by_digest[digest].append({
+                "artifact": f"{path.parent.name}/{path.name}",
+                "artifactSha256": hash_value,
+                **{key: row.get(key) for key in (
+                    "modelScope", "upperBound", "rawDemandUpperBound", "routeUpperBound",
+                    "cutoffRelaxation", "status", "boundSource", "engine", "implementationSha256",
+                    "wallBudget", "modelTimeQuantumUs", "thresholdWafers", "verifiedIncumbent",
+                    "relaxationPrimalWafers",
+                )},
+            })
+    return by_digest
+
+
+def primary_bound_objection(row, demand):
+    """Check that a bound artifact supports an unconditional numeric claim."""
+    if row["modelScope"] != GLOBAL_RELAXATION:
+        return "restricted scope"
+    if row["cutoffRelaxation"] != "closed":
+        return "unsupported month cutoff relaxation"
+    implementation = row["implementationSha256"]
+    if (not isinstance(implementation, str) or len(implementation) != 64
+            or any(c not in "0123456789abcdef" for c in implementation)):
+        return "missing implementation provenance"
+    upper = row["upperBound"]
+    if row["rawDemandUpperBound"] != demand or not count(upper) or upper > demand:
+        return "bound inconsistent with raw demand"
+    status, source = row["status"], row["boundSource"]
+    route_upper = row["routeUpperBound"]
+    threshold, prior = row["thresholdWafers"], row["verifiedIncumbent"]
+    if source == "rawDemand" and status == "DEMAND_ONLY" and upper == demand:
+        return None
+    if not count(route_upper) or not upper <= route_upper <= demand:
+        return "invalid route relaxation bound"
+    if threshold is not None and (not count(prior) or not count(threshold) or threshold != prior + 1):
+        return "invalid strict-improvement threshold"
+    if source == "solverRelaxation" and status in ("OPTIMAL", "FEASIBLE"):
+        value = row["relaxationPrimalWafers"]
+        if count(value) and (threshold is None or value >= threshold) and value <= upper:
+            return None
+    if source == "infeasibleRelaxationThreshold" and status == "INFEASIBLE":
+        if threshold is not None and upper == threshold - 1:
+            return None
+    if source == "route" and status == "ROUTE_THRESHOLD_INFEASIBLE":
+        if threshold is not None and upper == route_upper < threshold:
+            return None
+    return "solver status and bound source do not support the claim"
+
+
+def primary_bounds(primal, demand, candidates):
+    verified = []
+    selected = {"boundSource": "raw-positive-scorable-lot-demand", "upperBound": demand}
+    for candidate in candidates:
+        reason = primary_bound_objection(candidate, demand)
+        verified.append({**candidate, "eligibleForGlobalBound": reason is None, "exclusion": reason})
+        if reason is None:
+            require(candidate["upperBound"] >= primal,
+                    f"global bound contradicts independently feasible schedule in {candidate['artifact']}")
+            if candidate["upperBound"] < selected["upperBound"]:
+                selected = candidate
+    return selected, verified
+
+
+def lexicographic_levels(score, facts, primary):
+    demand = facts["rawDemandUpperBound"]
+    no_future_cp_wip = facts["fixedCpWipEventsStartingAtOrAfterMonthEnd"] == 0
+    require(score[0] <= demand and score[1] <= score[2] and 0 <= score[3] <= score[4],
+            "independently verified scores contradict basic production bounds")
+    whole_equals_monthly = score[0] == demand and no_future_cp_wip
+    if whole_equals_monthly:
+        require(score[1] == score[2], "full demand without post-month CP WIP requires equal changeover counts")
+    records = {}
+    proven_prefix = {}
+    required_prefix = {}
+    for index, (objective, value) in enumerate(zip(OBJECTIVES, score)):
+        prefix_proven = len(proven_prefix) == index
+        lower, upper = (value, primary["upperBound"]) if index == 0 else (0, value if prefix_proven else None)
+        lower_source = "independently-verified-incumbent" if index == 0 else "nonnegative-count-or-plan-offset"
+        upper_source = primary["boundSource"] if index == 0 else (
+            "independently-verified-incumbent-under-proved-prefix" if prefix_proven else None
+        )
+        if index == 2 and prefix_proven and whole_equals_monthly:
+            # All positive-quantity, scorable lots must finish before the month
+            # boundary at this W. Their CP starts precede their own completion.
+            # No fixed CP WIP starts outside the month on the right.
+            lower, lower_source = score[1], "whole-equals-monthly-at-full-delivery-without-post-month-cp-wip"
+        if index == 4 and prefix_proven:
+            # The production evaluator defines H as max(last lot, last resource).
+            lower, lower_source = score[3], "occupied-through-includes-last-lot"
+        proven = prefix_proven and lower == upper
+        if index == 0:
+            target = {"operator": ">=", "value": value + 1}
+        elif index <= 2:
+            target = {"operator": "<=", "value": value - 1}
+        else:
+            target = {"operator": "<", "value": value, "requiresLosslessBusinessTimeDomain": True}
+        records[objective] = {
+            "status": "proven" if proven else "open",
+            "provenScope": COMPLETE_SCOPE if proven else None,
+            "incumbentValue": value,
+            "unit": "wafers" if index == 0 else "changeovers" if index <= 2 else TIME_UNIT,
+            "lowerBound": lower,
+            "lowerBoundSource": lower_source,
+            "upperBound": upper,
+            "upperBoundSource": upper_source,
+            "strictImprovement": {
+                **target, "requiredPrefix": dict(required_prefix),
+                "provedPrefix": dict(proven_prefix), "prefixProven": prefix_proven,
+                "ruledOut": proven,
+            },
+        }
+        required_prefix[objective] = value
+        if proven:
+            proven_prefix[objective] = value
+    return records
+
+
+def attempt_index(sources):
+    by_digest = defaultdict(list)
+    files = {
+        item for path in sources
+        for item in (path.rglob("metrics.json") if path.is_dir() else (path,))
+    }
+    for path in sorted(files):
+        metric = read_json(path)
+        reference = metric.get("reference", {})
+        solver = metric.get("solver", {})
+        digest = reference.get("inputSha256")
+        if not digest:
+            continue
+        stage_fields = ("objective", "status", "value", "bound", "boundScope",
+                        "previousObjectivesProven", "wallSeconds", "branches")
+        event_log = path.with_name("events.jsonl")
+        by_digest[digest].append({
+            "run": path.parent.parent.parent.name,
+            "case": metric.get("case"),
+            "artifactSha256": file_sha256(path),
+            "eventLogSha256": file_sha256(event_log) if event_log.is_file() else None,
+            "sourceRevision": (metric.get("version") or {}).get("revision"),
+            "engine": solver.get("engine"),
+            "temperature": metric.get("temperature"),
+            "modelMode": metric.get("mode"),
+            "modelTimeQuantumUs": solver.get("modelTimeQuantumUs"),
+            "wallBudget": metric.get("budgetSeconds"),
+            "strictObjective": (solver.get("strictImprovement") or {}).get("objective"),
+            "stages": [{key: stage.get(key) for key in stage_fields} for stage in solver.get("stages", ())],
+            "usedToCloseProof": False,
+        })
+    return by_digest
+
+
+def build_ledger(fixtures, archive, bounds, attempts):
+    snapshots = archive_snapshot(archive)
+    audits = audit_snapshot(archive, fixtures, snapshots)
+    domains = domain_inputs(fixtures, snapshots)
+    primary_evidence = evidence_index(bounds)
+    attempt_evidence = attempt_index(attempts)
+    cases = []
+    for (digest, _), domain in domains.items():
+        facts, start = domain_facts(domain["data"])
+        name = max(domain["aliases"], key=lambda case: rank(audits[case]["score"]))
+        audit, incumbent = audits[name], snapshots[name]
+        require(not audit["hardViolations"], f"hard violations found in {name}")
+        require(domain["businessOptions"]["borrowTwoWaferGrace"] or audit["borrowGraceCount"] == 0,
+                f"archived schedule uses a borrow exception outside the proof domain in {name}")
+        score = tuple(audit["score"][:3]) + tuple(value - start for value in audit["score"][3:])
+        primary, evidence = primary_bounds(score[0], facts["rawDemandUpperBound"], primary_evidence[digest])
+        levels = lexicographic_levels(score, facts, primary)
+        cases.append({
+            "canonicalCase": domain["aliases"][0],
+            "scenarioAliases": domain["aliases"],
+            "inputSha256": digest,
+            "businessOptions": domain["businessOptions"],
+            "domainSha256": sha256_json((digest, domain["businessOptions"])),
+            **facts,
+            "incumbent": {
+                "sourceScenario": incumbent.get("originScenario") or name,
+                "run": incumbent.get("run"),
+                "kind": incumbent["kind"],
+                "solverMode": incumbent.get("mode"),
+                "scheduleSha256": incumbent["scheduleSha256"],
+                "sourceMetricsSha256": incumbent.get("sourceMetricsSha256"),
+                "independentlyVerified": True,
+                "hardViolationCount": len(audit["hardViolations"]),
+                "score": dict(zip(OBJECTIVES, score)),
+            },
+            "selectedPrimaryUpperBound": primary,
+            "primaryBoundArtifacts": evidence,
+            "solverAttempts": attempt_evidence[digest],
+            "levels": levels,
+            "allLevelsProven": all(item["status"] == "proven" for item in levels.values()),
+        })
+    return {
+        "schemaVersion": 1,
+        "referenceProofPlanCommit": PROOF_PLAN,
+        "generatorRevision": subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip(),
+        "generatorSha256": file_sha256(Path(__file__)),
+        "uniqueInputCount": len(cases),
+        "levelsProven": sum(
+            item["status"] == "proven" for case in cases for item in case["levels"].values()
+        ),
+        "cases": cases,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fixtures", required=True, type=Path, help="local frozen fixture evidence root")
+    parser.add_argument("--archive", required=True, type=Path, help="local incumbent archive")
+    parser.add_argument("--primary-bound", action="append", type=Path, default=[],
+                        help="aggregate or per-case JSON from the independent primary bound tool")
+    parser.add_argument("--attempt", action="append", type=Path, default=[],
+                        help="optional solver metrics JSON or run directory for traceability")
+    parser.add_argument("--out", type=Path, help="output aggregate ledger JSON")
+    args = parser.parse_args()
+    result = build_ledger(args.fixtures.resolve(strict=True), args.archive.resolve(strict=True),
+                          args.primary_bound, args.attempt)
+    text = json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(text, encoding="utf-8")
+    else:
+        print(text, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
