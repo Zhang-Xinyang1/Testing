@@ -61,8 +61,8 @@ def main():
     parser.add_argument('--progress-jsonl', type=Path, help='write one JSON event per model or solve milestone')
     parser.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none',
                         help='redundant CP capacity constraints for full monthly completion')
-    parser.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='explicit',
-                        help='build all CP predecessor links or materialize them during full proof search')
+    parser.add_argument('--cp-encoding', choices=('explicit', 'lazy', 'sorted'), default='explicit',
+                        help='choose explicit links, lazy proof refinement or physical sorting in the full model')
     parser.add_argument('--cp-refinements', type=Path, help='read and update a CP predecessor refinement snapshot')
     parser.add_argument('--lazy-link-seconds', type=float,
                         help='seek a full witness by favoring active linked CP predecessors within each round')

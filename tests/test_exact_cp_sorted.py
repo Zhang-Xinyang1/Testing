@@ -13,22 +13,9 @@ from ortools.sat.python import cp_model
 
 from exact_cp_resources import add_cp_resources
 from exact_cp_sorted import add_sorted_cp_resources, estimate_cp_sorting_network
-from input_rules import row_key
 from scheduler import MIN, parse_date
 from test_exact_lazy_cp import _build, _machine, _solver
 from test_exact_scheduler import START, data_for
-
-
-def _wrapped(data, *, force_two_channels):
-    def builder(model, operations, machines, source, to_ticks, duration_ticks, month_end, **kwargs):
-        lots = {row_key(index): lot[3] for index, lot in enumerate(data['lots'])}
-        durations = {(op.lot_key, op.op_index): duration_ticks(op.minutes * MIN * lots[op.lot_key])
-                     for op in operations}
-        return add_sorted_cp_resources(model, operations, machines, source, to_ticks, duration_ticks, month_end,
-                                       processing_ticks=durations, hint=kwargs.get('hint'),
-                                       calendar_intervals=kwargs.get('calendar_intervals'),
-                                       force_two_channels=force_two_channels)
-    return builder
 
 
 def _exhaustive_score():
@@ -89,10 +76,12 @@ class SortedCpTest(unittest.TestCase):
         explicit = exact.solve_exact(data, wall_seconds=8)
         self.assertEqual(explicit['rank'], expected)
         for two in (False, True):
-            with self.subTest(two_channels=two), patch.object(exact, 'add_cp_resources', _wrapped(data, force_two_channels=two)):
-                result = exact.solve_exact(data, wall_seconds=8, hint=explicit['schedule'])
+            builder = partial(add_sorted_cp_resources, force_two_channels=two)
+            with self.subTest(two_channels=two), patch.object(exact, 'add_sorted_cp_resources', builder):
+                result = exact.solve_exact(data, wall_seconds=8, hint=explicit['schedule'], cp_encoding='sorted')
                 self.assertTrue(result['optimal'], result['stages'])
                 self.assertEqual(result['rank'], expected)
+                self.assertEqual(result['cpSorting']['wireMode'], 'two-channel' if two else 'packed')
                 self.assertEqual([row['status'] for row in result['stages']], ['OPTIMAL'] * 5)
 
     def test_wip_and_production_abut_with_pure_start_at_the_month_fence(self):
@@ -114,8 +103,7 @@ class SortedCpTest(unittest.TestCase):
         data = data_for({'A': [['CP1', 'R', 15], ['BAKE', '210C24H', 24]], 'B': [['CP1', 'S', 20]]},
                         [('A', 1, START), ('B', 1, START)], wip=[])
         old = exact.solve_exact(data, wall_seconds=8)
-        with patch.object(exact, 'add_cp_resources', _wrapped(data, force_two_channels=False)):
-            new = exact.solve_exact(data, wall_seconds=8, hint=old['schedule'])
+        new = exact.solve_exact(data, wall_seconds=8, hint=old['schedule'], cp_encoding='sorted')
         self.assertTrue(new['optimal'], new['stages'])
         self.assertEqual(new['rank'], old['rank'])
         self.assertEqual(new['rank'][3]-new['rank'][4], 2*60*MIN)
@@ -140,6 +128,31 @@ class SortedCpTest(unittest.TestCase):
         count = estimate_cp_sorting_network([(0, 500)] * 1547)
         self.assertLess(count, 60_000)
         self.assertGreater(count, 30_000)
+
+    def test_clock_precision_switches_encoding_before_int64_overflow(self):
+        machines = [_machine('M1', 'R', 'C'), _machine('M2', 'S', 'F')]
+        builder = partial(add_sorted_cp_resources, processing_ticks={('X', 0): 5})
+        for horizon, mode in ((2_000_000_000_000_000, 'packed-compact'), (8_000_000_000_000_000, 'two-channel')):
+            model, cp, _ = _build(builder, machines, [('X', 'S', 5)], 180, horizon)
+            self.assertEqual(cp.wire_mode, mode)
+            self.assertEqual(model.validate(), '')
+
+    def test_full_entry_retains_scheduled_borrow_grace(self):
+        from diagnostics import inspect_run
+        from exact_scheduler import solve_exact
+        from test_borrow_grace import fixture
+
+        data = fixture()
+        options = {'borrowTwoWaferGrace': True}
+        explicit = solve_exact(data, options, wall_seconds=10)
+        sorted_cp = solve_exact(data, options, wall_seconds=10, hint=explicit['schedule'], cp_encoding='sorted')
+        self.assertTrue(sorted_cp['optimal'], sorted_cp['stages'])
+        self.assertEqual(sorted_cp['rank'], explicit['rank'])
+        schedule = sorted_cp['schedule']
+        self.assertEqual(schedule['borrows'][0]['grace']['remainingWafers'], 2)
+        findings, wafers = inspect_run({'input': data, 'result': schedule})
+        self.assertEqual(wafers, 22)
+        self.assertFalse([row for row in findings if row['code'].startswith('R')], findings)
 
 
 if __name__ == '__main__':

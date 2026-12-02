@@ -1,7 +1,8 @@
 """Exact CP state transitions from adjacent jobs in a physical sorting network."""
 
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 
 from changeovers import REFERENCE_MINUTES, transition
 from exact_bake_sorted import _ClockWire, _SortingNetwork, _clock
@@ -17,6 +18,7 @@ from scheduler import MIN
 _INITIAL, _WIP, _PRODUCTION = range(3)
 # The compare exchanges sum two packed values on each side of an equality.
 _PACK_LIMIT = (1 << 59) - 1
+_DOMAIN_BUDGET = (1 << 63) * 4 // 5
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,11 @@ def estimate_cp_sorting_network(bounds):
     return _NetworkSize(None, wires, max(wire.high for wire in wires)+1).comparators
 
 
+@lru_cache(maxsize=16)
+def _wire_count(size):
+    return size + 2 * estimate_cp_sorting_network([(0, 1)] * size)
+
+
 @dataclass(frozen=True)
 class _Layout:
     machine_count: int
@@ -99,10 +106,11 @@ class _Layout:
     preparations: tuple
     durations: tuple
     recipe_count: int
+    compact_signatures: tuple = ()
 
     @property
     def signature_count(self):
-        return 3 * self.recipe_count * len(self.durations)
+        return len(self.compact_signatures) or 3 * self.recipe_count * len(self.durations)
 
     @property
     def radix(self):
@@ -184,6 +192,8 @@ def _decode(model, word, layout):
     token, prep = _components(model, word.state, len(layout.preparations),
                               layout.signature_count*len(layout.card_delays)-1)
     signature, card = _components(model, token, len(layout.card_delays), layout.signature_count-1)
+    if layout.compact_signatures:
+        signature = _lookup(model, signature, layout.compact_signatures)
     tag, duration_code = _components(model, signature, len(layout.durations), 3*layout.recipe_count-1)
     kind, recipe = _components(model, tag, layout.recipe_count, _PRODUCTION)
     duration = _lookup(model, duration_code, layout.durations)
@@ -289,6 +299,15 @@ def _fixed_machine_recipe_floors(model, nodes, plan_start, month_end, known, to_
     if whole_floor:
         model.add(whole >= whole_floor)
         model.add(monthly >= sum(floor) - maximum_offset)
+
+
+def _packing_safe(layout, size, existing):
+    largest = (layout.maximum_key+1) * layout.radix
+    # CP-SAT also checks the aggregate of variable domains, even when every
+    # individual packing equality fits. Reserve room for leaf/slot auxiliaries
+    # and resources added by the enclosing model after this module returns.
+    other = 64 * size * max(layout.maximum_key, layout.radix, layout.durations[-1])
+    return largest <= _PACK_LIMIT and _wire_count(size) * largest + existing + other <= _DOMAIN_BUDGET
 
 
 @dataclass
@@ -399,10 +418,19 @@ def add_sorted_cp_resources(model, operations, machines, data, to_ticks, duratio
     layout = _Layout(len(machines), first, last-first+1, card_delays, preparation, durations, len(recipe_labels))
     if layout.maximum_key + 1 > _PACK_LIMIT or layout.radix > _PACK_LIMIT:
         raise ValueError('Sorted CP integer clock or state exceeds its safe encoding range')
-    single = not force_two_channels and (layout.maximum_key+1)*layout.radix <= _PACK_LIMIT
+    signatures = [layout.signature(kind, recipe, duration_code[duration]) for kind, recipe, duration in states]
+    existing = sum(max(abs(var.domain[0]), abs(var.domain[-1]), var.domain[-1]-var.domain[0])+1
+                   for var in model.proto.variables)
+    single = not force_two_channels and _packing_safe(layout, len(nodes), existing)
+    if not single and not force_two_channels:
+        compact = tuple(sorted(set(signatures)))
+        compressed = replace(layout, compact_signatures=compact)
+        if _packing_safe(compressed, len(nodes), existing):
+            codes = {signature: index for index, signature in enumerate(compact)}
+            signatures = [codes[signature] for signature in signatures]
+            layout, single = compressed, True
     wires = []
-    for index, (node, (kind, recipe, duration)) in enumerate(zip(nodes, states)):
-        signature = layout.signature(kind, recipe, duration_code[duration])
+    for index, (node, signature) in enumerate(zip(nodes, signatures)):
         if index < fixed_end:
             begin = first if node.initial else node.block_start
             key_hint = layout.key(node.machine, begin)
@@ -453,5 +481,6 @@ def add_sorted_cp_resources(model, operations, machines, data, to_ticks, duratio
     calendars = {index: _fixed_intervals(model, machine, to_ticks, calendar_intervals or {})
                  for index, machine in enumerate(machines)}
     _configure_calendars(model, nodes, assignments, known, calendars, to_ticks)
-    return SortedCpResources(monthly, whole, sorter.comparators, 'packed' if single else 'two-channel',
+    wire_mode = ('packed-compact' if layout.compact_signatures else 'packed') if single else 'two-channel'
+    return SortedCpResources(monthly, whole, sorter.comparators, wire_mode,
                              machines_by_id, nodes, key_map, machines, cards, card_minutes, duration_ticks)

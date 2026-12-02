@@ -281,7 +281,7 @@ def main():
     creation.add_argument('--all-monthly', action='store_true')
     creation.add_argument('--time-quantum-us', type=int, required=True)
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
-    creation.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='explicit')
+    creation.add_argument('--cp-encoding', choices=('explicit', 'lazy', 'sorted'), default='explicit')
     creation.add_argument('--bake-encoding', choices=('explicit', 'pooled', 'sorted'), default='explicit')
     creation.add_argument('--compact-cards', action='store_true')
     creation.add_argument('--lot-symmetry', action='store_true')

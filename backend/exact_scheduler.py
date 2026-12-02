@@ -20,6 +20,7 @@ from exact_calendar import AppointmentScope, add_flexible_calendars
 from exact_capacity_cuts import add_cp_capacity_cuts
 from exact_card_dominance import build_card_dominance
 from exact_cp_resources import add_cp_resources
+from exact_cp_sorted import add_sorted_cp_resources
 from exact_group_neighborhood import directional_group_neighborhood
 from exact_lazy_cp import add_lazy_cp_resources
 from exact_lot_symmetry import add_lot_ordering, canonical_lot_hint, equivalent_lot_classes
@@ -904,9 +905,11 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     partition_choices = [parse_branch(branch) for branch in partition]
     if capacity_cut_mode not in ('none', 'processing', 'setup'):
         raise ValueError('无效的机群工作量约束选项')
-    if cp_encoding not in ('explicit', 'lazy') or (cp_encoding == 'lazy' and (
+    if cp_encoding not in ('explicit', 'lazy', 'sorted') or (cp_encoding == 'lazy' and (
             mode != 'full' or not (all_monthly or strict_improve))):
         raise ValueError('按需加载 CP 前驱适用于完整全月或严格改进模型')
+    if cp_encoding == 'sorted' and mode != 'full':
+        raise ValueError('CP 物理排序只适用于完整模型')
     if cp_encoding == 'lazy' and capacity_cut_mode != 'none' and not all_monthly:
         raise ValueError('按需加载模型的机群工作量约束要求完整全月求解')
     if (cp_refinements or save_refinements is not None) and cp_encoding != 'lazy':
@@ -1072,7 +1075,11 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         calendar_intervals, grace = _incumbent_borrow_intervals(
             ctx, model, routes, grid, hint if restricted else None)
     case_seconds = monotonic() - started
-    lazy_cp = None
+    lazy_cp, cp_sorting = None, None
+    cp_load = None
+    if cp_encoding == 'sorted' or (all_monthly and mode == 'full' and capacity_cut_mode != 'none'):
+        quantities = {lot['key']: lot['wafer'] for lot in ctx['lots']}
+        cp_load = {(op.lot_key, op.op_index): grid.duration(op.minutes * MIN * quantities[op.lot_key]) for op in cp_ops}
     if cp_encoding == 'lazy':
         cp = lazy_cp = add_lazy_cp_resources(
             model, cp_ops, ctx['machines'], cp_data, grid.at, grid.duration, grid.at(ctx['monthEnd']),
@@ -1080,6 +1087,11 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
             all_operations_monthly=all_monthly and capacity_cut_mode != 'none',
             machine_domains=cp_machine_domains(partition_choices, (m['id'] for m in ctx['machines'])))
         lazy_cp.replay_refinements(cp_refinements)
+    elif cp_encoding == 'sorted':
+        cp = add_sorted_cp_resources(model, cp_ops, ctx['machines'], cp_data, grid.at, grid.duration,
+                                     grid.at(ctx['monthEnd']), processing_ticks=cp_load, hint=cp_hint,
+                                     calendar_intervals=calendar_intervals)
+        cp_sorting = dict(comparators=cp.comparators, wireMode=cp.wire_mode)
     else:
         cp = add_cp_resources(model, cp_ops, ctx['machines'], cp_data, grid.at, grid.duration,
                               grid.at(ctx['monthEnd']), hint=cp_hint,
@@ -1094,12 +1106,9 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         cutoff = grid.at(ctx['monthEnd'])
         week = grid.duration(7 * DAY)
         windows_for_capacity = tuple(combinations([*range(0, cutoff, week), cutoff], 2))
-        quantities = {lot['key']: lot['wafer'] for lot in ctx['lots']}
-        processing_ticks = {(op.lot_key, op.op_index): grid.duration(op.minutes * MIN * quantities[op.lot_key])
-                            for op in cp_ops}
         maximum_card_setup = max([REFERENCE_MINUTES] + list((data.get('cardSetupMinutes') or {}).values()))
         capacity_cuts = add_cp_capacity_cuts(
-            model, cp, cp_ops, ctx['machines'], grid.at, 0, cutoff, processing_ticks=processing_ticks,
+            model, cp, cp_ops, ctx['machines'], grid.at, 0, cutoff, processing_ticks=cp_load,
             calendar_intervals=calendar_intervals, hint=hint, group_windows=windows_for_capacity,
             max_setup_ticks=grid.duration((REFERENCE_MINUTES + maximum_card_setup) * MIN),
             charge_setup=capacity_cut_mode == 'setup')
@@ -1167,7 +1176,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                       lotSymmetryGroups=len(lot_classes), lotOrderingRows=symmetry_rows,
                       capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
                       monthlyRecipeBoundMachines=lazy_cp.monthly_recipe_rows if lazy_cp is not None else 0,
-                      bakePools=bake_stats, cardDominance=card_stats))
+                      bakePools=bake_stats, cardDominance=card_stats, cpSorting=cp_sorting))
     scope = {'full': 'all-production-decisions-with-preplaced-cancellation-status',
              'nominal-calendar': 'fixed-production-calendar',
              'fixed-order': 'fixed-assignments-batches-and-orders',
@@ -1193,6 +1202,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         scope += '-with-resource-order-template'
     if retained:
         scope += '-with-fixed-target-prefix-times'
+    if cp_sorting is not None:
+        scope += '-with-physical-cp-sorting'
     if template_suffix_start_floor is not None:
         scope += '-with-strict-resource-splice-cutoff'
     if partition:
@@ -1259,6 +1270,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 lotSymmetryGroups=len(lot_classes),
                 lotOrderingRows=symmetry_rows,
                 cpEncoding=cp_encoding,
+                cpSorting=cp_sorting,
                 bakeEncoding=bake_encoding,
                 bakePools=bake_stats,
                 bakeOccupiedEndCandidates=len(bake_end_candidates),
