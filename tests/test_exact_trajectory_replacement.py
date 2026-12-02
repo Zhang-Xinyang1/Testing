@@ -1,0 +1,58 @@
+"""Exercise a cross-product resource trajectory with different wafer counts and cards."""
+
+from copy import deepcopy
+import unittest
+
+from test_exact_scheduler import START, data_for, ortools
+
+if ortools is not None:
+    from diagnostics import inspect_run
+    from exact_trajectory_replacement import render_trajectory_replacement
+    from input_rules import resolve_wip, row_key
+    from platforms import normalize_platforms
+    from scheduler import MIN, input_fingerprint, simulate
+
+
+@unittest.skipIf(ortools is None, 'Install requirements-exact.txt for offline scheduler tests')
+class PhysicalTrajectoryReplacementTest(unittest.TestCase):
+    def test_replacement_reschedules_real_cp_preparation_and_releases_old_route_after_cutoff(self):
+        data = data_for({
+            'Small': [['CP1', 'R', 10], ['BAKE', '210C24H', 24]],
+            'Large': [['CP1', 'S', 5], ['BAKE', '210C24H', 24]],
+            'Next': [['CP1', 'R', 10]],
+        }, [('Small', 1, START), ('Large', 2, '2026-09-01 02:00:00'),
+            ('Next', 1, '2026-09-01 01:00:00')])
+        settings = dict(bakeWindowHours=0, optimizationObjective='overall-mps')
+        normalized = normalize_platforms(data)
+        normalized['wip'] = resolve_wip(normalized)
+        source = simulate(normalized, settings)
+        source['changeovers']['inputSha256'] = input_fingerprint(normalized)
+        initial = deepcopy(source)
+        small, large, after = (row_key(index) for index in range(3))
+        cutoff = source['monthEnd']
+        initial_lots = {lot['key']: lot for lot in source['lots']}
+        self.assertLess(initial_lots[small]['complete'], cutoff)
+        self.assertGreaterEqual(initial_lots[large]['complete'], cutoff)
+
+        result = render_trajectory_replacement(data, source, large, small, options=settings)
+        self.assertEqual(source, initial)
+        lots = {lot['key']: lot for lot in result['lots']}
+        tasks = {task['lotKey']: task for task in result['cpTasks']}
+        self.assertLess(lots[large]['complete'], cutoff)
+        self.assertGreaterEqual(tasks[small]['blockStart'], cutoff)
+        self.assertLess(lots[after]['complete'], cutoff)
+        self.assertEqual(tasks[large]['card'], 'C2')
+        self.assertEqual(tasks[large]['duration'], 10 * MIN)
+        self.assertEqual(tasks[large]['fromRecipe'], 'R')
+        self.assertEqual(tasks[large]['recipePrepMs'], 120 * MIN)
+        self.assertEqual(tasks[after]['fromRecipe'], 'S')
+        self.assertEqual(tasks[after]['recipePrepMs'], 120 * MIN)
+        self.assertEqual(lots[large]['batchId'], initial_lots[small]['batchId'])
+        self.assertNotEqual(lots[large]['batchId'], lots[small]['batchId'])
+        findings, wafers = inspect_run(dict(input=data, result=result))
+        self.assertEqual(wafers, 3)
+        self.assertFalse([item for item in findings if item['code'].startswith('R')], findings)
+
+
+if __name__ == '__main__':
+    unittest.main()
