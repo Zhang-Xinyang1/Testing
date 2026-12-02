@@ -111,18 +111,22 @@ def _required_work(data, start, horizon, free, group_masks, eligibility):
         stages = []
         for step, recipe, amount in route:
             if step.startswith('CP') and recipe and recipe in eligibility:
-                stages.append((recipe, floor(amount * MIN * quantity)))
+                stages.append((recipe, floor(amount * MIN * quantity), True))
             elif step == 'BAKE':
-                stages.append((None, floor((amount + 2) * HOUR)))
+                stages.append((None, floor((amount + 2) * HOUR), True))
             elif step == 'QTIME1':
-                stages.append((None, floor(amount * MIN)))
+                stages.append((None, floor(amount * MIN), False))
             else:
                 raise ValueError('Full-delivery bound encountered an unknown route operation or CP recipe')
-        if any(duration < 0 for _, duration in stages):
+        if any(duration < 0 for _, duration, _ in stages):
             raise ValueError('Full-delivery bound encountered a negative route duration')
-        first = max(0, floor(parse_date(lot[4]) - start))
-        last = horizon - sum(duration for _, duration in stages)
-        for recipe, duration in stages:
+        first = floor(parse_date(lot[4]) - start)
+        last = horizon - sum(duration for _, duration, _ in stages)
+        for recipe, duration, uses_resource in stages:
+            if uses_resource:
+                # A leading QTIME can run before the planning origin. The
+                # CP/BAKE operations themselves still need an open resource.
+                first = max(0, first)
             last += duration
             if recipe is not None:
                 options = sum(

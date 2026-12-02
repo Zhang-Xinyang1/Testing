@@ -38,6 +38,14 @@ def data_for(jobs, *, machine_types=("CP-A",), fixed=()):
 
 
 class ExactChangeoverBoundTests(unittest.TestCase):
+    def test_pre_month_qtime_can_finish_before_first_resource_opens(self):
+        data = data_for([('new', 'R1', 'CP-A', 23 * 60 + 45)])
+        data['lots'][0][4] = '2026-08-31T22:30:00+08:00'
+        data['flows']['new'].insert(0, ['QTIME1', '28', 28])
+        result = full_delivery_changeover_bound(data)
+        self.assertEqual(result['requiredMonthlyWafers'], 1)
+        self.assertEqual(result['monthlyChangeoversLowerBound'], 0)
+
     def test_initial_first_event_is_not_a_counted_setup(self):
         result = full_delivery_changeover_bound(data_for([("new", "R1", "CP-A", 60)]))
         self.assertEqual(result["distinctMachineRecipesLowerBound"], 1)
