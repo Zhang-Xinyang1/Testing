@@ -936,8 +936,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if capacity_cut_mode not in ('none', 'processing', 'setup'):
         raise ValueError('无效的机群工作量约束选项')
     if cp_encoding not in ('explicit', 'lazy', 'sorted') or (cp_encoding == 'lazy' and (
-            mode != 'full' or not (all_monthly or strict_improve))):
-        raise ValueError('按需加载 CP 前驱适用于完整全月或严格改进模型')
+            mode not in ('full', 'neighborhood') or not (all_monthly or strict_improve))):
+        raise ValueError('按需加载 CP 前驱适用于完整或邻域模型的全月或严格改进求解')
     if cp_encoding == 'sorted' and mode != 'full':
         raise ValueError('CP 物理排序只适用于完整模型')
     if cp_encoding == 'lazy' and capacity_cut_mode != 'none' and not all_monthly:
@@ -1154,11 +1154,16 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         quantities = {lot['key']: lot['wafer'] for lot in ctx['lots']}
         cp_load = {(op.lot_key, op.op_index): grid.duration(op.minutes * MIN * quantities[op.lot_key]) for op in cp_ops}
     if cp_encoding == 'lazy':
+        if cp_movable is not None and selection.get('cpMachines'):
+            movable_machines = selection['cpMachines']
+            if movable_machines - {machine['id'] for machine in ctx['machines']}:
+                raise ValueError('CP neighborhood contains an unknown destination machine')
+            domains.update({key: movable_machines for key in cp_movable})
         cp = lazy_cp = add_lazy_cp_resources(
             model, cp_ops, ctx['machines'], cp_data, grid.at, grid.duration, grid.at(ctx['monthEnd']),
             hint=cp_hint, calendar_intervals=calendar_intervals, lazy_uniqueness=True,
             all_operations_monthly=all_monthly and capacity_cut_mode != 'none',
-            machine_domains=domains)
+            machine_domains=domains, movable_keys=cp_movable)
         lazy_cp.replay_refinements(cp_refinements)
     elif cp_encoding == 'sorted':
         cp = add_sorted_cp_resources(model, cp_ops, ctx['machines'], cp_data, grid.at, grid.duration,

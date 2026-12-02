@@ -9,7 +9,7 @@ from changeovers import REFERENCE_MINUTES
 from exact_cp_resources import (CpResources, _Node, _any_difference, _base_nodes,
                                 _bounds, _encode_card_choices, _fixed_intervals,
                                 _from_values, _hint, _incumbent_predecessors, _interval,
-                                _known_difference, _possible_assignments, _value,
+                                _known_difference, _neighborhood_order, _possible_assignments, _value,
                                 _when_all, _within_month)
 from platforms import dedicated_card_types
 from scheduler import MIN
@@ -372,7 +372,8 @@ def _transition_state(model, node, plan_start, month_end, cards, setup, card_set
 
 def add_lazy_cp_resources(model, operations, machines, data, to_ticks, duration_ticks,
                           month_end, *, hint=None, calendar_intervals=None, seed_hint_arcs=True,
-                          lazy_uniqueness=False, machine_domains=None, all_operations_monthly=False):
+                          lazy_uniqueness=False, machine_domains=None, all_operations_monthly=False,
+                          movable_keys=None):
     """Build a relaxed master for CP operations using machine NoOverlap.
 
     This keeps predecessor domains and their global permutation. In place of
@@ -381,6 +382,7 @@ def add_lazy_cp_resources(model, operations, machines, data, to_ticks, duration_
     among materialized arcs, avoiding eager permutation expansion. Call
     ``refine`` after solving. With ``all_operations_monthly``, the calling
     model must require all production CP start times to be in the month.
+    In a neighborhood, retained assignments and relative orders come from the hint.
     """
     plan_start, nodes, fixed = _base_nodes(machines, data, to_ticks)
     machine_ids = {machine['id']: idx for idx, machine in enumerate(machines)}
@@ -416,6 +418,10 @@ def add_lazy_cp_resources(model, operations, machines, data, to_ticks, duration_
             else:
                 model.add(False if operation.present is None else operation.present == 0)
         task = tasks.get(key)
+        if movable_keys is not None and key not in movable_keys:
+            if not task or (machine_ids.get(task['machine']), task['card']) not in candidates:
+                raise ValueError(f'Fixed lazy CP assignment requires an eligible incumbent assignment for {key}')
+            candidates = [(machine_ids[task['machine']], task['card'])]
         if task and (machine_ids.get(task['machine']), task['card']) in candidates:
             known[index] = dict(task, machine_index=machine_ids[task['machine']])
             hinted[index] = ids[task['card']], to_ticks(task['start'])
@@ -433,6 +439,10 @@ def add_lazy_cp_resources(model, operations, machines, data, to_ticks, duration_
         choices[index] = tuple(sorted({code for code, _ in candidates}))
         masks.append(sum(1 << code for code in choices[index]))
 
+    if movable_keys is not None and set(movable_keys) - lookup.keys():
+        raise ValueError('Lazy CP neighborhood contains an unknown operation key')
+    anchors, insertable = ({}, set()) if movable_keys is None else _neighborhood_order(
+        model, nodes, keys, known, movable_keys, len(machines))
     incumbent = _incumbent_predecessors(len(machines), fixed, known, to_ticks) if known else {}
     ends_min = [_bounds(node.end)[0] for node in nodes]
     eligible = {mask: [idx for idx, other in enumerate(masks) if mask & other] for mask in set(masks)}
@@ -442,6 +452,13 @@ def add_lazy_cp_resources(model, operations, machines, data, to_ticks, duration_
         candidates = _candidates(index, nodes, masks, eligible, ends_min, keys, plan_start)
         if not candidates:
             raise ValueError('Empty lazy CP predecessor domain')
+        if index in anchors:
+            anchor = anchors[index]
+            compatible = [other for other in candidates if other == anchor or other in insertable]
+            if compatible:
+                candidates = compatible
+            else:
+                model.add(False)
         node.predecessor = _from_values(model, candidates, 'lazy_cp_predecessor')
         if node.present is not None:
             model.add(node.predecessor == index).only_enforce_if(~node.present)

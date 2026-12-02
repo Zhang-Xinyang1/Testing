@@ -72,14 +72,15 @@ class ExactSchedulerTest(unittest.TestCase):
         target = next(row['id'] for row in data['eqp'] if row['id'] != selected['machine'])
         scope = dict(cp=[dict(lotKey=selected['lotKey'], opIndex=selected['opIndex'])],
                      bake=[], cpMachines=[target], pmIds=[], borrowIds=[])
-        result = solve_exact(data, wall_seconds=5, mode='neighborhood', hint=hint,
-                             neighborhood_flexible_calendar=True, neighborhood_selection=scope)
-        self.assertEqual(result['rank'][0], 2)
-        actual = {task['prod']: task['machine'] for task in result['schedule']['cpTasks']}
-        self.assertEqual(actual, {'A': target, 'B': original['B']['machine']})
-        with self.assertRaisesRegex(ValueError, 'unknown destination machine'):
-            solve_exact(data, wall_seconds=5, mode='neighborhood', hint=hint,
-                        neighborhood_flexible_calendar=True, neighborhood_selection=dict(scope, cpMachines=['missing']))
+        for encoding in ('explicit', 'lazy'):
+            options = dict(wall_seconds=5, mode='neighborhood', hint=hint, all_monthly=True, cp_encoding=encoding,
+                           neighborhood_flexible_calendar=True)
+            result = solve_exact(data, **options, neighborhood_selection=scope)
+            self.assertEqual(result['rank'][0], 2)
+            actual = {task['prod']: task['machine'] for task in result['schedule']['cpTasks']}
+            self.assertEqual(actual, {'A': target, 'B': original['B']['machine']})
+            with self.assertRaisesRegex(ValueError, 'unknown destination machine'):
+                solve_exact(data, **options, neighborhood_selection=dict(scope, cpMachines=['missing']))
 
     def test_exhaustive_cp_sequences_month_fence_and_downtime(self):
         rows = [('A', 2, START), ('B', 2, START), ('C', 1, '2026-09-02 23:00:00')]

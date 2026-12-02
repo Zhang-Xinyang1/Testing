@@ -72,7 +72,7 @@ def main():
     parser.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none',
                         help='redundant CP capacity constraints for full monthly completion')
     parser.add_argument('--cp-encoding', choices=('explicit', 'lazy', 'sorted'), default='explicit',
-                        help='choose explicit links, lazy proof refinement or physical sorting in the full model')
+                        help='choose explicit links, lazy predecessor refinement or full-model physical sorting')
     parser.add_argument('--cp-refinements', type=Path, help='read and update a CP predecessor refinement snapshot')
     parser.add_argument('--lazy-link-seconds', type=float,
                         help='seek a full witness by favoring active linked CP predecessors within each round')
