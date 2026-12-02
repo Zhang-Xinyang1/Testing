@@ -115,10 +115,14 @@ def _prepare(data):
     return recipes, conditions, machines, carried, wafers, input_fingerprint(data), work, free, groups, used, horizon
 
 
-def _capacity_windows(recipes, work, free, groups, used, horizon):
+def _capacity_windows(recipes, work, free, groups, used, horizon, extra_areas):
     machine_areas = {1 << index for index in _indices(used)}
-    platform_areas = {group & used for group in groups.values() if group & used}
-    areas = sorted(machine_areas | platform_areas | {used})
+    platforms = sorted(group & used for group in groups.values() if group & used)
+    if any(area <= 0 or area & ~used for area in extra_areas):
+        raise ValueError('Extra capacity areas must name eligible CP machines')
+    # A group or group pair can be full while the third group retains free time.
+    platform_areas = {sum(box) for count in (1, 2) for box in combinations(platforms, count)}
+    areas = sorted(machine_areas | platform_areas | {used} | set(extra_areas))
     boundaries = tuple(range(7 * DAY, horizon, 7 * DAY))
     windows = [(0, horizon)]
     windows.extend((0, end) for end in boundaries)
@@ -381,7 +385,7 @@ def _balanced_branch_keys(domains, recipes, machines, neighbors):
             for _, degree, _, i, eligible, selected, inside, total in sorted(partitions, reverse=True)[:8]]
 
 
-def analyze(data, *, wall_seconds, node_cap):
+def analyze(data, *, wall_seconds, node_cap, extra_areas=()):
     started = monotonic()
     recipes, conditions, machines, carried, wafers, digest, work, free, groups, used, horizon = _prepare(data)
     if not all(recipe.covers for recipe in recipes):
@@ -411,7 +415,7 @@ def analyze(data, *, wall_seconds, node_cap):
                                                       for cover in recipes[left].covers[choice]])
                               for left, right, removed in trace]
     if consistent:
-        capacity_rows = _capacity_windows(recipes, work, free, groups, used, horizon)
+        capacity_rows = _capacity_windows(recipes, work, free, groups, used, horizon, extra_areas)
         result['capacityRows'] = [dict(areaMachineIndices=list(_indices(row.area)), beginMs=row.begin, endMs=row.end,
                                        freeMs=row.capacity, minimumMs=row.total_minimum,
                                        maximumAcrossCoverChoicesMs=row.total_maximum) for row in capacity_rows]
@@ -444,6 +448,8 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--wall-seconds', type=float, default=25)
     parser.add_argument('--nodes', type=int, default=500)
+    parser.add_argument('--extra-area-mask', type=lambda number: int(number, 0), action='append', default=[],
+                        help='include capacity checks for this bit mask of eligible CP machines')
     args = parser.parse_args()
     if not isfinite(args.wall_seconds) or args.wall_seconds <= 0 or args.nodes <= 0:
         parser.error('Wall and node budgets must be positive')
@@ -455,7 +461,8 @@ def main():
         'exact_changeover_bound.py', 'input_rules.py', 'platforms.py', 'scheduler.py', 'changeovers.py',
     )}
     source = read_json(args.input)
-    result = analyze(source.get('input', source), wall_seconds=args.wall_seconds, node_cap=args.nodes)
+    result = analyze(source.get('input', source), wall_seconds=args.wall_seconds, node_cap=args.nodes,
+                     extra_areas=args.extra_area_mask)
     if source.get('inputSha256', result['inputSha256']) != result['inputSha256']:
         parser.error('Input digest differs from the frozen wrapper')
     result['sourceFileSha256'] = file_sha256(args.input)
@@ -463,6 +470,7 @@ def main():
     result['workloadDependenciesSha256'] = dependencies
     result['wallBudgetSeconds'] = args.wall_seconds
     result['nodeCap'] = args.nodes
+    result['extraAreaMasks'] = args.extra_area_mask
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write_json(args.out, result)
     print(result['status'], result.get('threshold'), result.get('searchNodes', 0), flush=True)
