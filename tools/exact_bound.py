@@ -27,10 +27,14 @@ def main():
                         help='condition the bound on retaining accepted production borrow appointments')
     parser.add_argument('--recipe-block-quantum-ms', type=int,
                         help='test the minimum-introduction changeover threshold on an outward-rounded clock')
+    parser.add_argument('--recipe-block-through', type=int,
+                        help='maximal changeovers allowed in the recipe-block relaxation')
     args = parser.parse_args()
     if args.recipe_block_quantum_ms is not None and (
             args.verified_incumbent is not None or args.keep_accepted_borrows or args.workers != 1):
         parser.error('the recipe block threshold is a single-worker full-delivery relaxation')
+    if args.recipe_block_through is not None and args.recipe_block_quantum_ms is None:
+        parser.error('--recipe-block-through requires --recipe-block-quantum-ms')
 
     if args.core is not None:
         from psutil import Process
@@ -57,7 +61,8 @@ def main():
             print(json.dumps(row), file=sys.stderr, flush=True)
 
         result = recipe_block_threshold(data, wall_seconds=args.wall_seconds,
-                                        quantum_ms=args.recipe_block_quantum_ms, progress=progress)
+                                        quantum_ms=args.recipe_block_quantum_ms, through=args.recipe_block_through,
+                                        progress=progress)
         source = ROOT / 'backend' / 'exact_recipe_block_bound.py'
         cover = ROOT / 'backend' / 'exact_changeover_bound.py'
         result['coverImplementationSha256'] = sha256(cover.read_bytes()).hexdigest()

@@ -153,7 +153,7 @@ def _cover_partitions(options, lower):
     return (left_machines, right_machines) if expected == set(options) else ()
 
 
-def _recipe_blocks(model, covers, carried, target_counts, horizon, prep, free, quantum, exclusive_cards):
+def _recipe_blocks(model, covers, carried, target_counts, horizon, prep, free, quantum, exclusive_cards, exceptions):
     blocks, calendars, paid = {}, defaultdict(list), defaultdict(list)
     initial_blocks, other_blocks = {}, defaultdict(list)
     factored = 0
@@ -167,6 +167,8 @@ def _recipe_blocks(model, covers, carried, target_counts, horizon, prep, free, q
             if not free[machine]:
                 continue  # A carried state may have no possible production.
             active = model.new_bool_var('recipe_block_used')
+            if recipe in exceptions:
+                model.add_implication(active, ~exceptions[recipe])
             head = 0 if initial else prep + exclusive_cards.get((machine, recipe), 0)
             block, interval = _new_block(model, active, free[machine], horizon, head, quantum)
             blocks[machine, recipe] = block
@@ -181,11 +183,14 @@ def _recipe_blocks(model, covers, carried, target_counts, horizon, prep, free, q
         if partitions:
             factored += 1
             for partition in partitions:
-                model.add_exactly_one(paid_recipe[machine] for machine in partition)
+                model.add(sum(paid_recipe[machine] for machine in partition) == 1 - exceptions.get(recipe, 0))
         elif paid_recipe:
-            model.add_allowed_assignments(list(paid_recipe.values()),
-                                          [tuple(int(bool(mask & (1 << machine))) for machine in paid_recipe)
-                                           for mask in options])
+            active_flags = list(paid_recipe.values())
+            allowed = [tuple(int(bool(mask & (1 << machine))) for machine in paid_recipe) for mask in options]
+            if recipe in exceptions:
+                active_flags.append(exceptions[recipe])
+                allowed = [(*entry, 0) for entry in allowed] + [(0,) * len(paid_recipe) + (1,)]
+            model.add_allowed_assignments(active_flags, allowed)
     for machine, first in initial_blocks.items():
         for block in other_blocks[machine]:
             # The known state can be used only before leaving it.
@@ -205,19 +210,21 @@ def _forced_blocks(covers, work):
             candidates = {mask & eligible for mask in covers[recipe]}
             # These operations must all run in the same active block. The
             # identity of that machine may vary between minimum covers.
-            if all(candidate.bit_count() == 1 for candidate in candidates):
+            if candidates and all(candidate.bit_count() == 1 for candidate in candidates):
                 result[recipe, eligible] = sorted(candidate.bit_length() - 1 for candidate in candidates)
     return result
 
 
-def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress=None):
-    """Try to rule out exactly the independently derived introduction count.
+def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, through=None, progress=None):
+    """Try to rule out an introduction budget with optional recipe exceptions.
 
     Returns a bound on the full domain conditional on all scorable wafers
     completing in month. Only an INFEASIBLE relaxation can improve the bound.
     """
     if not isfinite(wall_seconds) or wall_seconds <= 0 or type(quantum_ms) is not int or quantum_ms <= 0:
         raise ValueError('Recipe-block wall budget and time quantum must be positive')
+    if through is not None and (type(through) is not int or through < 0):
+        raise ValueError('Recipe-block threshold must be a nonnegative integer')
     started = monotonic()
     data = normalize_platforms(data)
     data['wip'] = resolve_wip(data)
@@ -235,21 +242,34 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
                for recipe, jobs in sorted(work.items())}
     counts = {recipe: row[0] for recipe, row in results.items()}
     covers = {recipe: row[1] for recipe, row in results.items()}
-    threshold = sum(counts.values())
+    base = sum(counts.values())
+    threshold = base if through is None else through
     outcome = dict(scope='complete-production-domain-at-full-monthly-delivery', requiredMonthlyWafers=wafers,
                    inputSha256=input_fingerprint(data), threshold=threshold, quantumMs=quantum_ms,
-                   initialChangeoverLowerBound=threshold, monthlyChangeoversLowerBound=threshold,
+                   initialChangeoverLowerBound=base, monthlyChangeoversLowerBound=base,
                    testedMinimumCovers=sum(map(len, covers.values())), engine='OR-Tools CP-SAT ' + ortools_version)
-    if any(not options for options in covers.values()):
-        return dict(outcome, status='NO_MINIMUM_COVER', monthlyChangeoversLowerBound=threshold + 1,
+    if threshold < base:
+        return dict(outcome, status='BELOW_INTRODUCTION_BOUND', wallSeconds=monotonic()-started)
+    max_exceptions = threshold - base
+    missing = [recipe for recipe, options in covers.items() if not options]
+    if max_exceptions < len(missing):
+        return dict(outcome, status='NO_MINIMUM_COVER', monthlyChangeoversLowerBound=base + len(missing),
                     wallSeconds=monotonic()-started)
 
     model = cp_model.CpModel()
+    # Every recipe that consumes more counted changes than its certified
+    # introduction minimum costs at least one unit of the excess budget.
+    # Discard all its physical blocks, while retaining the route timings.
+    exceptions = {recipe: model.new_bool_var('allow_extra_recipe_change') for recipe in covers} if max_exceptions else {}
+    if exceptions:
+        model.add(sum(exceptions.values()) <= max_exceptions)
+        for recipe in missing:
+            model.add(exceptions[recipe] == 1)
     horizon = ceil(horizon_ms / quantum_ms)
     prep = int(REFERENCE_MINUTES * MIN) // quantum_ms
     exclusive_cards, shared_cards = _card_costs(data, machines, known_cards, quantum_ms)
     blocks, paid, capacities, factored = _recipe_blocks(model, covers, carried, counts, horizon, prep, free, quantum_ms,
-                                                       exclusive_cards)
+                                                       exclusive_cards, exceptions)
     forced = _forced_blocks(covers, work)
     assigned_groups, machine_work = defaultdict(list), defaultdict(list)
     route_orders = set()
@@ -284,10 +304,16 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
     for (recipe, eligible), members in assigned_groups.items():
         machines_for_group = forced[recipe, eligible]
         choices = [blocks[machine, recipe] for machine in machines_for_group]
-        model.add_exactly_one(block.active for block in choices)
+        exception = exceptions.get(recipe)
+        model.add(sum(block.active for block in choices) == 1 - (exception if exception is not None else 0))
         load = sum(duration for _, duration in members)
-        intervals = [model.new_fixed_size_interval_var(begin, duration, 'projected_processing')
-                     for begin, duration in members if duration]
+        intervals = []
+        for begin, duration in members:
+            if duration and exception is None:
+                intervals.append(model.new_fixed_size_interval_var(begin, duration, 'projected_processing'))
+            elif duration:
+                intervals.append(model.new_optional_fixed_size_interval_var(begin, duration, ~exception,
+                                                                            'projected_processing'))
         if len(intervals) > 1:
             model.add_no_overlap(intervals)
         first = model.new_int_var(0, horizon, 'required_group_first')
@@ -321,6 +347,7 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
                    blockPrecedenceRows=len(route_orders), factoredRecipeCovers=factored,
                    exclusiveCardEntryBlocks=sum(block.prep > prep for block in blocks.values()),
                    sharedCardComponentRows=shared_rows,
+                   allowedRecipeExceptions=max_exceptions,
                    modelProtoSha256=sha256(model.proto.SerializeToString(deterministic=True)).hexdigest(),
                    modelSeconds=monotonic()-started)
     if progress:
@@ -340,4 +367,5 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
         outcome['relaxationBlocks'] = [dict(machine=machine, recipe=recipe, first=solver.value(block.first),
                                            last=solver.value(block.last))
                                        for (machine, recipe), block in blocks.items() if solver.value(block.active)]
+        outcome['relaxedRecipes'] = [recipe for recipe, allowed in exceptions.items() if solver.value(allowed)]
     return outcome

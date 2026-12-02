@@ -36,6 +36,10 @@ class ExactRecipeBlockBoundTests(unittest.TestCase):
         self.assertEqual(result['status'], 'INFEASIBLE')
         self.assertEqual((result['threshold'], result['monthlyChangeoversLowerBound']), (1, 2))
         self.assertEqual(result['projectedCpOperations'], 3)
+        relaxed = recipe_block_threshold(data, through=2)
+        self.assertIn(relaxed['status'], ('OPTIMAL', 'FEASIBLE'))
+        self.assertEqual(relaxed['allowedRecipeExceptions'], 1)
+        self.assertEqual(len(relaxed['relaxedRecipes']), 1)
 
     def test_does_not_use_the_introduction_restriction_on_unknown_carry_in(self):
         data = data_for([('T', 'R1', 'CP-A', 60)], fixed=[(0, None, BEFORE, AFTER, False)])
