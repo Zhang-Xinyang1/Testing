@@ -1,0 +1,198 @@
+{
+  "sourceRevision": "6d210e3dfb6c2b829cc47136e78bcd8ebee8d024",
+  "scoreConvention": "Maximize lexicographically (monthly wafers, negative monthly changes, negative all changes, negative last lot end epoch ms, negative occupied through epoch ms).",
+  "experiments": [
+    {
+      "case": "allcp",
+      "seed": 73129,
+      "logicalCore": 6,
+      "score": [
+        10172,
+        -363,
+        -394,
+        -1791204840000,
+        -1791204840000
+      ],
+      "referenceRank": [
+        9823,
+        -583,
+        -661,
+        -1791466800000,
+        -1791466800000
+      ],
+      "referenceBudgetSeconds": 191.58217620002688,
+      "experimentWallSeconds": 5.949171899999783,
+      "recipeDecodes": 1,
+      "sha256Gzip": "ac247c520ecb8badf347d6656434f5c3f9572112103e74d5704fbe88a02f4af4",
+      "m3ExactMatch": true
+    },
+    {
+      "case": "thirteen",
+      "seed": 48117,
+      "logicalCore": 3,
+      "score": [
+        10570,
+        -365,
+        -418,
+        -1791136620000,
+        -1791136620000
+      ],
+      "referenceRank": [
+        10030,
+        -359,
+        -434,
+        -1791562380000,
+        -1791562380000
+      ],
+      "referenceBudgetSeconds": 138.30484540002362,
+      "experimentWallSeconds": 5.842831499998283,
+      "recipeDecodes": 1,
+      "sha256Gzip": "c6204205d2b5a6448b2c2a58368f7dac41e8dd15385d9e528144284d359d1312",
+      "m3ExactMatch": true
+    },
+    {
+      "case": "altseed",
+      "seed": 73130,
+      "logicalCore": 4,
+      "score": [
+        10501,
+        -332,
+        -393,
+        -1791180480000,
+        -1791180480000
+      ],
+      "referenceRank": [
+        10132,
+        -469,
+        -552,
+        -1791396600000,
+        -1791396600000
+      ],
+      "referenceBudgetSeconds": 166.05102650001209,
+      "experimentWallSeconds": 6.072519400004239,
+      "recipeDecodes": 1,
+      "sha256Gzip": "d6434f7b917ba389c458c5f5eedd73dfa789a4c9d3f72b01a0f2995b5a8fc853",
+      "m3ExactMatch": true
+    },
+    {
+      "case": "five",
+      "seed": 73129,
+      "logicalCore": 2,
+      "score": [
+        10613,
+        -335,
+        -386,
+        -1791186240000,
+        -1791186240000
+      ],
+      "referenceRank": [
+        10163,
+        -471,
+        -549,
+        -1791434520000,
+        -1791434520000
+      ],
+      "referenceBudgetSeconds": 152.56404269997438,
+      "experimentWallSeconds": 6.251252300004126,
+      "recipeDecodes": 1,
+      "sha256Gzip": "69311f78aeffe1678fcaadece9e4da5745b2e6507ef5c67097e75639381d658e",
+      "m3ExactMatch": true
+    },
+    {
+      "case": "nine",
+      "seed": 73129,
+      "logicalCore": 1,
+      "score": [
+        10501,
+        -332,
+        -393,
+        -1791180480000,
+        -1791180480000
+      ],
+      "referenceRank": [
+        10321,
+        -433,
+        -512,
+        -1791336060000,
+        -1791336060000
+      ],
+      "referenceBudgetSeconds": 137.41270909999002,
+      "experimentWallSeconds": 6.229553999997734,
+      "recipeDecodes": 1,
+      "sha256Gzip": "d1275fb07603f70d104f81acdde78a8877d0bf6c2d4e3bb4df4721d475a834fd",
+      "m3ExactMatch": true
+    },
+    {
+      "case": "single",
+      "seed": 73129,
+      "logicalCore": 5,
+      "score": [
+        10528,
+        -320,
+        -365,
+        -1791145740000,
+        -1791145740000
+      ],
+      "referenceRank": [
+        10049,
+        -564,
+        -677,
+        -1791756120000,
+        -1791756120000
+      ],
+      "referenceBudgetSeconds": 159.18262340000365,
+      "experimentWallSeconds": 6.114984599997115,
+      "recipeDecodes": 1,
+      "sha256Gzip": "867e0dc158dae669afd51877d7d1d54aba745101cd2743dc551f88e03ac6efd2",
+      "m3ExactMatch": true
+    },
+    {
+      "case": "thirteen-seed73129",
+      "seed": 73129,
+      "logicalCore": 11,
+      "score": [
+        10570,
+        -365,
+        -418,
+        -1791136620000,
+        -1791136620000
+      ],
+      "referenceRank": [
+        10030,
+        -359,
+        -434,
+        -1791562380000,
+        -1791562380000
+      ],
+      "referenceBudgetSeconds": 146.64388609998423,
+      "experimentWallSeconds": 9.228694799996447,
+      "recipeDecodes": 1,
+      "sha256Gzip": "c72aa14cff0226b463c202335ac09bc0f6eb331332775771894776790b8dd591",
+      "m3ExactMatch": true
+    },
+    {
+      "case": "wip",
+      "seed": 73129,
+      "logicalCore": 9,
+      "score": [
+        10565,
+        -327,
+        -376,
+        -1791200460000,
+        -1791200460000
+      ],
+      "referenceRank": [
+        10141,
+        -467,
+        -560,
+        -1791398220000,
+        -1791398220000
+      ],
+      "referenceBudgetSeconds": 138.6537046999947,
+      "experimentWallSeconds": 6.260371399999713,
+      "recipeDecodes": 1,
+      "sha256Gzip": "3d16a6d628ef167a42ed32d57e5888355a8a2ae2904ec82aa3613504908f6cbb",
+      "m3ExactMatch": true
+    }
+  ]
+}
