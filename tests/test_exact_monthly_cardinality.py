@@ -1,0 +1,53 @@
+from itertools import product
+import unittest
+
+from test_exact_scheduler import START, data_for, ortools
+
+
+@unittest.skipIf(ortools is None, 'Install requirements-exact.txt for offline solver tests')
+class MonthlyCardinalityTests(unittest.TestCase):
+    def test_combined_weight_cuts_and_exact_size_branch_against_enumeration(self):
+        from ortools.sat.python import cp_model
+
+        from exact_monthly_cardinality import add_monthly_cardinality
+        from exact_partition import WAFER_COUNT_BRANCH
+
+        model = cp_model.CpModel()
+        sizes = (25, 25, 25, 18, 17, 1)
+        lots = [dict(key=str(index), wafer=size) for index, size in enumerate(sizes)]
+        monthly = {lot['key']: model.new_bool_var(lot['key']) for lot in lots}
+        required = sum(sizes) - 67
+        model.add(sum(size * flag for size, flag in zip(sizes, monthly.values())) >= required)
+        branch = (dict(kind=WAFER_COUNT_BRANCH, lotWafers=25, count=2), True)
+        self.assertGreater(add_monthly_cardinality(model, lots, monthly, required, [branch]), 0)
+        solver = cp_model.CpSolver()
+        solver.parameters.num_workers = 1
+        actual = set()
+        while solver.solve(model) == cp_model.OPTIMAL:
+            row = tuple(solver.value(flag) for flag in monthly.values())
+            actual.add(row)
+            model.add_forbidden_assignments(list(monthly.values()), [row])
+        expected = {row for row in product((0, 1), repeat=len(sizes))
+                    if sum(size * flag for size, flag in zip(sizes, row)) >= required and sum(row[:3]) <= 1}
+        self.assertEqual(actual, expected)
+        self.assertTrue(all(row[3] for row in actual))
+
+    def test_month_prefix_count_branches_cover_both_results_with_month_ordering(self):
+        from exact_partition import WAFER_COUNT_BRANCH
+        from exact_prefix_solver import solve_prefix
+
+        source = data_for({'A': [['CP1', 'R', 1]]}, [('A', 25, START)] * 3, wip=[])
+        for index, row in enumerate(source['lots']):
+            row[0] = f'A-{index}'
+        decision = dict(kind=WAFER_COUNT_BRANCH, lotWafers=25, count=1)
+        for positive, expected in ((False, 75), (True, 50)):
+            with self.subTest(positive=positive):
+                result = solve_prefix(source, wall_seconds=4, minimum_wafers=50, lot_symmetry=True,
+                                      partition=[dict(decision=decision, positive=positive)])
+                self.assertEqual(result['stage']['status'], 'OPTIMAL')
+                self.assertEqual(result['stage']['completedWafers'], expected)
+                self.assertEqual(result['timing']['lotMonthOrderingRows'], 2)
+                prefix = result['prefix']
+                status = [row['complete'] is not None and row['complete'] < prefix['monthEnd']
+                          for row in prefix['lots']]
+                self.assertEqual(status, sorted(status, reverse=True))

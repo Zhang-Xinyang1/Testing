@@ -10,13 +10,13 @@ from types import MappingProxyType
 from typing import Mapping
 
 from changeovers import REFERENCE_MINUTES
-from exact_partition import TYPE_BRANCH, parse_branch
+from exact_partition import IDENTITY_FREE_BRANCHES, parse_branch
 from platforms import card_type_allows, dedicated_card_types, normalize_platforms
 
 
 _WAFERS = 'completedWafers'
 _MONTHLY = 'monthlyChangeovers'
-_CARD_INDEPENDENT_BRANCHES = frozenset(('lot-in-month', 'cp-start-before', 'cp-machine', 'cp-machine-in', TYPE_BRANCH))
+_CARD_INDEPENDENT_BRANCHES = frozenset(('lot-in-month', 'cp-start-before', 'cp-machine', 'cp-machine-in')) | IDENTITY_FREE_BRANCHES
 
 
 @dataclass(frozen=True)

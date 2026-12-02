@@ -18,7 +18,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 
-from exact_partition import TYPE_BRANCH, validate_decision
+from exact_partition import IDENTITY_FREE_BRANCHES, MONTHLY_BRANCHES, TYPE_BRANCH, validate_decision
 
 
 OBJECTIVES = ('completedWafers', 'monthlyChangeovers', 'wholeChangeovers', 'lastLot', 'occupiedThrough')
@@ -106,10 +106,10 @@ def split(db, node, decision):
         settings = decode(db.execute('SELECT value FROM settings').fetchone()[0])
         if decision['kind'] == TYPE_BRANCH and not settings.get('monthlyTypeCoverRegions'):
             raise ValueError('A recipe-type branch requires a full monthly type-cover queue')
-        if settings.get('lotSymmetry') and decision['kind'] != TYPE_BRANCH:
+        if settings.get('lotSymmetry') and decision['kind'] not in IDENTITY_FREE_BRANCHES:
             raise ValueError('A lot symmetry root cannot be split by a Lot identity; start a separate queue')
-        if settings.get('modelDomain') == 'prefix' and decision['kind'] != 'lot-in-month':
-            raise ValueError('A month-prefix queue may only split by a Lot month indicator')
+        if settings.get('modelDomain') == 'prefix' and decision['kind'] not in MONTHLY_BRANCHES:
+            raise ValueError('A month-prefix queue may only split by monthly delivery decisions')
         row = db.execute('SELECT path, split, outcome FROM nodes WHERE id = ?', (node,)).fetchone()
         if row is None or row[1] is not None or row[2] is not None:
             raise ValueError('Only a pending leaf can be split')
@@ -250,8 +250,8 @@ def _proof_command(settings, predicates, result_path, events, wall_seconds):
             command.extend(('--monthly-type-region', ','.join(region)))
         if settings.get('compactCards'):
             command.append('--compact-cards')
-        if settings.get('lotSymmetry'):
-            command.append('--lot-symmetry')
+    if settings.get('lotSymmetry'):
+        command.append('--lot-symmetry')
     if settings.get('lazyLinkSeconds') is not None:
         command.extend(('--lazy-link-seconds', str(settings['lazyLinkSeconds'])))
     if settings.get('lazyPhysicalArcs'):
@@ -377,7 +377,7 @@ def main():
             parser.error('exactly two type regions can strengthen a monthly changeover cap')
         if args.model_domain == 'prefix' and (args.objective not in OBJECTIVES[:2] or args.all_monthly
                 or args.cp_encoding == 'sorted' or args.bake_encoding == 'explicit'
-                or args.compact_cards or args.lot_symmetry or args.capacity_cuts != 'none'
+                or args.compact_cards or args.capacity_cuts != 'none'
                 or args.solver_presolve != 'auto'):
             parser.error('prefix proofs require one of the first two scores and supported prefix encodings')
         if args.prefix_monthly_windows and args.model_domain != 'prefix':

@@ -25,7 +25,8 @@ from exact_group_neighborhood import directional_group_neighborhood
 from exact_lazy_cp import add_lazy_cp_resources
 from exact_lot_symmetry import add_lot_ordering, canonical_lot_hint, equivalent_lot_classes
 from exact_neighborhood import group_retiming_operations, neighborhood_operations, parse_neighborhood_selection
-from exact_partition import TYPE_BRANCH, add_partition_constraints, cp_machine_domains, parse_branch
+from exact_monthly_cardinality import add_monthly_cardinality
+from exact_partition import IDENTITY_FREE_BRANCHES, TYPE_BRANCH, add_partition_constraints, cp_machine_domains, parse_branch
 from exact_route_bounds import derive_monthly_route_bounds
 from input_rules import flow_product, resolve_wip, row_key
 from optimizer import overall_objective
@@ -916,7 +917,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     type_decisions = [(decision, positive) for decision, positive in partition_choices if decision['kind'] == TYPE_BRANCH]
     if type_decisions and not monthly_type_regions:
         raise ValueError('配方机型证明分支需要完整的联合机型筛选')
-    if lot_symmetry and (mode != 'full' or len(type_decisions) != len(partition_choices)
+    if lot_symmetry and (mode != 'full' or any(decision['kind'] not in IDENTITY_FREE_BRANCHES
+                                             for decision, _ in partition_choices)
                          or required_monthly_lots or resource_order_template is not None):
         raise ValueError('同类 Lot 次序只适用于没有指定 Lot 或身份分支的完整根模型')
     if capacity_cut_mode not in ('none', 'processing', 'setup'):
@@ -1190,7 +1192,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         model.add(cp.monthly_changes <= monthly_changeover_cap)
     encoding_seconds = model.hint_seconds
     modeling_seconds = monotonic() - started - encoding_seconds
-    assumed_prefix, strict_target = None, None
+    assumed_prefix, strict_target, required_wafers = None, None, None
     if timing_hint is not None:
         _hint_timings(model, routes, monthly, grid, ctx['monthEnd'], timing_hint)
         score = overall_objective(timing_hint)
@@ -1207,6 +1209,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
             model.add(objectives[index] == value)
         strict_target = limits[tier] + (1 if tier == 0 else -1)
         model.add(objectives[tier] >= strict_target if tier == 0 else objectives[tier] <= strict_target)
+        required_wafers = strict_target if tier == 0 else limits[0]
+    cardinality_cuts = add_monthly_cardinality(model, ctx['lots'], monthly, required_wafers, partition_choices)
     if installed is not None:
         from exact_type_flowshop import add_saturated_flowshop_bounds, saturated_flowshop_bounds
         from exact_type_hulls import add_saturated_recipe_hulls
@@ -1235,6 +1239,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                       monthlyTypeCover=type_cover,
                       bakeOccupiedEndCandidates=len(bake_end_candidates),
                       lotSymmetryGroups=len(lot_classes), lotOrderingRows=symmetry_rows,
+                      monthlyWaferCardinalityCuts=cardinality_cuts,
                       capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
                       monthlyRecipeBoundMachines=lazy_cp.monthly_recipe_rows if lazy_cp is not None else 0,
                       bakePools=bake_stats, cardDominance=card_stats, cpSorting=cp_sorting,

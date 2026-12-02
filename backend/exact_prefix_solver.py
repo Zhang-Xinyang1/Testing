@@ -12,7 +12,9 @@ from exact_bake_sorted import add_sorted_bake_resources
 from exact_calendar import add_flexible_calendars
 from exact_cp_resources import add_cp_resources
 from exact_lazy_cp import add_lazy_cp_resources
-from exact_partition import parse_branch
+from exact_lot_symmetry import add_lot_month_ordering, equivalent_lot_classes
+from exact_monthly_cardinality import add_monthly_cardinality
+from exact_partition import MONTHLY_BRANCHES, parse_branch
 from exact_prefix_domain import add_prefix_routes, prefix_domain, tighten_monthly_prefix
 from exact_scheduler import (Operation, _ScheduleModel, _add_cp_task, _hint_timings, _load_lots,
                              _operation_duration, _production_calendar, _solve_lazy_stage, _time_domain)
@@ -81,7 +83,7 @@ def _extract_prefix(ctx, routes, cp, bake, calendar, solver, grid):
 def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers', hint=None, reference=None,
                  time_quantum_us=None, cp_encoding='explicit', progress=None, lazy_physical_arcs=False,
                  minimum_wafers=None, lazy_link_seconds=None, monthly_windows=False, bake_encoding='pooled',
-                 partition=()):
+                 partition=(), lot_symmetry=False):
     """Solve a primary maximum or strict production-rank challenge on an extendible prefix."""
     started = monotonic()
     if not isfinite(wall_seconds) or wall_seconds <= 0 or objective not in OBJECTIVES:
@@ -101,8 +103,10 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
         raise ValueError('Link guidance needs a finite round budget and an explicit proof or feasibility target')
     partition = tuple(partition)
     monthly_branches = [parse_branch(branch) for branch in partition]
-    if any(decision['kind'] != 'lot-in-month' for decision, _ in monthly_branches):
-        raise ValueError('The month-prefix cover supports only complementary lot-in-month decisions')
+    if any(decision['kind'] not in MONTHLY_BRANCHES for decision, _ in monthly_branches):
+        raise ValueError('The month-prefix cover supports only complementary monthly decisions')
+    if lot_symmetry and any(decision['kind'] == 'lot-in-month' for decision, _ in monthly_branches):
+        raise ValueError('Lot symmetry cannot accompany a proof branch on a specific Lot')
     options = dict(options or {}, strategy='attainment', optimizationObjective='overall-mps')
     data = normalize_platforms(data)
     data['wip'] = resolve_wip(data)
@@ -118,7 +122,11 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
     domain = prefix_domain(ctx, grid, _operation_duration)
     model = _ScheduleModel(filter_hints=True)
     routes, monthly = add_prefix_routes(model, ctx, grid, domain, Operation, _operation_duration)
+    lot_classes = equivalent_lot_classes(ctx) if lot_symmetry else ()
+    ordering_rows = add_lot_month_ordering(model, monthly, lot_classes)
     for decision, positive in monthly_branches:
+        if decision['kind'] != 'lot-in-month':
+            continue
         key = decision['lotKey']
         if key not in monthly:
             raise ValueError('A prefix branch refers to an unknown scoreable Lot')
@@ -158,13 +166,15 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
         target = int(-score[1]) - 1
         model.add(expression <= target)
         model.minimize(expression)
+    cardinality_cuts = add_monthly_cardinality(model, ctx['lots'], monthly, required_wafers, monthly_branches)
     tightening = (tighten_monthly_prefix(model, ctx, routes, monthly, grid, required_wafers)
                   if monthly_windows else None)
     stats = dict(variableCount=len(model.proto.variables), constraintCount=len(model.proto.constraints),
                  cpOperations=len(cp_operations), bakeOperations=len(bake_operations),
                  modelSeconds=monotonic() - started - model.hint_seconds, hintSeconds=model.hint_seconds,
                  monthlyWindows=tightening, bakeEncoding=bake_encoding, bakePools=bake.pool_sizes,
-                 lotMonthBranchCount=len(monthly_branches))
+                 lotMonthBranchCount=len(monthly_branches), monthlyWaferCardinalityCuts=cardinality_cuts,
+                 lotSymmetryGroups=len(lot_classes), lotMonthOrderingRows=ordering_rows)
     if progress is not None:
         progress(dict(stats, event='model', domain=asdict(domain), modelTimeQuantumUs=grid.quantum))
     remaining = wall_seconds - (monotonic() - started)
@@ -202,4 +212,5 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
                                proofPartition=list(partition),
                                minimumWafers=minimum_wafers, lazyLinkRoundBudget=lazy_link_seconds,
                                cpEncoding=cp_encoding, bakeEncoding=bake_encoding, lazyPhysicalArcs=lazy_physical_arcs,
+                               lotSymmetry=lot_symmetry,
                                timing=stats | dict(totalSeconds=monotonic() - started)))

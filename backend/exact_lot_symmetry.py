@@ -88,6 +88,16 @@ def add_lot_ordering(model, routes, classes):
     return count
 
 
+def add_lot_month_ordering(model, monthly, classes):
+    """Order only the monthly indicators within interchangeable prefix lots."""
+    count = 0
+    for keys in classes:
+        for earlier, later in pairwise(sorted(keys)):
+            model.add(monthly[earlier] >= monthly[later])
+            count += 1
+    return count
+
+
 def first_resource_time(lot):
     for task in lot.get('routeTasks', ()):
         if _is_resource(task['step']):

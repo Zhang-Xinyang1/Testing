@@ -5,6 +5,9 @@ from numbers import Real
 
 
 TYPE_BRANCH = 'recipe-type-used'
+WAFER_COUNT_BRANCH = 'lot-wafer-late-count-at-least'
+MONTHLY_BRANCHES = frozenset(('lot-in-month', WAFER_COUNT_BRANCH))
+IDENTITY_FREE_BRANCHES = frozenset((TYPE_BRANCH, WAFER_COUNT_BRANCH))
 
 
 def validate_decision(decision):
@@ -17,6 +20,12 @@ def validate_decision(decision):
         if set(decision) != {'kind', *names} or any(not isinstance(decision[name], str) or not decision[name]
                                                     for name in names):
             raise ValueError('A recipe-type predicate requires a recipe and CP type')
+        return
+    if kind == WAFER_COUNT_BRANCH:
+        fields = ('lotWafers', 'count')
+        if set(decision) != {'kind', *fields} or any(type(decision[name]) is not int or decision[name] <= 0
+                                                    for name in fields):
+            raise ValueError('A late-wafer count predicate requires positive integer lotWafers and count')
         return
     if kind == 'lot-in-month':
         fields = common
@@ -73,8 +82,8 @@ def cp_machine_domains(prefix, machine_ids):
 
 def add_partition_constraints(model, prefix, routes, monthly, cp, grid):
     for decision, positive in prefix:
-        if decision['kind'] == TYPE_BRANCH:
-            continue  # Applied to the verified joint type table before CP construction.
+        if decision['kind'] in IDENTITY_FREE_BRANCHES:
+            continue  # These predicates use the resource table or the monthly indicators.
         key, kind = decision['lotKey'], decision['kind']
         if key not in monthly:
             raise ValueError('A proof partition predicate refers to an unknown scoreable Lot')
