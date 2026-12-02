@@ -2,6 +2,9 @@
 
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from itertools import combinations
+
+from ortools.sat.python import cp_model
 
 from exact_bake_pools import _resource_pools
 from exact_bake_resources import COOLDOWN, MAX_BATCH_LOTS, PROCESSING, WARMUP, _has_slot, _operation_key
@@ -53,6 +56,8 @@ class SortedBakeResources:
         """Rebuild original lot-operation membership and color active slots."""
         starts = defaultdict(list)
         for operation in self.operations:
+            if operation.present is not None and not _value(solver, operation.present):
+                continue
             begin = _value(solver, operation.start)
             starts[operation.recipe, begin].append(_operation_key(operation))
         members = {key: deque(sorted(keys)) for key, keys in starts.items()}
@@ -207,59 +212,112 @@ def _archive_times(hint, to_ticks):
     return starts, {key: deque(sorted(used)) for key, used in lanes.items()}
 
 
+def _operation_clock(model, operation, latest_start, sentinel, hinted):
+    value = operation.start
+    lower, upper = ((value, value) if isinstance(value, int) else
+                    (value.proto.domain[0], value.proto.domain[-1]))
+    upper = min(upper, latest_start)
+    present = operation.present
+    if isinstance(present, int) and not present:
+        return None
+    if lower > upper:
+        model.add(False if present is None else present == 0)
+        return None
+    if present is None or isinstance(present, int):
+        model.add(value <= upper)
+        hinted = hinted if hinted is not None and lower <= hinted <= upper else None
+        return _ClockWire(value, lower, upper, hinted)
+
+    domain = cp_model.Domain.from_intervals([(lower, upper), (sentinel, sentinel)])
+    wire = model.new_int_var_from_domain(domain, 'bake_optional_clock')
+    model.add(wire == sentinel).only_enforce_if(~present)
+    model.add(wire == value).only_enforce_if(present)
+    model.add(wire <= upper).only_enforce_if(present)
+    if hinted != sentinel and (hinted is None or not lower <= hinted <= upper):
+        hinted = None
+    _add_hint(model, wire, hinted)
+    return _ClockWire(wire, lower, sentinel, hinted)
+
+
+def _real_slot(model, clock, active, hinted, sentinel):
+    if sentinel is None or clock.high < sentinel or (isinstance(active, int) and not active):
+        return active, hinted
+    if clock.low == sentinel:
+        return 0, 0
+    real_leader = model.new_bool_var('bake_active_slot')
+    model.add(clock.value < sentinel).only_enforce_if(real_leader)
+    if isinstance(active, int):
+        model.add(clock.value == sentinel).only_enforce_if(~real_leader)
+    else:
+        model.add_implication(real_leader, active)
+        model.add(clock.value == sentinel).only_enforce_if(active, ~real_leader)
+    if clock.hint == sentinel or hinted == 0:
+        hinted = 0
+    elif clock.hint is None:
+        hinted = None
+    _add_hint(model, real_leader, hinted)
+    return real_leader, hinted
+
+
+def _order_lot_bakes(model, operations, release):
+    ordered = sorted(operations, key=lambda operation: operation.op_index)
+    optional = any(operation.present is not None for operation in ordered)
+    pairs = combinations(ordered, 2) if optional else zip(ordered, ordered[1:])
+    for before, after in pairs:
+        present = [operation.present for operation in (before, after) if operation.present is not None]
+        model.add(after.start >= before.start + release).only_enforce_if(*present)
+
+
 def add_sorted_bake_resources(model, operations, chambers, to_ticks, duration_ticks, horizon,
                               hint=None, *, calendar_intervals=None):
-    """Build mandatory full BAKE with canonical batches and recolorable pools.
+    """Build BAKE with canonical batches and recolorable pools.
 
     All chambers accept every BAKE Recipe. No output chamber or batch identity
     may be pinned. Operations with the same Recipe/start are split into the
     fewest batches of up to four, keeping all release timestamps and the latest
-    chamber end. Sorting transports scalar starts only, never lot identifiers.
+    chamber end. Absent operations sort after every real start and use no oven.
+    Sorting transports scalar starts only, never lot identifiers.
     """
     operations = list(operations)
     keys = {_operation_key(operation) for operation in operations}
     if len(keys) != len(operations):
         raise ValueError('Duplicate BAKE operation key')
-    if any(operation.present is not None for operation in operations):
-        raise ValueError('Sorted BAKE requires mandatory operations')
     calendar_intervals = calendar_intervals or {}
     chamber_ids = {row['id']: row for row in chambers if row['available'] or row['id'] in calendar_intervals}
     pools = _resource_pools(model, chamber_ids, to_ticks, horizon, calendar_intervals)
     warmup = duration_ticks(WARMUP)
     release = duration_ticks(WARMUP + PROCESSING)
     occupied = duration_ticks(WARMUP + PROCESSING + COOLDOWN)
+    latest_start = horizon - occupied
+    has_optional = any(operation.present is not None for operation in operations)
+    sentinel = latest_start + 1 if has_optional else None
     starts, hint_lanes = _archive_times(hint, to_ticks)
     by_lot, by_recipe = defaultdict(list), defaultdict(list)
     for operation in operations:
         by_lot[operation.lot_key].append(operation)
-        value = operation.start
-        lower, upper = ((value, value) if isinstance(value, int) else
-                        (value.proto.domain[0], value.proto.domain[-1]))
-        upper = min(upper, horizon - occupied)
-        model.add(value <= upper)
-        if lower > upper:
-            model.add(False)
-            continue
         hinted = starts.get(_operation_key(operation))
-        if hinted is not None and not lower <= hinted <= upper:
-            hinted = None
-        by_recipe[operation.recipe].append(_ClockWire(value, lower, upper, hinted))
+        if hint is not None and operation.present is not None and not isinstance(operation.present, int):
+            # A prefix hint retains only batches that began before its cutoff.
+            if (operation.recipe, hinted) not in hint_lanes:
+                hinted = sentinel
+        clock = _operation_clock(model, operation, latest_start, sentinel, hinted)
+        if clock is not None:
+            by_recipe[operation.recipe].append(clock)
     # A later BAKE of one Lot follows the release from its earlier BAKE, even
     # in a direct test without the normal intervening route constraints.
     for lot_operations in by_lot.values():
-        ordered = sorted(lot_operations, key=lambda operation: operation.op_index)
-        for before, after in zip(ordered, ordered[1:]):
-            model.add(after.start >= before.start + release)
+        _order_lot_bakes(model, lot_operations, release)
 
     slots, comparators, option_count = [], 0, 0
     for recipe, clocks in by_recipe.items():
-        network = _SortingNetwork(model, clocks, horizon+1)
+        network = _SortingNetwork(model, clocks, sentinel if sentinel is not None else horizon + 1)
         comparators += network.comparators
         for clock, active, active_hint in _slot_starts(model, network.clocks):
+            active, active_hint = _real_slot(model, clock, active, active_hint, sentinel)
             if isinstance(active, int) and not active:
                 continue
             candidates = [index for index, pool in enumerate(pools)
-                          if pool.available and _has_slot(pool.blocks, clock.low, clock.high, occupied)]
+                          if pool.available and _has_slot(pool.blocks, clock.low, min(clock.high, latest_start), occupied)]
             if not candidates:
                 model.add(active == 0)
                 continue

@@ -94,6 +94,71 @@ def _collect(builder, optimize=False):
     return (solver.objective_value if optimize else records.points), resource
 
 
+def _collect_optional(builder, optimize=False):
+    model = cp_model.CpModel()
+    chambers = [_chamber('C1'), _chamber('C2'), _chamber('C3', [(28, 29)])]
+    pm_start = model.new_int_var(28, 30, 'shared_pm_start')
+    pm = model.new_fixed_size_interval_var(pm_start, 1, 'shared_pm')
+    operations = [
+        _Bake('A', 0, 'R', model.new_int_var(0, 1, 'A')),
+        _Bake('B', 0, 'R', model.new_int_var(0, 1, 'B'), model.new_bool_var('keep_B')),
+        _Bake('C', 0, 'S', model.new_int_var(0, 1, 'C'), model.new_bool_var('keep_C')),
+        _Bake('D', 0, 'R', model.new_int_var(42, 42, 'D'), model.new_bool_var('keep_D')),
+    ]
+    resource = builder(model, operations, chambers, _hours, _hours, 60,
+                       calendar_intervals={chamber['id']: [pm] for chamber in chambers})
+    cutoff = 27
+    monthly = []
+    for op in operations:
+        done = model.new_bool_var('monthly_' + op.lot_key)
+        model.add(op.start + 26 < cutoff).only_enforce_if(done)
+        if op.present is None:
+            model.add(op.start + 26 >= cutoff).only_enforce_if(~done)
+        else:
+            model.add_implication(done, op.present)
+            model.add(op.start + 26 >= cutoff).only_enforce_if(op.present, ~done)
+        monthly.append(done)
+    occupancy = model.new_int_var(0, 60, 'occupancy')
+    model.add_max_equality(occupancy, [0, *resource.resource_ends])
+    if optimize:
+        model.maximize(100 * sum(monthly) - occupancy)
+
+    class _Records(cp_model.CpSolverSolutionCallback):
+        def __init__(self):
+            super().__init__()
+            self.points = set()
+
+        def on_solution_callback(self):
+            starts = {(op.lot_key, op.op_index): self.value(op.start)
+                      for op in operations if op.present is None or self.value(op.present)}
+            occupancy_end = self.value(occupancy)
+            rows = resource.extract(self)
+            occupied = {}
+            seen = set()
+            for row in rows:
+                begin, release, end = row['start'], row['release'], row['end']
+                assert release == begin + 26 and end == begin + 28
+                assert end <= self.value(pm_start) or begin >= self.value(pm_start) + 1
+                if row['chamber'] == 'C3':
+                    assert end <= 28 or begin >= 29
+                assert begin >= occupied.get(row['chamber'], 0)
+                occupied[row['chamber']] = end
+                for key in row['members']:
+                    assert key not in seen and starts[key] == begin
+                    seen.add(key)
+            assert seen == starts.keys()
+            assert occupancy_end == max(occupied.values(), default=0)
+            self.points.add((self.value(pm_start), tuple(starts.items()), self.value(sum(monthly)), occupancy_end))
+
+    assert not model.validate(), model.validate()
+    solver = cp_model.CpSolver()
+    solver.parameters.num_workers = 1
+    solver.parameters.enumerate_all_solutions = not optimize
+    records = _Records()
+    assert solver.solve(model, records) == cp_model.OPTIMAL
+    return solver.objective_value if optimize else records.points
+
+
 class ExactBakeSortedTest(unittest.TestCase):
     def test_pool_and_sorted_models_have_equal_timing_projection_and_optimum(self):
         expected, _ = _collect(add_pooled_bake_resources)
@@ -159,6 +224,74 @@ class ExactBakeSortedTest(unittest.TestCase):
         self.assertEqual([row['start'] for row in result], [0, 26])
         self.assertEqual([row['members'] for row in result], [[('LOT', 0)], [('LOT', 2)]])
         self.assertNotEqual(result[0]['chamber'], result[1]['chamber'])
+
+    def test_optional_projection_and_optimum_match_pool_with_wip_and_whole_pool_pm(self):
+        expected = _collect_optional(add_pooled_bake_resources)
+        actual = _collect_optional(add_sorted_bake_resources)
+        self.assertEqual(expected, actual)
+        self.assertTrue(any(len(starts) == 1 for _, starts, _, _ in actual))
+        self.assertTrue(any(monthly == 3 and occupancy == 28 for _, _, monthly, occupancy in actual))
+        self.assertTrue(all(not any(key == ('D', 0) for key, _ in starts) for _, starts, _, _ in actual))
+        self.assertEqual(_collect_optional(add_pooled_bake_resources, True), 272)
+        self.assertEqual(_collect_optional(add_sorted_bake_resources, True), 272)
+
+    def test_missing_lots_use_no_slot_among_equal_arrivals_and_no_phantom_end(self):
+        for retained in (0, 4, 5):
+            with self.subTest(retained=retained):
+                model = cp_model.CpModel()
+                operations = [_Bake(str(index), 0, 'R', model.new_int_var(0, 0, str(index)),
+                                    model.new_bool_var('keep_' + str(index))) for index in range(10)]
+                for index, op in enumerate(operations):
+                    model.add(op.present == (index < retained))
+                chambers = [_chamber('C1'), _chamber('C2')][:int(retained > 0) + int(retained > 4)]
+                resource = add_sorted_bake_resources(model, operations, chambers, _hours, _hours, 30)
+                solver = cp_model.CpSolver()
+                solver.parameters.num_workers = 1
+                self.assertEqual(solver.solve(model), cp_model.OPTIMAL)
+                batches = resource.extract(solver)
+                self.assertEqual({key for batch in batches for key, _ in batch['members']},
+                                 {str(index) for index in range(retained)})
+                self.assertEqual(sorted(len(row['members']) for row in batches),
+                                 {0: [], 4: [4], 5: [1, 4]}[retained])
+                self.assertEqual(max((solver.value(end) for end in resource.resource_ends), default=0),
+                                 28 if retained else 0)
+
+    def test_prefix_hint_ignores_late_archive_batch_missing_from_prefix(self):
+        model = cp_model.CpModel()
+        operations = [_Bake(str(index), 0, 'R', model.new_int_var(0, 32, str(index)),
+                            model.new_bool_var('keep_' + str(index))) for index in range(3)]
+        for index, operation in enumerate(operations):
+            model.add_hint(operation.start, 0 if index < 2 else 30)
+            model.add_hint(operation.present, int(index < 2))
+        hint = dict(lots=[dict(key=operation.lot_key, routeTasks=[
+            dict(step='BAKE', opIndex=0, start=0 if index < 2 else 30 * HOUR)])
+                          for index, operation in enumerate(operations)],
+            batches=[dict(recipe='R', start=0, chamber='C1')])
+        resource = add_sorted_bake_resources(model, operations, [_chamber('C1'), _chamber('C2')],
+                                             _hours, _hours, 60, hint=hint)
+        hinted = set(model.proto.solution_hint.vars)
+        self.assertTrue(all(index in hinted or var.domain[0] == var.domain[-1]
+                            for index, var in enumerate(model.proto.variables)))
+        solver = cp_model.CpSolver()
+        solver.parameters.num_workers = 1
+        solver.parameters.fix_variables_to_their_hinted_value = True
+        self.assertEqual(solver.solve(model), cp_model.OPTIMAL)
+        self.assertEqual([row['members'] for row in resource.extract(solver)], [[('0', 0), ('1', 0)]])
+
+    def test_repeated_optional_bakes_keep_release_order_across_a_missing_operation(self):
+        model = cp_model.CpModel()
+        operations = [_Bake('LOT', index, 'R', model.new_int_var(0, upper, str(index)),
+                            model.new_bool_var('keep_' + str(index))) for index, upper in enumerate((0, 10, 30))]
+        for index, op in enumerate(operations):
+            model.add(op.present == (index != 1))
+        resource = add_sorted_bake_resources(model, operations, [_chamber('C1'), _chamber('C2')],
+                                             _hours, _hours, 60)
+        model.minimize(operations[-1].start)
+        solver = cp_model.CpSolver()
+        solver.parameters.num_workers = 1
+        self.assertEqual(solver.solve(model), cp_model.OPTIMAL)
+        self.assertEqual([(row['start'], row['members']) for row in resource.extract(solver)],
+                         [(0, [('LOT', 0)]), (26, [('LOT', 2)])])
 
 
 if __name__ == '__main__':
