@@ -24,6 +24,11 @@ class CpFlowShopBound:
     jobs: tuple
     transit_ticks: int
     johnson_ticks: int
+    second_machine_type: str | None = None
+
+    @property
+    def first_machine_type(self):
+        return self.machine_type
 
     @property
     def minimum_span(self):
@@ -46,12 +51,20 @@ def johnson_makespan(processing):
     return second_end
 
 
-def saturated_flowshop_bounds(ctx, installed, duration_ticks, *, machine_types=None, minimum_jobs=2):
-    """Collect mandatory consecutive CP pairs confined to the same machine type.
+def saturated_flowshop_bounds(ctx, installed, duration_ticks, *, machine_types=None, minimum_jobs=2,
+                              operation_types=None):
+    """Collect mandatory consecutive CP pairs with individually forced types.
 
-    The caller establishes saturation and absence of later fixed recipe
-    resets. Each new (recipe, type) then has one physical machine. We use
-    Lots with a singleton production type and omit carry-in recipes.
+    The caller verifies that novel (recipe, type) pairs exhaust the
+    changeover cap and that there are no later fixed recipe resets. A new
+    pair on a second physical machine would need a second entry into its
+    recipe. Each stage can therefore use its own common physical machine
+    even when the two stages use different types.
+
+    Optional ``operation_types`` maps ``(lot_key, op_index)`` to conservative
+    possible type sets for the branch being modeled. Missing keys retain raw
+    Lot eligibility. ``machine_types`` filters the endpoints of reported cuts
+    after eligibility is established.
     """
     if type(minimum_jobs) is not int or minimum_jobs < 2:
         raise ValueError('A CP flow-shop bound needs at least two jobs')
@@ -67,16 +80,23 @@ def saturated_flowshop_bounds(ctx, installed, duration_ticks, *, machine_types=N
     groups = defaultdict(list)
     for lot in ctx['lots']:
         lot_types = set(lot['allowedTypes'])
-        if len(lot_types) != 1 or lot.get('unscheduledReason'):
-            continue
-        kind = next(iter(lot_types))
-        if kind not in carried:
+        if lot.get('unscheduledReason') or (operation_types is None and len(lot_types) != 1):
             continue
         route = lot['ops']
         cp_indices = [index for index, (step, _, _) in enumerate(route) if step.startswith('CP')]
+        forced = {}
+        for index in cp_indices:
+            modeled = None if operation_types is None else operation_types.get((lot['key'], index))
+            if isinstance(modeled, (str, bytes)):
+                raise ValueError('Operation type eligibility must be an iterable of complete type names')
+            candidates = lot_types if modeled is None else lot_types.intersection(modeled)
+            if len(candidates) == 1:
+                kind, = candidates
+                if kind in carried and route[index][1] not in carried[kind]:
+                    forced[index] = kind, route[index][1]
         for first, second in pairwise(cp_indices):
-            first_recipe, second_recipe = route[first][1], route[second][1]
-            if first_recipe == second_recipe or carried[kind].intersection((first_recipe, second_recipe)):
+            upstream, downstream = forced.get(first), forced.get(second)
+            if upstream is None or downstream is None or upstream == downstream:
                 continue
             before = duration_ticks(route[first][2] * MIN * lot['wafer'])
             after = duration_ticks(route[second][2] * MIN * lot['wafer'])
@@ -91,16 +111,19 @@ def saturated_flowshop_bounds(ctx, installed, duration_ticks, *, machine_types=N
                     raise ValueError('Unknown operation between consecutive CP steps')
             if any(type(wait) is not int or wait < 0 for wait in waits):
                 raise ValueError('Inter-stage processing needs nonnegative integer ticks')
-            groups[kind, first_recipe, second_recipe].append(
+            groups[upstream, downstream].append(
                 CpFlowShopJob((lot['key'], first), (lot['key'], second), before, after, sum(waits)))
 
     result = []
-    for (kind, first, second), jobs in sorted(groups.items()):
+    for ((first_type, first_recipe), (second_type, second_recipe)), jobs in sorted(groups.items()):
+        # Shifting all second-stage work by the same threshold leaves its
+        # serial resource feasible and gives ordinary upstream precedence.
         for transit in sorted({job.transit_ticks for job in jobs}):
             subset = tuple(job for job in jobs if job.transit_ticks >= transit)
             if len(subset) >= minimum_jobs:
                 base = johnson_makespan((job.first_ticks, job.second_ticks) for job in subset)
-                result.append(CpFlowShopBound(kind, first, second, subset, transit, base))
+                result.append(CpFlowShopBound(first_type, first_recipe, second_recipe, subset, transit, base,
+                                              second_type))
     return tuple(result)
 
 
@@ -124,4 +147,6 @@ def add_saturated_flowshop_bounds(model, routes, bounds):
         model.add_max_equality(last, ends)
         model.add(last >= first + bound.minimum_span)
     return {'flowshopBounds': len(bounds),
+            'crossTypeFlowshopBounds': sum(bound.second_machine_type is not None
+                                           and bound.first_machine_type != bound.second_machine_type for bound in bounds),
             'maximumFlowshopBoundTicks': max((bound.minimum_span for bound in bounds), default=0)}

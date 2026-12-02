@@ -98,6 +98,49 @@ class SaturatedFlowShopTest(unittest.TestCase):
             solver.parameters.num_workers = 1
             self.assertEqual(solver.solve(model), expected)
 
+    def test_operation_types_can_create_separate_cross_type_flowshops(self):
+        machines = [dict(id=f'{kind}1', type=kind, available=True) for kind in ('A', 'B', 'C')]
+        timings = ((2, 7, 7), (4, 3, 14), (7, 1, 7))
+        lots, eligibility = [], {}
+        for first, second in (('A', 'C'), ('C', 'B')):
+            for index, (p, q, delay) in enumerate(timings):
+                key = first + second + str(index)
+                lots.append(dict(key=key, allowedTypes=[first, second], wafer=1,
+                                 ops=[('CP1', 'R', p), ('QTIME1', str(delay), delay), ('CP2', 'R', q)]))
+                eligibility[key, 0] = {first}
+                eligibility[key, 2] = {second}
+        ctx = dict(machines=machines, lots=lots)
+        installed = {'A1': 'F', 'B1': 'F', 'C1': 'G'}
+        cuts = saturated_flowshop_bounds(ctx, installed, lambda ms: ms // MIN, operation_types=eligibility)
+        self.assertEqual({(cut.first_machine_type, cut.second_machine_type) for cut in cuts},
+                         {('A', 'C'), ('C', 'B')})
+        for cut in cuts:
+            self.assertEqual((cut.first_recipe, cut.second_recipe, len(cut.jobs)), ('R', 'R', 3))
+            self.assertLessEqual(cut.minimum_span, _brute_makespan(timings))
+            self.assertEqual({job.first[0][:2] for job in cut.jobs},
+                             {cut.first_machine_type + cut.second_machine_type})
+        self.assertFalse(saturated_flowshop_bounds(ctx, installed, lambda ms: ms // MIN))
+        self.assertFalse(saturated_flowshop_bounds(ctx, dict(installed, C1='R'), lambda ms: ms // MIN,
+                                                   operation_types=eligibility))
+        self.assertFalse(saturated_flowshop_bounds(ctx, installed, lambda ms: ms // MIN,
+                                                   operation_types=eligibility, machine_types=['C']))
+
+    def test_union_keeps_ambiguous_operations_and_missing_keys_conservative(self):
+        ctx = _sample()
+        ctx['lots'] = sorted([lot for lot in ctx['lots'] if lot['key'] in ('a', 'd')], key=lambda lot: lot['key'])
+        installed = {'A1': 'F', 'A2': 'G', 'B1': 'F'}
+        cut_params = (ctx, installed, lambda ms: ms // MIN)
+        self.assertFalse(saturated_flowshop_bounds(*cut_params, machine_types=['A'],
+                                                   operation_types={('d', 0): {'A'}, ('d', 1): {'A', 'B'}}))
+        self.assertFalse(saturated_flowshop_bounds(*cut_params, machine_types=['A'],
+                                                   operation_types={('d', 0): {'A'}}))
+        self.assertFalse(saturated_flowshop_bounds(*cut_params,
+                                                   operation_types={('d', 0): {'A'}, ('d', 1): set()}))
+        cut, = saturated_flowshop_bounds(*cut_params,
+                                         operation_types={('d', 0): {'A', 'C'}, ('d', 1): {'A'}})
+        self.assertEqual((cut.first_machine_type, cut.second_machine_type), ('A', 'A'))
+        self.assertEqual([job.first[0] for job in cut.jobs], ['a', 'd'])
+
 
 if __name__ == '__main__':
     unittest.main()
