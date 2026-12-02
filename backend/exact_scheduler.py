@@ -1193,6 +1193,12 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
             model.add(objectives[index] == value)
         strict_target = limits[tier] + (1 if tier == 0 else -1)
         model.add(objectives[tier] >= strict_target if tier == 0 else objectives[tier] <= strict_target)
+    if installed is not None:
+        from exact_type_hulls import add_saturated_recipe_hulls
+
+        hull_started, old_hint_seconds = monotonic(), model.hint_seconds
+        type_cover['saturatedHulls'] = add_saturated_recipe_hulls(model, cp, cp_ops, ctx['machines'], installed)
+        modeling_seconds += monotonic() - hull_started - (model.hint_seconds - old_hint_seconds)
     solve_started = monotonic()
     hint_seconds = solve_started - started - modeling_seconds
     hinted = set(model.proto.solution_hint.vars)
