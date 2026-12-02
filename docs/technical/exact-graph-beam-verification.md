@@ -53,9 +53,14 @@ python tools/exact_graph_beam.py --input <标准输入.json> --hint <完整可�
 | 满交付初始排程 | `056193273f392d08aceb82ca11a3545e2a66be56d8281e2e6d4a9959d9a6a9e7` |
 | 降换线复算排程 | `5499dc2d758eed95599e1324eb5de26b6e097582e40f550ac2919ecc5c7b1396` |
 | 降换线复算轨迹 | `0ecf7f8cc5565ec45821285670172daee39d39e2da5b8cad7046395dfe5af052` |
+| 第二轮降换线排程 | `b6438014a254d830c5cd4976bd63827ccb31bb18e7e80372eb199556477ca0d1` |
+| 第二轮降换线轨迹 | `8ef66dbf9000242f06453dae3399b209fd14225ced864a3a9e86fccd57d9728d` |
+
+第二轮以前一轮 255 次排程为输入，核 7 独立复验得到 **10,381 片／248 次月内换线／248 次全程换线**。两个末端和固定在制月界记录保持原值，零硬违规，实耗 180.83 秒。该轮业务排程签名为 `2f7e35bc615b9bc50ca903e8441fc7fd163e1b809c9d5abff912af6892cd902c`。
 
 ```text
 python tools/exact_graph_beam.py --fixtures <本地冻结验收根目录> --case allcp --hint <满交付初始排程> --out <工作树外新目录> --core 7 --reduce-changeovers --seconds 175 --width 6 --placements 130 --rounds 12
+python tools/exact_graph_beam.py --fixtures <本地冻结验收根目录> --case allcp --hint <255次换线排程> --out <工作树外第二轮目录> --core 7 --reduce-changeovers --seconds 170 --width 6 --placements 120 --rounds 12
 ```
 
 ## 混合在制的多轮结果
@@ -63,6 +68,8 @@ python tools/exact_graph_beam.py --fixtures <本地冻结验收根目录> --case
 第一轮启用 `--spread-late`，实际图回算 35,988 次。固定顺序日历复算保留 10,782 片，将月内换线从 242 降至 241、全程换线从 250 降至 249，两个末端均为 1791151020000 ms。独立复验零硬违规，4 条固定在制均未越过月界，应排路线中仍有 5 批月后完工。该轮 199.31 秒，模型为 60 秒刻度。
 
 第二轮从第一轮已复验的排程起步，加入 `--prefer-upstream`，在 165 秒内实际回算 30,996 次。保留并复算的两个全月固定顺序模型均不可行，非全月复算也未产生满足提示目标下界的新排程。结论适用于所试固定顺序。
+
+第三轮另试固定炉批成员下的局部炉腔改派与顺序调整，共 190.45 秒。独立复算保持 10,782／241／249，五级得分与第一轮一致。局部试验的输入快照、炉批轨迹、时钟及复算输出仍可在私有证据中核对。
 
 | 混合在制证据 | SHA-256 |
 | --- | --- |
