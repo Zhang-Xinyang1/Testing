@@ -150,6 +150,32 @@ def canonical_lot_hint(hint, classes):
         for origin, destination in zip(sorted(keys, key=lambda key: (times[key], key)), keys):
             if origin != destination:
                 aliases[origin] = lots[destination]
+    return _apply_hint_labels(hint, aliases)
+
+
+def canonical_month_hint(hint, classes):
+    """Move interchangeable complete trajectories to ordered monthly labels."""
+    if hint is None or not classes:
+        return hint
+    lots = {lot['key']: lot for lot in hint['lots']}
+    month_start, month_end = hint['start'], hint['monthEnd']
+
+    def monthly(key):
+        end = lots[key].get('complete')
+        return end is not None and month_start <= end < month_end
+
+    aliases = {}
+    for group in classes:
+        if not all(key in lots for key in group):
+            continue
+        keys = sorted(group)
+        for origin, destination in zip(sorted(keys, key=lambda key: (not monthly(key), key)), keys):
+            if origin != destination:
+                aliases[origin] = lots[destination]
+    return _apply_hint_labels(hint, aliases)
+
+
+def _apply_hint_labels(hint, aliases):
     if not aliases:
         return dict(hint)
     memo = {}

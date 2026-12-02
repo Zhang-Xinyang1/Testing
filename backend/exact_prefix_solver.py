@@ -12,7 +12,7 @@ from exact_bake_sorted import add_sorted_bake_resources
 from exact_calendar import add_flexible_calendars
 from exact_cp_resources import add_cp_resources
 from exact_lazy_cp import add_lazy_cp_resources
-from exact_lot_symmetry import add_lot_month_ordering, equivalent_lot_classes
+from exact_lot_symmetry import add_lot_month_ordering, canonical_month_hint, equivalent_lot_classes
 from exact_monthly_cardinality import add_monthly_cardinality
 from exact_partition import MONTHLY_BRANCHES, parse_branch
 from exact_prefix_domain import add_prefix_routes, prefix_domain, tighten_monthly_prefix
@@ -118,11 +118,12 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
     if options.get('borrowTwoWaferGrace', data.get('borrowTwoWaferGrace', False)):
         options['borrowTwoWaferGrace'] = True
     _load_lots(ctx)
+    lot_classes = equivalent_lot_classes(ctx) if lot_symmetry else ()
+    hint = canonical_month_hint(hint, lot_classes)
     grid, _ = _time_domain(ctx, time_quantum_us, hint)
     domain = prefix_domain(ctx, grid, _operation_duration)
     model = _ScheduleModel(filter_hints=True)
     routes, monthly = add_prefix_routes(model, ctx, grid, domain, Operation, _operation_duration)
-    lot_classes = equivalent_lot_classes(ctx) if lot_symmetry else ()
     ordering_rows = add_lot_month_ordering(model, monthly, lot_classes)
     for decision, positive in monthly_branches:
         if decision['kind'] != 'lot-in-month':

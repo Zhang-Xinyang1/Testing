@@ -70,3 +70,18 @@ class MonthlyCardinalityTests(unittest.TestCase):
                 status = [row['complete'] is not None and row['complete'] < prefix['monthEnd']
                           for row in prefix['lots']]
                 self.assertEqual(status, sorted(status, reverse=True))
+
+    def test_hint_moves_route_and_borrow_evidence_to_the_ordered_monthly_label(self):
+        from exact_lot_symmetry import canonical_month_hint
+
+        early, late = 'LOT-000001', 'LOT-000002'
+        source = dict(start=0, monthEnd=100,
+                      lots=[dict(key=early, id='First', release=0, complete=120, routeTasks=[]),
+                            dict(key=late, id='Second', release=0, complete=80, routeTasks=[])],
+                      cpTasks=[dict(lotKey=late, lotId='Second', start=60)],
+                      borrows=[dict(grace=dict(lotKey=late, lotId='Second', opIndex=0))])
+        expected = canonical_month_hint(source, ((early, late),))
+        self.assertEqual([(row['id'], row['complete']) for row in expected['lots']], [('First', 80), ('Second', 120)])
+        self.assertEqual(expected['cpTasks'][0], dict(lotKey=early, lotId='First', start=60))
+        self.assertEqual(expected['borrows'][0]['grace'], dict(lotKey=early, lotId='First', opIndex=0))
+        self.assertEqual(source['cpTasks'][0]['lotKey'], late)
