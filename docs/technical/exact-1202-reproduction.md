@@ -32,6 +32,8 @@ CP-SAT 对大规模完整热启动先尝试在完整约束内验证固定提示�
 
 `--resource-order-template` 接受来自另一份相同批次和工艺输入的 CP 顺序、针卡指派、炉批和腔序。参数 `--hint` 仍须提供目标输入的已核验排程。`fixed-order-calendar` 在目标释放和生产日历下重新计时。`neighborhood --neighborhood-flexible-calendar` 按供体时刻与目标路线最早开工的冲突开放部分 CP 和 BAKE。模板试验记录目标输入指纹，也可导出劣于目标档案的诊断排程。冻结入口还逐字段核对源输入、业务选项并由目标验收器复算。
 
+`--neighborhood-selection` 用 JSON 指定可动的 `cp`、`bake` 工序以及 `pmIds`、`borrowIds`。工序用 `lotKey` 和 `opIndex` 标识；空数组锁定该类资源。`allowBorrowGrace` 为 `false` 时，开放的借机只可在原普通预约窗口内移动。仍要提供同一输入的已核验提示及 `--mode neighborhood --neighborhood-flexible-calendar`。`--primary-only` 可在主目标结束后立即输出完整排程，五项评分随排程回算。
+
 证明队列 `tools/exact_proof_queue.py` 将同一完整模型拆为互补子问题。可按 Lot 是否月内完成、CP 工序是否在某毫秒前开始、CP 工序是否选择指定机台或机台集合划分。机台集合使用 `cp-machine-in` 和 `machines` JSON 数组。队列在 Git 工作树外保存分支、结果、输入与代码摘要、运行日志及峰值内存。超时、资源保护中止和 `UNKNOWN` 的叶节点保持开放。所有叶节点不可行以后，仍需独立复跑并审查模型范围和时基，才能录入全局证明台账。
 
 ```powershell
@@ -51,7 +53,7 @@ python tools/exact_proof_queue.py --queue $proofDir status
 
 `--bake-encoding sorted` 再按配方集中同一开炉时刻的必做工序，每炉最多四批。它按原 Lot 和工序索引还原成员，沿用完整炉腔的合池占用，保留放行时刻和冷却结束时刻。复验计数层的时间格点时，先用业务炉批评估原决策，再对整数时刻重组等时炉批。
 
-`--lazy-link-seconds` 给每轮按需前驱搜索分配上限，优先选择更多已链接的 CP 前驱。原严格改善条件继续执行。只使用这个搜索目标得到的可行排程按真实业务目标回算，链接数的目标界不用于生产评分证明。
+`--lazy-link-seconds` 给每轮按需前驱搜索分配上限，优先选择更多已链接的 CP 前驱。如果当轮未找到候选，剩余预算改做严格门槛的可行性检验。原严格改善条件继续执行。所有可行排程按真实业务目标回算，链接数的目标界不用于生产评分证明。
 
 `--compact-cards` 可用于完整完工片数模型，或固定完工片数之后的月内换线严格检验。配方集合、机台类型资格、换卡工时相同的针卡型号归为一组，已实装及固定在制的已知针卡型号保留。替换不会改变纯加工时刻，并只会缩短准备或减少计分换线。该模式仅求指定层，排程仍输出五项业务评分。
 

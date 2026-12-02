@@ -6,6 +6,34 @@ from bisect import bisect_left
 from scheduler import HOUR
 
 
+def parse_neighborhood_selection(payload):
+    """Read explicit JSON operation and appointment selections for restricted search."""
+    allowed = {'cp', 'bake', 'pmIds', 'borrowIds', 'allowBorrowGrace'}
+    if not isinstance(payload, dict) or not payload or set(payload) - allowed:
+        raise ValueError('无效的显式邻域选项')
+    selection = {}
+    for field in ('cp', 'bake'):
+        if field not in payload:
+            continue
+        rows = payload[field]
+        if not isinstance(rows, list) or any(not isinstance(row, dict) or set(row) != {'lotKey', 'opIndex'}
+                or not isinstance(row['lotKey'], str) or not row['lotKey']
+                or type(row['opIndex']) is not int or row['opIndex'] < 0 for row in rows):
+            raise ValueError('显式工序需提供 Lot 行键和非负工序索引')
+        selection[field] = {(row['lotKey'], row['opIndex']) for row in rows}
+    for field in ('pmIds', 'borrowIds'):
+        if field not in payload:
+            continue
+        if not isinstance(payload[field], list) or any(not isinstance(key, str) or not key for key in payload[field]):
+            raise ValueError('预约选择需提供预约 ID 数组')
+        selection[field] = frozenset(payload[field])
+    if 'allowBorrowGrace' in payload:
+        if type(payload['allowBorrowGrace']) is not bool:
+            raise ValueError('借机顺延选项须为布尔值')
+        selection['allowBorrowGrace'] = payload['allowBorrowGrace']
+    return selection
+
+
 def neighborhood_operations(schedule, size, offset=0, required_lots=(), fill_on_time=False):
     """Return unlocked CP operations and whole BAKE batches near late Lots."""
     if size < 1 or offset < 0:

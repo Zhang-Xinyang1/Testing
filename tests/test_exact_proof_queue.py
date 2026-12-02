@@ -135,6 +135,10 @@ class TestProofQueue(unittest.TestCase):
                              cp_refinements=snapshots[-1])
         self.assertEqual(linked['rank'][0], reference['rank'][0])
         self.assertEqual([(row['status'], row['bound']) for row in linked['stages']], [('FEASIBLE', None)])
+        fallback = solve_exact(fixture, wall_seconds=8, all_monthly=True, cp_encoding='lazy', lazy_link_seconds=1e-9,
+                               cp_refinements=snapshots[-1])
+        self.assertEqual(fallback['rank'][0], reference['rank'][0])
+        self.assertEqual(fallback['stages'][0]['searchObjectives'], ['linkedCpPredecessors', 'feasibility'])
         fixture['recipes'][0]['cards'].append('CARD-A-ALIAS')
         fixture['cardSetupMinutes']['CARD-A-ALIAS'] = fixture['cardSetupMinutes']['CARD-A']
         compact = solve_exact(fixture, wall_seconds=8, all_monthly=True, cp_encoding='lazy',
@@ -151,3 +155,22 @@ class TestProofQueue(unittest.TestCase):
                                     partition=[dict(decision=lot, positive=positive)])
             self.assertEqual(challenge['routeWindowOperations'], windows)
             self.assertEqual(challenge['stages'][0]['status'], 'INFEASIBLE')
+
+    def test_explicit_neighborhood_can_render_after_the_primary(self):
+        try:
+            from exact_scheduler import solve_exact
+        except ModuleNotFoundError as issue:
+            if issue.name != 'ortools':
+                raise
+            self.skipTest('install requirements-exact.txt to exercise the CP-SAT neighborhood')
+        fixture = json.loads((ROOT / 'examples/exact-small.json').read_text(encoding='utf-8'))
+        fixture['borrow'] = [{'eqp': 'DEMO-CP-01', 'date': '2026-09-01', 'hours': 0.5}]
+        reference = solve_exact(fixture, wall_seconds=8)
+        choice = dict(cp=[], bake=[], pmIds=[], borrowIds=[], allowBorrowGrace=False)
+        result = solve_exact(fixture, wall_seconds=8, hint=reference['schedule'], mode='neighborhood',
+                             neighborhood_flexible_calendar=True, neighborhood_selection=choice,
+                             primary_only=True)
+        self.assertEqual([stage['objective'] for stage in result['stages']], ['completedWafers'])
+        self.assertEqual(result['rank'][0], reference['rank'][0])
+        self.assertEqual(result['schedule']['borrows'][0]['start'], reference['schedule']['borrows'][0]['start'])
+        self.assertEqual(result['neighborhood']['explicitSelection'], choice)

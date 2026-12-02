@@ -16,13 +16,13 @@ from changeovers import REFERENCE_MINUTES, temperature_code
 from exact_bake_pools import add_pooled_bake_resources
 from exact_bake_resources import add_bake_resources
 from exact_bake_sorted import add_sorted_bake_resources
-from exact_calendar import add_flexible_calendars
+from exact_calendar import AppointmentScope, add_flexible_calendars
 from exact_capacity_cuts import add_cp_capacity_cuts
 from exact_card_dominance import build_card_dominance
 from exact_cp_resources import add_cp_resources
 from exact_group_neighborhood import directional_group_neighborhood
 from exact_lazy_cp import add_lazy_cp_resources
-from exact_neighborhood import group_retiming_operations, neighborhood_operations
+from exact_neighborhood import group_retiming_operations, neighborhood_operations, parse_neighborhood_selection
 from exact_partition import add_partition_constraints, cp_machine_domains, parse_branch
 from exact_route_bounds import derive_monthly_route_bounds
 from input_rules import flow_product, resolve_wip, row_key
@@ -597,26 +597,33 @@ def _solve_lazy_stage(model, solver, name, lazy_cp, progress, record_model_diges
                       link_seconds):
     deadline = monotonic() + solver.parameters.max_time_in_seconds
     rounds = []
+    use_links = link_seconds is not None
     while True:
         round_budget = max(0.001, deadline - monotonic())
-        if link_seconds is not None:
+        if use_links:
             model.maximize(lazy_cp.active_link_count())
             round_budget = min(round_budget, link_seconds)
         solver.parameters.max_time_in_seconds = round_budget
-        witness = _FirstSolution(name, progress, lazy_cp, stop_at_valid, prefer_links=link_seconds is not None)
+        witness = _FirstSolution(name, progress, lazy_cp, stop_at_valid, prefer_links=use_links)
         model_digest = (sha256(model.proto.SerializeToString(deterministic=True)).hexdigest()
                         if record_model_digest else None)
         status = solver.solve(model, witness)
         missing = (lazy_cp.missing_arcs(solver) if status in (cp_model.OPTIMAL, cp_model.FEASIBLE) else [])
         result = dict(status=solver.status_name(status), wallSeconds=solver.wall_time, branches=solver.num_branches,
                       missingArcs=len(missing), linkedArcs=lazy_cp.linked_arcs, modelProtoSha256=model_digest)
-        if link_seconds is not None:
+        if use_links:
             result['searchObjective'] = 'linkedCpPredecessors'
             if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                 result['activeLinks'] = solver.objective_value
+        elif link_seconds is not None:
+            result['searchObjective'] = 'feasibility'
         rounds.append(result)
         if progress is not None:
             progress(dict(result, event='relaxation-round', objective=name, round=len(rounds)))
+        if status == cp_model.UNKNOWN and use_links and deadline - monotonic() >= 1:
+            use_links = False
+            model.clear_objective()
+            continue
         if not missing:
             if link_seconds is not None and status == cp_model.OPTIMAL:
                 status = cp_model.FEASIBLE
@@ -710,7 +717,8 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
         row = dict(objective=name, status=solver.status_name(status), wallSeconds=monotonic()-started,
                    solverWallSeconds=(solver.wall_time if rounds is None else sum(r['wallSeconds'] for r in rounds)),
                    budgetSeconds=stage_budget,
-                   branches=solver.num_branches, previousObjectivesProven=proven_prefix,
+                   branches=(solver.num_branches if rounds is None else sum(r['branches'] for r in rounds)),
+                   previousObjectivesProven=proven_prefix,
                    boundScope=scope, firstFeasibleSeconds=(witness.first_wall if rounds is None else None),
                    solverPresolve=solver.parameters.cp_model_presolve, solutionInfo=solver.solution_info())
         if solver_presolve == 'light':
@@ -720,7 +728,7 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                 row['firstFeasibleSeconds'] = row['wallSeconds']
         if lazy_link_seconds is not None:
-            row['searchObjective'] = 'linkedCpPredecessors'
+            row['searchObjectives'] = list(dict.fromkeys(round_result['searchObjective'] for round_result in rounds))
         if solver.parameters.repair_hint:
             row['hintRepairConflicts'] = solver.parameters.hint_conflict_limit
         if model_digest is not None:
@@ -826,7 +834,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 partition=(), capacity_cut_mode='none', record_model_digest=False, cp_encoding='explicit',
                 cp_refinements=(), save_refinements=None, solver_presolve=None, bake_encoding='explicit',
                 compact_cards=False, strict_reference=None, lazy_link_seconds=None,
-                resource_order_template=None):
+                resource_order_template=None, neighborhood_selection=None, primary_only=False):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -839,6 +847,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('严格改进检验需要已有排程及有效的目标层级')
     if strict_reference is not None and strict_improve is None:
         raise ValueError('严格改进基准须指定目标层级')
+    if primary_only and strict_improve not in (None, OBJECTIVES[0]):
+        raise ValueError('仅求主目标时不能检验其他评分层级')
     if cp_order_template and not fixed_order:
         raise ValueError('CP 次序候选只适用于固定顺序模式')
     if resource_order_template is not None and (cp_order_template or group_neighborhood
@@ -864,6 +874,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if (neighborhood_window_hours is not None or group_neighborhood is not None
             or neighborhood_flexible_calendar or neighborhood_fill_on_time) and mode != 'neighborhood':
         raise ValueError('工序时间窗和机群改派只适用于精确邻域')
+    if neighborhood_selection is not None and (mode != 'neighborhood' or not neighborhood_flexible_calendar
+            or resource_order_template is not None or group_neighborhood is not None):
+        raise ValueError('显式工序或预约选择须使用活动日历邻域')
+    selection = parse_neighborhood_selection(neighborhood_selection) if neighborhood_selection is not None else {}
     if not isfinite(wall_seconds) or wall_seconds <= 0 or workers < 1:
         raise ValueError('求解预算与工作线程数必须为正')
     options = dict(options or {}, strategy='attainment', optimizationObjective='overall-mps')
@@ -939,6 +953,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
             focus.extend(group.target_lots)
         cp_movable, bake_movable = neighborhood_operations(
             timing_hint, neighborhood_size, neighborhood_offset, focus, neighborhood_fill_on_time)
+        cp_movable = selection.get('cp', cp_movable)
+        bake_movable = selection.get('bake', bake_movable)
         if group is not None:
             cp_movable |= group.cp_keys
             retimable = group_retiming_operations(hint, group, cp_movable, group_receivers)
@@ -964,11 +980,17 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         cp_ops.extend(op for op in route if op.step.startswith('CP'))
         bake_ops.extend(op for op in route if op.step == 'BAKE')
     calendar, bake_intervals, grace = None, None, []
+    appointment_scope = None
+    if selection.keys() & {'pmIds', 'borrowIds', 'allowBorrowGrace'}:
+        appointment_scope = AppointmentScope(
+            movable_pm=selection.get('pmIds', frozenset(row['id'] for row in ctx['pmRecords'])),
+            movable_borrows=selection.get('borrowIds', frozenset(row['id'] for row in ctx['borrows'])),
+            reference=hint, allow_grace=selection.get('allowBorrowGrace', True))
     if mode in ('full', 'fixed-order-calendar') or neighborhood_flexible_calendar:
         fixed_cp_machines = ({(task['lotKey'], task['opIndex']): task['machine']
                               for task in resource_hint['cpTasks']} if fixed else None)
         calendar = add_flexible_calendars(ctx, model, routes, grid, horizon, timing_hint,
-                                          fixed_cp_machines=fixed_cp_machines)
+                                          fixed_cp_machines=fixed_cp_machines, appointment_scope=appointment_scope)
         calendar_intervals = calendar.cp_intervals
         bake_intervals = calendar.bake_intervals
     else:
@@ -1080,6 +1102,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
             scope += '-with-required-transfers'
     if neighborhood_flexible_calendar:
         scope += '-with-movable-appointments'
+    if selection:
+        scope += '-with-explicit-neighborhood-selection'
     if all_monthly:
         scope += '-with-all-lots-in-month'
     if cp_order_template:
@@ -1094,7 +1118,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                                      int(options.get('seed', 0)), progress, scope, primary_upper,
                                      hint is not None and not restricted and len(cp_ops) >= 256,
                                      strict_improve, all_monthly, record_model_digest, lazy_cp,
-                                     save_refinements, solver_presolve, compact_cards or lazy_link_seconds is not None,
+                                     save_refinements, solver_presolve,
+                                     primary_only or compact_cards or lazy_link_seconds is not None,
                                      lazy_link_seconds)
     schedule, rank = None, None
     render_started = monotonic()
@@ -1128,6 +1153,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                                'movableCp': len(cp_movable), 'movableBake': len(bake_movable),
                                'windowHours': neighborhood_window_hours,
                                'fillFromOnTimeLots': neighborhood_fill_on_time,
+                               'explicitSelection': neighborhood_selection,
                                'groupChain': (dict(group.report, retimingOperations=len(retimable),
                                                    retimingReceivingLots=group_receivers,
                                                    minimumMovesPerHop=group_minimum,
@@ -1141,6 +1167,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 requiredMonthlyLots=list(required_monthly_lots),
                 allMonthly=all_monthly,
                 proofPartition=list(partition),
+                primaryOnly=primary_only,
                 cpEncoding=cp_encoding,
                 bakeEncoding=bake_encoding,
                 bakePools=bake_stats,

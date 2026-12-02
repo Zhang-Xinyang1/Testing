@@ -77,6 +77,8 @@ def main():
     parser.add_argument('--neighborhood-offset', type=int, default=0)
     parser.add_argument('--neighborhood-window-hours', type=int)
     parser.add_argument('--neighborhood-flexible-calendar', action='store_true')
+    parser.add_argument('--neighborhood-selection', type=Path,
+                        help='select CP/BAKE operations and movable appointments with JSON')
     parser.add_argument('--neighborhood-fill-on-time', action='store_true',
                         help='fill a neighborhood with near-cutoff on-time Lots when necessary')
     parser.add_argument('--group-neighborhood', choices=('wait', 'deadline', 'spread'))
@@ -89,6 +91,8 @@ def main():
     parser.add_argument('--campaign-profile', help='optional recipe campaign profile')
     parser.add_argument('--strict-improve', choices=OBJECTIVES,
                         help='test a strict improvement at one ranking tier, holding earlier tiers equal')
+    parser.add_argument('--primary-only', action='store_true',
+                        help='solve only completed wafers and immediately render the complete plan')
     parser.add_argument('--strict-reference', type=Path,
                         help='verified target-defining schedule separate from the optional solver hint')
     parser.add_argument('--require-monthly-lot', action='append', default=[],
@@ -179,6 +183,7 @@ def main():
         if not isinstance(resource_template, dict):
             parser.error('the resource order template file contains no solution')
     partition = _read(args.proof_partition) if args.proof_partition else []
+    neighborhood_selection = _read(args.neighborhood_selection) if args.neighborhood_selection else None
     refinements = ([tuple(pair) for pair in _read(args.cp_refinements)['arcs']]
                    if args.cp_refinements and args.cp_refinements.is_file() else [])
     prepared = monotonic()
@@ -216,7 +221,8 @@ def main():
                                    args.solver_presolve],
                                bake_encoding=args.bake_encoding, compact_cards=args.compact_cards,
                                strict_reference=strict_reference, lazy_link_seconds=args.lazy_link_seconds,
-                               resource_order_template=resource_template)
+                               resource_order_template=resource_template, neighborhood_selection=neighborhood_selection,
+                               primary_only=args.primary_only)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')
