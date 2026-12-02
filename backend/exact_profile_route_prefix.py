@@ -137,10 +137,14 @@ def profile_route_earliest(data, device_capacity, operation_domains):
     initial_bounds = _cp_domains(data, devices, _carry_states(data, devices, origin))
     result = {}
     for lot, release, types, route in routes:
-        ready = max(origin, release)
+        ready = release
         tail = sum(duration for _, _, duration in route)
         for index, (step, recipe, duration) in enumerate(route):
             tail -= duration
+            # Leading QTIME starts at the actual Lot release even before the
+            # month. The origin is the lower limit for equipment occupancy.
+            if step != 'QTIME1':
+                ready = max(origin, ready)
             if step not in CP_STEPS:
                 ready += duration
                 continue

@@ -7,7 +7,7 @@ import unittest
 from test_exact_ordinary_time_grid import START, source
 from exact_grid_device_capacity import grid_device_capacity_certificate
 from exact_profile_route_prefix import _first_processing_start, profile_route_earliest
-from scheduler import HOUR, MIN, parse_date
+from scheduler import HOUR, MIN, parse_date, run
 
 
 CP = 'CP-A'
@@ -79,6 +79,24 @@ class ProfileRoutePrefixTest(unittest.TestCase):
         self.assertEqual(self.starts(domains)[JOB], {CP: self.origin + 20*HOUR + 39*MIN})
         self.data['lots'][0][4] = '2026-09-01 20:40:00'
         self.assertEqual(self.starts(domains), {JOB:{}})
+
+    def test_leading_qtime_runs_from_actual_release_before_equipment_opens(self):
+        self.data['flows']['P'].insert(0, ['QTIME1','7',7])
+        self.data['mps'] = [dict(ppn='P', platform='A', mps=2)]
+        operation = 'LOT-000001', 1
+        for release, delay in (('2026-08-31 23:53:00', 0), ('2026-08-31 23:55:00', 2*MIN)):
+            with self.subTest(release=release):
+                self.data['lots'][0][4] = release
+                expected = self.origin + delay
+                actual = run(self.data, dict(algorithm='greedy'))
+                self.assertEqual(actual['cpTasks'][0]['start'], expected)
+                self.assertEqual(self.starts({operation: (80*MIN, [CP])})[operation][CP], expected)
+
+    def test_leading_bake_does_not_begin_before_the_planning_origin(self):
+        self.data['flows']['P'].insert(0, ['BAKE','210C24H',24])
+        self.data['lots'][0][4] = '2026-08-31 23:00:00'
+        operation = 'LOT-000001', 1
+        self.assertEqual(self.starts({operation: (80*MIN, [CP])})[operation][CP], self.origin + 26*HOUR)
 
     def test_rejects_incomplete_domains_and_altered_calendar_evidence(self):
         clock = grid_device_capacity_certificate(self.data)
