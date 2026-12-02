@@ -17,6 +17,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'backend'))
 
 from cp_reassignment import ScheduleGraph, _wip_protection
+from changeovers import CHANGE_TYPES
 from diagnostics import inspect_run
 from exact_incumbents import load_archived_incumbent
 from input_rules import flow_product, resolve_wip, row_key
@@ -42,7 +43,8 @@ class State:
 
 
 class Probe:
-    def __init__(self, data, hint, window, spread_late=False, prefer_upstream=False):
+    def __init__(self, data, hint, window, spread_late=False, prefer_upstream=False,
+                 reduce_changeovers=False):
         context = dict(hint, data=data)
         frozen, anchors, wip = _wip_protection(context)
         if wip['unsupported']:
@@ -64,6 +66,7 @@ class Probe:
         self.window = window
         self.spread_late = spread_late
         self.prefer_upstream = prefer_upstream
+        self.reduce_changeovers = reduce_changeovers
         self.stats = Counter()
         self.depth = Counter()
         self.mark = set()
@@ -102,6 +105,8 @@ class Probe:
         self.graph.operations = state.operations.copy()
 
     def target_ops(self, state):
+        if self.reduce_changeovers and not state.lateness:
+            return self.changeover_ops(state)
         witness = state.witness
         lot_order = [key for key, _ in state.lateness[:3]]
         if self.spread_late:
@@ -138,6 +143,40 @@ class Probe:
                                       if op is not None))
         return list(dict.fromkeys(op for options in targets for op in options))
 
+    def changeover_ops(self, state):
+        graph = self.graph
+        nominated = []
+
+        def changes(left, right):
+            return int(left is not None and right is not None
+                       and graph.setup(left, right)[0] in CHANGE_TYPES)
+
+        for resource, chain in enumerate(state.chains[:len(graph.machines)]):
+            if resource in graph.locked_cp:
+                continue
+            anchor = graph.cp_anchors.get(resource)
+            previous = anchor[1] if anchor else None
+            for position, operation in enumerate(chain):
+                current = state.operations[operation].state
+                following = (state.operations[chain[position+1]].state
+                             if position + 1 < len(chain) else None)
+                if ((previous is not None and previous != current)
+                        or (following is not None and following != current)):
+                    saving = changes(previous, current) + changes(current, following) - changes(previous, following)
+                    lot, _ = self.decision[operation]
+                    slack = graph.cutoff - state.witness.end[self.routes[lot][-1]]
+                    priority = saving, slack, -state.witness.begin[operation]
+                    nominated.append((priority, resource, operation))
+                previous = current
+        nominated.sort(reverse=True)
+        # Keep some room for other machines when the highest-priority
+        # boundaries all occur on the same resource.
+        best_per_machine = {}
+        for _, machine, op in nominated:
+            best_per_machine.setdefault(machine, op)
+        return list(dict.fromkeys([*(op for _, _, op in nominated[:4]),
+                                   *best_per_machine.values(), *(op for _, _, op in nominated)]))
+
     def next_beam(self, heads, extras, width):
         if not self.spread_late or len(heads) <= width:
             return [*heads, *extras][:width]
@@ -166,6 +205,8 @@ class Probe:
         route = self.routes[lot]
         ready = state.witness.end[route[route_position - 1]] if route_position else graph.release[operation]
         graph.chains[old_machine].pop(old_position)
+        removal = (graph.insertion_cost(graph.chains[old_machine], old_position, operation, old_machine)
+                   if self.reduce_changeovers else 0)
         candidates = []
         for index, machine in enumerate(graph.machines):
             if (machine['type'] not in self.allowed[lot] or not machine['available'] or index in graph.locked_cp
@@ -178,6 +219,8 @@ class Probe:
                 if not graph.card_allowed(card, index):
                     continue
                 state_to = recipe, card
+                if self.reduce_changeovers:
+                    graph.operations[operation] = changed._replace(state=state_to)
                 for pos in range(len(chain) + 1):
                     if (index, pos, card) == (old_machine, old_position, old_card):
                         continue
@@ -198,6 +241,10 @@ class Probe:
                     # This ordering is only a nomination heuristic. Every
                     # examined move uses the real production graph below.
                     priority = end + delta * 0.45, not matching, prep[1] + prep[2]
+                    if self.reduce_changeovers:
+                        adds = graph.insertion_cost(chain, pos, operation, index)
+                        continuing = matching or before == state_to
+                        priority = adds - removal, not continuing, *priority
                     candidates.append((priority, index, pos, card))
         candidates.sort()
         if cap is not None:
@@ -238,7 +285,7 @@ class Probe:
                 nominated = self.target_ops(state)
                 if monotonic() >= self.deadline:
                     break
-                op_limit = 8 if self.spread_late else (5 if depth <= 2 else 4)
+                op_limit = 8 if self.spread_late or self.reduce_changeovers else (5 if depth <= 2 else 4)
                 for op_index, operation in enumerate(nominated[:op_limit]):
                     if monotonic() >= self.deadline:
                         break
@@ -252,7 +299,10 @@ class Probe:
                         appraisal = self.evaluate(witness)
                         late, priority, score = appraisal
                         moved = state.lineage + ((operation, machine, pos, card),)
-                        signature = tuple(sorted(key for key, _ in late))
+                        if self.reduce_changeovers and not late:
+                            signature = (machine, self.graph.operations[operation].state)
+                        else:
+                            signature = tuple(sorted(key for key, _ in late))
                         bucket = incoming.get(signature, [])
                         top_due = priority > best_due.priority
                         top_rank = score > best.score
@@ -278,7 +328,8 @@ class Probe:
                             del incoming[weakest]
                         if score[0] == self.target:
                             self.stats['allMonthGraph'] += 1
-                            return start, candidate, candidate, [candidate]
+                            if not self.reduce_changeovers:
+                                return start, candidate, candidate, [candidate]
             heads = sorted((bucket[0] for bucket in incoming.values() if bucket),
                            key=lambda row: row.priority, reverse=True)
             extras = sorted((row for bucket in incoming.values() for row in bucket[1:]),
@@ -391,6 +442,8 @@ def main():
                         help='try several late lots and reserve states with different late counts')
     parser.add_argument('--prefer-upstream', action='store_true',
                         help='try the largest route waits before the terminal CP operation')
+    parser.add_argument('--reduce-changeovers', action='store_true',
+                        help='search production state boundaries after achieving full monthly delivery')
     parser.add_argument('--minimum-replay-mib', type=float, default=700)
     parser.add_argument('--memory-wait-seconds', type=float, default=90)
     args = parser.parse_args()
@@ -413,7 +466,8 @@ def main():
     case_out.mkdir(parents=True)
     version = current_version()
     data, options, reference, hint, hint_audit, hint_sha, audit_schedule = _source(args)
-    probe = Probe(data, hint, args.seconds, args.spread_late, args.prefer_upstream)
+    probe = Probe(data, hint, args.seconds, args.spread_late, args.prefer_upstream,
+                  args.reduce_changeovers)
     control, best, due, beam = probe.search(args.width, args.placements, args.rounds)
     summary = dict(version=version, inputSha256=reference['inputSha256'],
                    sourceScheduleSha256=hint_sha, sourceScore=hint_audit['score'],
@@ -421,7 +475,7 @@ def main():
                    stats=dict(probe.stats), layers=dict(probe.depth), scope='fixed BAKE and active calendars',
                    parameters=dict(core=args.core, seconds=args.seconds, rounds=args.rounds,
                                    width=args.width, placements=args.placements, spreadLate=args.spread_late,
-                                   preferUpstream=args.prefer_upstream),
+                                   preferUpstream=args.prefer_upstream, reduceChangeovers=args.reduce_changeovers),
                    originalGraphScore=control.score, archiveSignature=hint_audit['businessSignature'],
                    bestGraphScore=best.score, bestLatenessGraphScore=due.score,
                    latestGraphLatenessMinutes=[delay/MIN for _, delay in due.lateness],
