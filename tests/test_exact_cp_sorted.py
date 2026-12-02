@@ -1,5 +1,6 @@
 """Cross-check physical CP sorting with production timing and a small enumeration."""
 
+from contextlib import nullcontext
 from functools import partial
 from itertools import permutations, product
 from pathlib import Path
@@ -96,6 +97,59 @@ class SortedCpTest(unittest.TestCase):
             self.assertEqual((solver.value(op.start), solver.value(op.end)), (127, 132))
             self.assertEqual((solver.value(cp.monthly_changes), solver.value(cp.whole_changes)), (0, 2))
             self.assertEqual(cp.selected(solver, 'X', 0).from_recipe, 'R')
+
+    def test_same_begins_keep_payloads_on_distinct_machines(self):
+        machines = [_machine('M1', 'R', 'C'), _machine('M2', 'S', 'F')]
+        work = [('Y', 'S', 5), ('X', 'R', 4)]
+        durations = {(key, 0): span for key, _, span in work}
+        builder = partial(add_sorted_cp_resources, processing_ticks=durations)
+        for mode, sparse in (('packed', False), ('packed-compact', False), ('two-channel', True)):
+            # Exercise compressed signatures without enlarging this small clock.
+            selection = (patch('exact_cp_sorted._packing_safe', side_effect=lambda layout, *_: bool(layout.compact_signatures))
+                         if mode == 'packed-compact' else nullcontext())
+            with self.subTest(wire_mode=mode), selection:
+                forced = partial(builder, force_two_channels=sparse)
+                model, cp, ops = _build(forced, machines, work, 140, 160)
+                self.assertEqual(cp.wire_mode, mode)
+                for op in ops:
+                    model.add(op.block_start == 10)
+                x = cp.machine_assignment('X', 0)
+                y = cp.machine_assignment('Y', 0)
+                model.add(x == 0)
+                model.add(y == 1)
+                solved = _solver()
+                self.assertEqual(solved.solve(model), cp_model.OPTIMAL)
+                self.assertEqual([solved.value(op.start) for op in ops], [10, 10])
+                self.assertEqual([cp.selected(solved, key, 0).from_recipe for key in ('X', 'Y')], ['R', 'S'])
+                self.assertEqual((solved.value(cp.monthly_changes), solved.value(cp.whole_changes)), (0, 0))
+
+                collided, cp, ops = _build(forced, machines, work, 140, 160)
+                for op in ops:
+                    collided.add(op.block_start == 10)
+                    collided.add(cp.machine_assignment(op.lot_key, 0) == 0)
+                self.assertEqual(_solver().solve(collided), cp_model.INFEASIBLE)
+
+    def test_wip_ending_at_origin_sets_first_state_but_older_wip_does_not(self):
+        for after, time, prep, counted in ((-1, '2026-08-31T23:59:00+08:00', 0, 0),
+                                           (0, '2026-09-01T00:00:00+08:00', 123, 1)):
+            observation = dict(start='2026-08-31T23:56:00+08:00', end=time, recipe='S', card='F')
+            machines = [_machine('M1', 'R', 'C', [(-4, after, observation)])]
+            for builder in (add_cp_resources, partial(add_sorted_cp_resources, processing_ticks={('X', 0): 5})):
+                model, cp, (op,) = _build(builder, machines, [('X', 'R', 5)], 150, 160)
+                model.add(op.block_start == 0)
+                solved = _solver()
+                self.assertEqual(solved.solve(model), cp_model.OPTIMAL)
+                self.assertEqual(solved.value(op.start), prep)
+                self.assertEqual((solved.value(cp.monthly_changes), solved.value(cp.whole_changes)), (counted, counted))
+
+    def test_zero_length_physical_records_are_rejected(self):
+        zero = dict(start=START, end=START, recipe='R', card='C')
+        builder = partial(add_sorted_cp_resources, processing_ticks={('X', 0): 5})
+        with self.assertRaisesRegex(ValueError, 'positive fixed WIP occupancy'):
+            _build(builder, [_machine('M1', 'R', 'C', [(0, 0, zero)])], [('X', 'R', 5)], 150, 160)
+        builder = partial(add_sorted_cp_resources, processing_ticks={('X', 0): 0})
+        with self.assertRaisesRegex(ValueError, 'positive processing ticks'):
+            _build(builder, [_machine('M1', 'R', 'C')], [('X', 'R', 0)], 150, 160)
 
     def test_full_render_preserves_bake_cooldown_decision(self):
         import exact_scheduler as exact
