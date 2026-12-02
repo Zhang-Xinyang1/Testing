@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from exact_proof_evidence import TIME_UNIT, git_environment, is_commit, read_manifests, strict_target
 from exact_proof_ledger import (COMPLETE_SCOPE, GLOBAL_RELAXATION, OBJECTIVES, ROOT,
                                 RELEASE_TRANSFER, attempt_index, lexicographic_levels, primary_bounds,
-                                release_primary_transfers)
+                                recalculate_time_bound, release_primary_transfers)
 
 
 def proof_artifact(**changes):
@@ -113,6 +113,48 @@ class ExactProofLedgerTests(unittest.TestCase):
         self.assertEqual(monthly["fullDeliveryLowerBoundEvidence"]["requiredPrefix"], {"completedWafers": 100})
         whole = levels["wholeChangeovers"]
         self.assertEqual((whole["status"], whole["lowerBound"], whole["upperBound"]), ("open", 55, None))
+
+    def test_strict_deadline_survives_open_changeover_levels_without_closing_time_levels(self):
+        certificate = {"status": "accepted", "requiredMonthlyWafers": 100, "strictlyAfterRelativeMs": 850}
+        bound = {"upperBound": 100, "boundSource": "rawDemand"}
+        incomplete = lexicographic_levels((99, 2, 2, 1000, 1100), facts(), bound, time_bounds=[certificate])
+        self.assertEqual(incomplete["lastLot"]["lowerBound"], 0)
+        self.assertNotIn("fullDeliveryLowerBoundEvidence", incomplete["occupiedThrough"])
+        levels = lexicographic_levels((100, 2, 2, 1000, 1100), facts(), bound, time_bounds=[certificate])
+        for objective in ("lastLot", "occupiedThrough"):
+            level = levels[objective]
+            self.assertEqual((level["status"], level["lowerBound"], level["upperBound"]), ("open", 850, None))
+            self.assertTrue(level["lowerBoundStrict"])
+            self.assertFalse(level["strictImprovement"]["prefixProven"])
+            self.assertEqual(level["fullDeliveryLowerBoundEvidence"]["requiredPrefix"], {"completedWafers": 100})
+        with self.assertRaisesRegex(ValueError, "excluded deadline"):
+            lexicographic_levels((100, 2, 2, 850, 1100), facts(), bound, time_bounds=[certificate])
+
+    def test_deadline_evidence_binds_frozen_source_options_cutoff_and_capacity(self):
+        from exact_full_delivery_time_bound import SOURCE_PATHS, full_delivery_time_bound, integer_timestamp
+        from run_exact_experiment import file_sha256, sha256_json
+        from test_exact_scheduler import START, data_for
+
+        data = data_for({"A": [["CP1", "R", 120]]}, [("A", 1, START)])
+        options = {"borrowTwoWaferGrace": True, "seed": 17}
+        cutoff = "2026-09-01T01:00:00+08:00"
+        artifact = full_delivery_time_bound(data, types=["A"], cutoff_ms=integer_timestamp(cutoff), options=options)
+        self.assertEqual(artifact["status"], "CUTOFF_EXCLUDED")
+        artifact.update(case="tiny", frozenFileSha256="a"*64, requestedCutoff=cutoff, nativeSolverCalled=False,
+                        optionsSha256=sha256_json(options), sources={path: file_sha256(ROOT / path) for path in SOURCE_PATHS})
+        domain = {"data": data, "frozenCases": {"tiny": {"fileSha256": "a"*64, "options": options}}}
+        cases = [
+            (artifact, "accepted"),
+            (dict(artifact, frozenFileSha256="b"*64), "rejected"),
+            (dict(artifact, optionsSha256=sha256_json(dict(options, seed=18))), "rejected"),
+            (dict(artifact, requestedCutoff=START), "rejected"),
+            (dict(artifact, usedCapacityUpperMs=artifact["usedCapacityUpperMs"]-1), "rejected"),
+            (dict(artifact, sources={}), "rejected"),
+            (dict(artifact, case="other"), "rejected"),
+        ]
+        reports = recalculate_time_bound(domain, [(record, {"artifact": "deadline.json"}) for record, _ in cases])
+        self.assertEqual([row["status"] for row in reports], [status for _, status in cases])
+        self.assertEqual(reports[0]["strictlyAfterRelativeMs"], 3_600_000)
 
 
 class ReleasePrimaryTransferTests(unittest.TestCase):

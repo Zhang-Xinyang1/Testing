@@ -46,11 +46,12 @@ def archive_snapshot(archive):
 def domain_inputs(fixtures, incumbent):
     grouped = {}
     for case in SCENARIOS:
-        data, digest, _, options, _, _ = work_root(fixtures, case)
+        data, digest, file_digest, options, _, _ = work_root(fixtures, case)
         grace = bool(options.get("borrowTwoWaferGrace", data.get("borrowTwoWaferGrace", False)))
         key = digest, grace
-        entry = grouped.setdefault(key, {"data": data, "aliases": [], "referenceOptions": options,
+        entry = grouped.setdefault(key, {"data": data, "aliases": [], "referenceOptions": options, "frozenCases": {},
                                          "businessOptions": {"borrowTwoWaferGrace": grace}})
+        entry["frozenCases"][case] = {"fileSha256": file_digest, "options": options}
         reference_options = entry["referenceOptions"]
         if reference_options is not None and (
             sha256_json({k: v for k, v in reference_options.items() if k != "seed"})
@@ -219,7 +220,7 @@ def release_primary_transfers(domains, cases):
     return selected, incoming, comparisons
 
 
-def changeover_evidence_index(paths):
+def full_delivery_evidence_index(paths):
     by_digest = defaultdict(list)
     rejected = []
     for path in dict.fromkeys(paths):
@@ -295,7 +296,56 @@ def recalculate_changeover_bound(data, evidence):
     return reports
 
 
-def lexicographic_levels(score, facts, primary, *, domain=None, receipts=(), changeover_bounds=()):
+def recalculate_time_bound(domain, evidence):
+    if not evidence:
+        return []
+    from exact_full_delivery_time_bound import (METHOD, SCOPE, SOURCE_PATHS, full_delivery_time_bound,
+                                                integer_timestamp)
+
+    current_sources = {path: file_sha256(ROOT / path) for path in SOURCE_PATHS}
+    reports = []
+    for recorded, provenance in evidence:
+        report = dict(provenance, method=METHOD)
+        try:
+            require(recorded.get("method") == METHOD and recorded.get("scope") == SCOPE,
+                    "unknown full-delivery time certificate or scope")
+            case = recorded["case"]
+            require(isinstance(case, str) and case in domain["frozenCases"],
+                    "certificate scenario is outside this frozen proof domain")
+            source = domain["frozenCases"][case]
+            options = source["options"]
+            require(recorded.get("frozenFileSha256") == source["fileSha256"], "frozen file hash mismatch")
+            require(recorded.get("optionsSha256") == sha256_json(options), "frozen options hash mismatch")
+            require(recorded.get("sources") == current_sources, "time certificate source hash mismatch")
+            require(recorded.get("nativeSolverCalled") is False, "unrecognized time replay provenance")
+            cutoff = recorded["cutoffMs"]
+            require(type(cutoff) is int and cutoff == integer_timestamp(recorded["requestedCutoff"]),
+                    "cutoff differs from the recorded absolute timestamp")
+            types = recorded["types"]
+            require(isinstance(types, list) and all(isinstance(group, str) for group in types),
+                    "missing time certificate type settings")
+            result = full_delivery_time_bound(domain["data"], types=types, cutoff_ms=cutoff, options=options,
+                                              grace_window=recorded["graceWindow"])
+            require(all(json.dumps(recorded.get(key), sort_keys=True, allow_nan=False)
+                        == json.dumps(value, sort_keys=True, allow_nan=False)
+                        for key, value in result.items()), "recalculated deadline or capacity witness differs")
+            require(result["status"] == "CUTOFF_EXCLUDED", "capacity replay does not exclude the cutoff")
+        except (ValueError, TypeError, KeyError, OverflowError, AttributeError) as error:
+            reports.append({**report, "status": "rejected", "reason": str(error)})
+        else:
+            reports.append({
+                **report, "status": "accepted", "reason": None, "recalculated": True, "scope": SCOPE,
+                "case": case, "frozenFileSha256": source["fileSha256"], "optionsSha256": sha256_json(options),
+                "requiredMonthlyWafers": result["requiredMonthlyWafers"], "types": result["types"],
+                "graceWindow": result["graceWindow"], "cutoffMs": cutoff, "requestedCutoff": recorded["requestedCutoff"],
+                "strictlyAfterRelativeMs": cutoff - result["originMs"], "mandatoryWorkMs": result["mandatoryWorkMs"],
+                "capacityUpperMs": result["usedCapacityUpperMs"], "shortageMs": result["shortageMs"],
+                "recalculatedSourceSha256": current_sources,
+            })
+    return reports
+
+
+def lexicographic_levels(score, facts, primary, *, domain=None, receipts=(), changeover_bounds=(), time_bounds=()):
     demand = facts["rawDemandUpperBound"]
     no_future_cp_wip = facts["fixedCpWipEventsStartingAtOrAfterMonthEnd"] == 0
     require(score[0] <= demand and score[1] <= score[2] and 0 <= score[3] <= score[4],
@@ -314,6 +364,8 @@ def lexicographic_levels(score, facts, primary, *, domain=None, receipts=(), cha
             "independently-verified-incumbent-under-proved-prefix" if prefix_proven else None
         )
         selected_changeover_bound = None
+        selected_time_bound = None
+        lower_strict = False
         if index in (1, 2) and proven_prefix.get(OBJECTIVES[0]) == demand:
             field = objective + "LowerBound"
             eligible = [row for row in changeover_bounds if row["status"] == "accepted"
@@ -332,6 +384,16 @@ def lexicographic_levels(score, facts, primary, *, domain=None, receipts=(), cha
         if index == 4 and prefix_proven:
             # The production evaluator defines H as max(last lot, last resource).
             lower, lower_source = score[3], "occupied-through-includes-last-lot"
+        if index >= 3 and proven_prefix.get(OBJECTIVES[0]) == demand:
+            eligible = [row for row in time_bounds if row["status"] == "accepted"
+                        and row["requiredMonthlyWafers"] == demand]
+            if eligible:
+                selected_time_bound = max(eligible, key=lambda row: row["strictlyAfterRelativeMs"])
+                deadline = selected_time_bound["strictlyAfterRelativeMs"]
+                require(deadline < value, "excluded deadline contradicts the independently feasible schedule")
+                if deadline >= lower:
+                    lower, lower_source = deadline, "recalculated-full-delivery-cp-deadline"
+                    lower_strict = True
         certificates = [
             review_receipt(receipt, domain, proven_prefix if prefix_proven else None, index, objective, value)
             for receipt in receipts if receipt[1]["claim"].get("objective") == objective
@@ -343,6 +405,7 @@ def lexicographic_levels(score, facts, primary, *, domain=None, receipts=(), cha
                 upper, upper_source = value, source
             else:
                 lower, lower_source = value, source
+                lower_strict = False
         proven = prefix_proven and lower == upper
         target = strict_target(index, value)
         if index >= 3:
@@ -354,6 +417,7 @@ def lexicographic_levels(score, facts, primary, *, domain=None, receipts=(), cha
             "unit": "wafers" if index == 0 else "changeovers" if index <= 2 else TIME_UNIT,
             "lowerBound": lower,
             "lowerBoundSource": lower_source,
+            "lowerBoundStrict": lower_strict,
             "upperBound": upper,
             "upperBoundSource": upper_source,
             "gap": upper - lower if upper is not None else None,
@@ -364,10 +428,11 @@ def lexicographic_levels(score, facts, primary, *, domain=None, receipts=(), cha
                 "ruledOut": proven,
             },
         }
-        if selected_changeover_bound is not None:
+        selected_full_delivery_bound = selected_changeover_bound or selected_time_bound
+        if selected_full_delivery_bound is not None:
             records[objective]["fullDeliveryLowerBoundEvidence"] = {
                 "requiredPrefix": {OBJECTIVES[0]: demand},
-                **selected_changeover_bound,
+                **selected_full_delivery_bound,
             }
         if index == 2 and whole_equals_monthly:
             records[objective]["derivedIdentity"] = {
@@ -470,21 +535,23 @@ def attempt_index(sources):
     return by_digest
 
 
-def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), changeover_bounds=()):
+def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), changeover_bounds=(), time_bounds=()):
     snapshots = archive_snapshot(archive)
     audits = audit_snapshot(archive, fixtures, snapshots)
     domains = domain_inputs(fixtures, snapshots)
     primary_evidence = evidence_index(bounds)
     attempt_evidence = attempt_index(attempts)
     manifests, rejected = read_manifests(reviewed_evidence)
-    changeover_evidence, unmatched_changeover = changeover_evidence_index(changeover_bounds)
+    changeover_evidence, unmatched_changeover = full_delivery_evidence_index(changeover_bounds)
+    time_evidence, unmatched_time = full_delivery_evidence_index(time_bounds)
     certificates = defaultdict(list)
     known_digests = {digest for digest, _ in domains}
-    for digest, unmatched in changeover_evidence.items():
-        if digest not in known_digests:
-            unmatched_changeover.extend({**label, "inputSha256": digest, "status": "rejected",
-                                         "reason": "input is outside this ledger"}
-                                        for _, label in unmatched)
+    for group, rejected_bounds in ((changeover_evidence, unmatched_changeover), (time_evidence, unmatched_time)):
+        for digest, unmatched in group.items():
+            if digest not in known_digests:
+                rejected_bounds.extend({**label, "inputSha256": digest, "status": "rejected",
+                                        "reason": "input is outside this ledger"}
+                                       for _, label in unmatched)
     for receipt in manifests:
         label = receipt_label(receipt)
         if label["inputSha256"] in known_digests and label["objective"] in OBJECTIVES:
@@ -505,8 +572,9 @@ def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), chan
         identity = dict(inputSha256=digest, businessOptions=domain["businessOptions"],
                         domainSha256=sha256_json((digest, domain["businessOptions"])))
         recipe_bounds = recalculate_changeover_bound(domain["data"], changeover_evidence[digest])
+        deadline_bounds = recalculate_time_bound(domain, time_evidence[digest])
         levels = lexicographic_levels(score, facts, primary, domain=identity, receipts=certificates[digest],
-                                      changeover_bounds=recipe_bounds)
+                                      changeover_bounds=recipe_bounds, time_bounds=deadline_bounds)
         top_level = levels[OBJECTIVES[0]]
         if top_level["upperBound"] < primary["upperBound"]:
             chosen = next(row for row in top_level["reviewedEvidence"] if row["status"] == "accepted")
@@ -532,6 +600,7 @@ def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), chan
             "selectedPrimaryUpperBound": primary,
             "primaryBoundArtifacts": evidence,
             "fullDeliveryChangeoverArtifacts": recipe_bounds,
+            "fullDeliveryTimeArtifacts": deadline_bounds,
             "solverAttempts": attempt_evidence[digest],
             "levels": levels,
             "allLevelsProven": all(item["status"] == "proven" for item in levels.values()),
@@ -546,15 +615,17 @@ def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), chan
         identity = {field: case[field] for field in ("inputSha256", "businessOptions", "domainSha256")}
         levels = lexicographic_levels(score, case, selected[key], domain=identity,
                                       receipts=certificates[key[0]],
-                                      changeover_bounds=case["fullDeliveryChangeoverArtifacts"])
+                                      changeover_bounds=case["fullDeliveryChangeoverArtifacts"],
+                                      time_bounds=case["fullDeliveryTimeArtifacts"])
         case["levels"] = levels
         case["allLevelsProven"] = all(item["status"] == "proven" for item in levels.values())
     return {
-        "schemaVersion": 4,
+        "schemaVersion": 5,
         "releaseComparisonImplementationSha256": file_sha256(ROOT / RELEASE_TRANSFER_SOURCE),
         "releaseComparisons": comparisons,
         "unmatchedReviewedEvidence": rejected,
         "unmatchedFullDeliveryChangeoverEvidence": unmatched_changeover,
+        "unmatchedFullDeliveryTimeEvidence": unmatched_time,
         "referenceProofPlanCommit": PROOF_PLAN,
         "generatorRevision": subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, env=git_environment()
@@ -580,11 +651,13 @@ def main():
                         help="local manifest of independently reviewed and replayed global proof receipts")
     parser.add_argument("--full-delivery-changeover-bound", action="append", type=Path, default=[],
                         help="local recipe-cover bound artifact to recalculate against frozen input")
+    parser.add_argument("--full-delivery-time-bound", action="append", type=Path, default=[],
+                        help="local integer deadline certificate to recalculate against frozen input and options")
     parser.add_argument("--out", type=Path, help="output aggregate ledger JSON")
     args = parser.parse_args()
     result = build_ledger(args.fixtures.resolve(strict=True), args.archive.resolve(strict=True),
                           args.primary_bound, args.attempt, args.reviewed_evidence,
-                          args.full_delivery_changeover_bound)
+                          args.full_delivery_changeover_bound, args.full_delivery_time_bound)
     text = json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

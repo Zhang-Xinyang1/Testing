@@ -49,11 +49,14 @@ class FullDeliveryTimeBoundTest(unittest.TestCase):
         cutoff = integer_timestamp('2026-09-01 17:00:00')
         ordinary = full_delivery_time_bound(data, types=['A'], cutoff_ms=cutoff)
         grace = full_delivery_time_bound(data, types=['A'], cutoff_ms=cutoff, options={'borrowTwoWaferGrace': True})
+        nominal = full_delivery_time_bound(data, types=['A'], cutoff_ms=cutoff, grace_window='source-nominal',
+                                           options={'borrowTwoWaferGrace': True})
         self.assertEqual(ordinary['capacity']['fixedUnionMs'], 4*HOUR)
         self.assertEqual(ordinary['capacity']['minimumAcceptedBorrowMs'], 2*HOUR)
         self.assertEqual(grace['capacity']['minimumAcceptedBorrowSourceNominalMs'], 2*HOUR)
         self.assertEqual(grace['capacity']['minimumAcceptedBorrowMs'], 0)
         self.assertEqual(grace['capacity']['capacityUpperMs'], 13*HOUR)
+        self.assertEqual((grace['usedCapacityUpperMs'], nominal['usedCapacityUpperMs']), (13*HOUR, 11*HOUR))
         self.assertEqual(grace['lowerBounds'], {})
 
 

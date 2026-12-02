@@ -12,7 +12,13 @@ from platforms import clean_type, normalize_platforms
 from scheduler import DAY, HOUR, MIN, _parse_route, calendar_snapshot, groups, input_fingerprint
 
 
+METHOD = 'full-delivery-cp-region-deadline'
 SCOPE = 'full-monthly-delivery-with-accepted-production-appointments'
+GRACE_WINDOWS = ('expanded', 'source-nominal')
+SOURCE_PATHS = ('tools/exact_time_bound.py', 'backend/exact_full_delivery_time_bound.py',
+                'backend/exact_changeover_bound.py', 'backend/scheduler.py', 'backend/input_rules.py',
+                'backend/platforms.py', 'backend/changeovers.py', 'backend/diagnostics.py',
+                'backend/borrow_rules.py')
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -209,7 +215,7 @@ def _card_families(data, forced_recipes):
         yield cards
 
 
-def full_delivery_time_bound(data, *, types, cutoff_ms, options=None):
+def full_delivery_time_bound(data, *, types, cutoff_ms, options=None, grace_window='expanded'):
     """Exclude a cutoff when obligatory CP work exceeds usable group capacity.
 
     A schedule delivering all scorable lots by the cutoff must perform the
@@ -219,6 +225,8 @@ def full_delivery_time_bound(data, *, types, cutoff_ms, options=None):
     """
     if type(cutoff_ms) is not int:
         raise ValueError('A cutoff must be an absolute integer millisecond')
+    if grace_window not in GRACE_WINDOWS:
+        raise ValueError('Unknown borrowing grace window')
     data = normalize_platforms(data)
     data['wip'] = resolve_wip(data)
     origin = integer_timestamp(data['meta']['start'])
@@ -246,13 +254,17 @@ def full_delivery_time_bound(data, *, types, cutoff_ms, options=None):
     pure, card_prep = sum(forced.values()), sum(mounts)
     required = pure + recipe_prep + card_prep
     calendar = _region_calendar(data, options or {}, ids, origin, cutoff_ms)
-    shortage = required - calendar['capacityUpperMs']
+    # Production diagnostics compare the claimed grace anchor with the
+    # source calendar snapshot. The expanded mode also permits a later anchor.
+    capacity_field = 'capacityUpperMs' if grace_window == 'expanded' else 'capacityUpperSourceNominalMs'
+    shortage = required - calendar[capacity_field]
     excluded = shortage > 0
     lower = ({objective: {'strictlyAfterMs': cutoff_ms} for objective in ('lastLot', 'occupiedThrough')}
              if excluded else {})
-    return dict(method='full-delivery-cp-region-deadline', scope=SCOPE, inputSha256=input_fingerprint(data),
+    return dict(method=METHOD, scope=SCOPE, inputSha256=input_fingerprint(data),
                 status='CUTOFF_EXCLUDED' if excluded else 'INCONCLUSIVE', requiredMonthlyWafers=wafers,
                 types=types, machineCount=len(ids), cutoffMs=cutoff_ms, originMs=origin, monthEndMs=month_end,
+                graceWindow=grace_window, usedCapacityUpperMs=calendar[capacity_field],
                 forcedRecipeCount=len(forced), knownRecipeCarry=recipe_known, knownCardCarry=card_known,
                 requiredPureProcessingMs=pure, forcedRecipeIntroductions=introductions,
                 requiredRecipePreparationMs=recipe_prep, forcedCardComponents=len(mounts),
