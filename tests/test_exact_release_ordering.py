@@ -123,13 +123,16 @@ class ReleaseOrderingTest(unittest.TestCase):
             return (tuple(value(routes[key][0].block_start) if value(routes[key][0].present) else absent for key in keys),
                     tuple(value(monthly[key]) for key in keys))
 
-        expected = {(starts,flags)
-                    for starts in product(*(range(release,absent+1) for release in releases))
-                    for flags in product((0,1),repeat=len(keys))
-                    if all(not flag or start<absent for flag,start in zip(flags,starts))
-                    and flags[0]>=flags[1] and max(starts[:2])<=starts[2]}
+        unrestricted = {(starts,flags)
+                        for starts in product(*(range(release,absent+1) for release in releases))
+                        for flags in product((0,1),repeat=len(keys))
+                        if all(not flag or start<absent for flag,start in zip(flags,starts))}
+        expected = {(starts,flags) for starts,flags in unrestricted
+                    if flags[0]>=flags[1] and max(starts[:2])<=starts[2]}
         actual = self.collect(model,observe)
         self.assertEqual(expected,actual)
+        physical = lambda outcomes: {tuple(sorted(zip(starts,flags))) for starts,flags in outcomes}
+        self.assertEqual(physical(unrestricted),physical(actual))
         self.assertIn(((1,0,2),(0,0,1)),actual)
         self.assertIn(((1,0,absent),(1,0,0)),actual)
         self.assertNotIn(((absent,0,2),(0,0,0)),actual)
