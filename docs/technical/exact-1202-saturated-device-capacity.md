@@ -20,3 +20,5 @@
 ## 复现入口
 
 使用 [共享设备容量入口](../../tools/run_exact_saturated_shared_capacity.py) 读取本地冻结输入，并把证据保存到仓库外。两次搜索均用 `--threshold 63 --region CP-A --region CP-A,CP-C`。分别加 `--wall-seconds 90`，或 `--wall-seconds 105 --joint-profiles --card-prep --anchor-idle`。`--list-joint-profiles --selector-dir <本地目录>` 生成按序排列的单行选择器，`--fix-joint-profile <单行文件>` 从原输入重算并匹配该行。单行的不可行结果仅适用于该行。
+
+[初态留位证书入口](../../tools/run_exact_profile_anchor_certificate.py) 以同一门槛和两个区域，从原始冻结文件重建 74 行并逐项保存容量荷载。16 行均在 CP-A 与 CP-C 合计容量上超额 4,409,994 至 6,209,994 毫秒。每行计入的初态留位为 7,200,000 毫秒，取自该行实际使用的已承接机型内所有合格设备的最小值。`--replay <本地证书>` 重新推导并校验全部行及原文件哈希。
