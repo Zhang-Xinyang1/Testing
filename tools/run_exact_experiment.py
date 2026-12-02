@@ -380,13 +380,16 @@ def solve_candidate(args, name, temperature, output, row, data, digest, options,
             if budget <= 0:
                 row["searchSkipped"] = "time budget exhausted during hint preparation"
                 return {"schedule": None, "stages": []}
-            neighborhood = {}
+            search_options = {}
             if args.mode == "neighborhood":
-                neighborhood = {"neighborhood_size": args.neighborhood_size,
-                                "neighborhood_offset": args.neighborhood_offset}
+                search_options.update(neighborhood_size=args.neighborhood_size,
+                                      neighborhood_offset=args.neighborhood_offset,
+                                      neighborhood_window_hours=args.neighborhood_window_hours)
+            if args.strict_improve:
+                search_options["strict_improve"] = args.strict_improve
             return solve_exact(
                 data, options, wall_seconds=budget, workers=args.workers,
-                hint=hint, mode=args.mode, progress=progress, **neighborhood,
+                hint=hint, mode=args.mode, progress=progress, **search_options,
             )
     finally:
         row["wallSeconds"] = time.perf_counter() - wall_start
@@ -430,7 +433,10 @@ def run_candidate(args, name, temperature, case_dir, version, data, digest, opti
         "objectives": OBJECTIVES,
     }
     if args.mode == "neighborhood":
-        row.update(neighborhoodSize=args.neighborhood_size, neighborhoodOffset=args.neighborhood_offset)
+        row.update(neighborhoodSize=args.neighborhood_size, neighborhoodOffset=args.neighborhood_offset,
+                   neighborhoodWindowHours=args.neighborhood_window_hours)
+    if args.strict_improve:
+        row["strictImprove"] = args.strict_improve
     write_json(output / "options.json", options)
     try:
         if args.affinity == "reference":
@@ -502,6 +508,8 @@ def main():
                         default="full")
     parser.add_argument("--neighborhood-size", type=int)
     parser.add_argument("--neighborhood-offset", type=int)
+    parser.add_argument("--neighborhood-window-hours", type=int)
+    parser.add_argument("--strict-improve", choices=OBJECTIVES, help="require a strict improvement in one objective")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--affinity", choices=("reference", "unrestricted"), default="reference")
     parser.add_argument("--logical-core", type=int)
@@ -537,8 +545,14 @@ def main():
             args.neighborhood_offset = 0
         if args.neighborhood_size <= 0 or args.neighborhood_offset < 0:
             parser.error("neighborhood size must be positive, and offset cannot be negative")
-    elif args.neighborhood_size is not None or args.neighborhood_offset is not None:
+        hours = args.neighborhood_window_hours
+        if hours is not None and hours <= 0:
+            parser.error("neighborhood time window must be a positive integer")
+    elif any(value is not None for value in
+             (args.neighborhood_size, args.neighborhood_offset, args.neighborhood_window_hours)):
         parser.error("neighborhood options require --mode neighborhood")
+    if args.strict_improve and not audit_only and args.temperature != "warm":
+        parser.error("--strict-improve requires --temperature warm")
     if args.logical_core is not None and args.affinity != "reference":
         parser.error("--logical-core requires --affinity reference")
 
