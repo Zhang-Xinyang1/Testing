@@ -151,9 +151,13 @@ def main():
     parser.add_argument('--seconds', type=int, default=35)
     parser.add_argument('--choices-per-group', type=int, default=8)
     parser.add_argument('--save', type=int, default=5)
+    parser.add_argument('--near-miss-wafers', type=int, default=0,
+                        help='retain graph templates with at most this delivery shortfall for exact replay')
     args = parser.parse_args()
     if min(args.seconds, args.choices_per_group, args.save) <= 0:
         parser.error('seconds, choices per group and save count must be positive')
+    if args.near_miss_wafers < 0:
+        parser.error('near-miss wafer limit must be nonnegative')
     if psutil.virtual_memory().available < 3 * 2**30:
         parser.error('less than 3 GiB of available physical memory')
     args.out = args.out.resolve()
@@ -177,7 +181,8 @@ def main():
         if state is None:
             continue
         feasible += 1
-        if state.score[0] != audit['score'][0] or state.score[1] < -audit['score'][1]:
+        shortfall = audit['score'][0] - state.score[0]
+        if not 0 <= shortfall <= args.near_miss_wafers or state.score[1] < -audit['score'][1]:
             continue
         best.append((state.score, candidate))
         best.sort(reverse=True)
@@ -196,6 +201,7 @@ def main():
         selection = trial_selection(probe, control, hint, candidate)
         write_json(args.out / f'selection-{index}.json', selection)
         row = dict(index=index, estimatedWholeChangeDelta=change, graphScore=score,
+                   projectedDeliveryShortfallWafers=None if score is None else audit['score'][0] - score[0],
                    donor=probe.graph.machines[donor]['id'], receiver=probe.graph.machines[receiver]['id'],
                    card=card, recipe=control.operations[group[0]].state[0],
                    moved=[_operation_row(probe, op) for op in group], selectionCp=len(selection['cp']),
@@ -212,6 +218,7 @@ def main():
         scope='graph nominations and independently audited source; target feasibility is unverified',
         sourceScore=audit['score'], sourceScheduleSha256=hint_sha, inputSha256=reference['inputSha256'],
         graphSourceScore=control.score, sourceImplementationSha256=implementation,
+        permittedGraphShortfallWafers=args.near_miss_wafers,
         nominated=len(choices), evaluated=evaluated, acyclic=feasible, wallSeconds=monotonic() - probe.started,
         selected=output,
     ))
