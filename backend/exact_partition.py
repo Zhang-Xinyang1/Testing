@@ -15,6 +15,8 @@ def validate_decision(decision):
         fields = common | {'opIndex', 'timestampMs'}
     elif kind == 'cp-machine':
         fields = common | {'opIndex', 'machine'}
+    elif kind == 'cp-machine-in':
+        fields = common | {'opIndex', 'machines'}
     else:
         raise ValueError('Unknown proof partition predicate')
     if set(decision) != fields or not isinstance(decision['lotKey'], str) or not decision['lotKey']:
@@ -26,6 +28,12 @@ def validate_decision(decision):
         raise ValueError('A CP start predicate requires a finite timestampMs')
     if kind == 'cp-machine' and (not isinstance(decision['machine'], str) or not decision['machine']):
         raise ValueError('A CP machine predicate requires a resource ID')
+    if kind == 'cp-machine-in':
+        machine_set = decision['machines']
+        if (not isinstance(machine_set, list) or not machine_set
+                or any(not isinstance(item, str) or not item for item in machine_set)
+                or len(set(machine_set)) != len(machine_set)):
+            raise ValueError('A CP machine-set predicate requires distinct resource IDs')
 
 
 def parse_branch(branch):
@@ -35,6 +43,23 @@ def parse_branch(branch):
     decision, positive = branch['decision'], branch['positive']
     validate_decision(decision)
     return decision, positive
+
+
+def cp_machine_domains(prefix, machine_ids):
+    """Intersect all complementary machine decisions before encoding CP."""
+    machine_ids = set(machine_ids)
+    domains = {}
+    for decision, positive in prefix:
+        kind = decision['kind']
+        if kind not in ('cp-machine', 'cp-machine-in'):
+            continue
+        selected = {decision['machine']} if kind == 'cp-machine' else set(decision['machines'])
+        if selected - machine_ids:
+            raise ValueError('A proof partition predicate refers to an unknown CP machine')
+        key = decision['lotKey'], decision['opIndex']
+        permitted = selected if positive else machine_ids - selected
+        domains[key] = domains.get(key, machine_ids) & permitted
+    return domains
 
 
 def add_partition_constraints(model, prefix, routes, monthly, cp, grid):
@@ -52,9 +77,13 @@ def add_partition_constraints(model, prefix, routes, monthly, cp, grid):
             value = routes[key][index].start
             limit = grid.first_at_or_after(decision['timestampMs'])
             model.add(value < limit if positive else value >= limit)
+    machines = cp.machine_indices
+    for (key, index), names in cp_machine_domains(prefix, machines).items():
+        allowed = {machines[name] for name in names}
+        value = cp.machine_assignment(key, index)
+        if isinstance(value, int):
+            model.add(value in allowed)
+        elif allowed:
+            model.add_allowed_assignments([value], [(code,) for code in sorted(allowed)])
         else:
-            machines = cp.machine_indices
-            if decision['machine'] not in machines:
-                raise ValueError('A proof partition predicate refers to an unknown CP machine')
-            value, limit = cp.machine_assignment(key, index), machines[decision['machine']]
-            model.add(value == limit if positive else value != limit)
+            model.add(False)

@@ -23,7 +23,7 @@ from exact_cp_resources import add_cp_resources
 from exact_group_neighborhood import directional_group_neighborhood
 from exact_lazy_cp import add_lazy_cp_resources
 from exact_neighborhood import group_retiming_operations, neighborhood_operations
-from exact_partition import add_partition_constraints, parse_branch
+from exact_partition import add_partition_constraints, cp_machine_domains, parse_branch
 from exact_route_bounds import derive_monthly_route_bounds
 from input_rules import flow_product, resolve_wip, row_key
 from optimizer import overall_objective
@@ -928,7 +928,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if cp_encoding == 'lazy':
         cp = lazy_cp = add_lazy_cp_resources(
             model, cp_ops, ctx['machines'], cp_data, grid.at, grid.duration, grid.at(ctx['monthEnd']),
-            hint=cp_hint, calendar_intervals=calendar_intervals, lazy_uniqueness=True)
+            hint=cp_hint, calendar_intervals=calendar_intervals, lazy_uniqueness=True,
+            machine_domains=cp_machine_domains(partition_choices, (m['id'] for m in ctx['machines'])))
         lazy_cp.replay_refinements(cp_refinements)
     else:
         cp = add_cp_resources(model, cp_ops, ctx['machines'], cp_data, grid.at, grid.duration,

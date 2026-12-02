@@ -30,7 +30,7 @@ CP-SAT 对大规模完整热启动先尝试在完整约束内验证固定提示�
 
 `--strict-reference` 可单独指定确定严格改善门槛的已核验排程，与 `--hint` 可以使用不同文件。省略提示时按同一门槛进行纯冷启动。证明队列分别保存门槛排程与提示的摘要。
 
-证明队列 `tools/exact_proof_queue.py` 将同一完整模型拆为互补子问题。可按 Lot 是否月内完成、CP 工序是否在某毫秒前开始、CP 工序是否选择指定机台划分。队列在 Git 工作树外保存分支、结果、输入与代码摘要、运行日志及峰值内存。超时、资源保护中止和 `UNKNOWN` 的叶节点保持开放。所有叶节点不可行以后，仍需独立复跑并审查模型范围和时基，才能录入全局证明台账。
+证明队列 `tools/exact_proof_queue.py` 将同一完整模型拆为互补子问题。可按 Lot 是否月内完成、CP 工序是否在某毫秒前开始、CP 工序是否选择指定机台或机台集合划分。机台集合使用 `cp-machine-in` 和 `machines` JSON 数组。队列在 Git 工作树外保存分支、结果、输入与代码摘要、运行日志及峰值内存。超时、资源保护中止和 `UNKNOWN` 的叶节点保持开放。所有叶节点不可行以后，仍需独立复跑并审查模型范围和时基，才能录入全局证明台账。
 
 ```powershell
 python tools/exact_proof_queue.py --queue $proofDir init --input examples/exact-small.json --all-monthly --time-quantum-us 1000

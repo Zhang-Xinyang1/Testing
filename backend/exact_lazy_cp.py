@@ -236,7 +236,7 @@ def _transition_state(model, node, plan_start, month_end, cards, setup, card_set
 
 def add_lazy_cp_resources(model, operations, machines, data, to_ticks, duration_ticks,
                           month_end, *, hint=None, calendar_intervals=None, seed_hint_arcs=True,
-                          lazy_uniqueness=False):
+                          lazy_uniqueness=False, machine_domains=None):
     """Build a relaxed master for mandatory CP operations using actual NoOverlap.
 
     This keeps predecessor domains and their global permutation. In place of
@@ -247,6 +247,8 @@ def add_lazy_cp_resources(model, operations, machines, data, to_ticks, duration_
     """
     plan_start, nodes, fixed = _base_nodes(machines, data, to_ticks)
     machine_ids = {machine['id']: idx for idx, machine in enumerate(machines)}
+    allowed_machines = {key: {machine_ids[name] for name in values}
+                        for key, values in (machine_domains or {}).items()}
     restrictions = dedicated_card_types(data)
     forbidden = {(row['eqp'], row['recipe']) for row in data.get('constraints', ())}
     recipe_cards = {row['recipe']: row['cards'] for row in data.get('recipes', ())}
@@ -272,6 +274,12 @@ def add_lazy_cp_resources(model, operations, machines, data, to_ticks, duration_
         candidates = _possible_assignments(operation, machines, recipe_cards, restrictions, forbidden)
         if not candidates:
             raise ValueError(f'CP operation has no eligible machine/card assignment: {key}')
+        if key in allowed_machines:
+            restricted = [pair for pair in candidates if pair[0] in allowed_machines[key]]
+            if restricted:
+                candidates = restricted
+            else:
+                model.add(False)
         task = tasks.get(key)
         if task and (machine_ids.get(task['machine']), task['card']) in candidates:
             known[index] = dict(task, machine_index=machine_ids[task['machine']])

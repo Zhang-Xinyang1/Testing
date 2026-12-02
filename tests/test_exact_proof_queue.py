@@ -71,6 +71,17 @@ class TestProofQueue(unittest.TestCase):
             self.assertEqual(op['start'] < decision['timestampMs'], positive)
             values.append(result['rank'])
         self.assertEqual(max(values), reference['rank'])
+        group = dict(kind='cp-machine-in', lotKey=task['lotKey'], opIndex=task['opIndex'],
+                     machines=['DEMO-CP-01'])
+        ranks = []
+        for positive in (True, False):
+            leaf = solve_exact(fixture, wall_seconds=8, all_monthly=True, cp_encoding='lazy',
+                               partition=[dict(decision=group, positive=positive)])
+            chosen = next(row for row in leaf['schedule']['cpTasks']
+                          if (row['lotKey'], row['opIndex']) == (task['lotKey'], task['opIndex']))
+            self.assertEqual(chosen['machine'] in group['machines'], positive)
+            ranks.append(leaf['rank'])
+        self.assertEqual(max(ranks), reference['rank'])
         snapshots = []
         refined = solve_exact(fixture, wall_seconds=8, all_monthly=True, cp_encoding='lazy',
                               record_model_digest=True, save_refinements=snapshots.append)

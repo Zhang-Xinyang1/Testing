@@ -16,7 +16,7 @@ from platforms import card_type_allows, dedicated_card_types, normalize_platform
 
 _WAFERS = 'completedWafers'
 _MONTHLY = 'monthlyChangeovers'
-_CARD_INDEPENDENT_BRANCHES = frozenset(('lot-in-month', 'cp-start-before', 'cp-machine'))
+_CARD_INDEPENDENT_BRANCHES = frozenset(('lot-in-month', 'cp-start-before', 'cp-machine', 'cp-machine-in'))
 
 
 @dataclass(frozen=True)
