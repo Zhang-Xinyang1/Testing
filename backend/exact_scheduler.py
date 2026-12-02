@@ -872,7 +872,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 compact_cards=False, strict_reference=None, lazy_link_seconds=None,
                 resource_order_template=None, neighborhood_selection=None, primary_only=False, lot_symmetry=False,
                 lazy_physical_arcs=False, fixed_template_operations=(), template_suffix_start_floor=None,
-                monthly_changeover_cap=None):
+                monthly_changeover_cap=None, monthly_type_regions=()):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -891,6 +891,9 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
             or mode != 'full' or not all_monthly or strict_improve is not None or primary_only):
         raise ValueError('月内换线上限要求完整全月模型、非负整数门槛和单独的换线挑战')
     capped_goal = OBJECTIVES[1] if monthly_changeover_cap is not None else None
+    monthly_type_regions = tuple(tuple(region) for region in monthly_type_regions)
+    if monthly_type_regions and (not capped_goal or len(monthly_type_regions) != 2):
+        raise ValueError('配方机型容量筛选需要完整全月换线门槛及两个区域')
     if cp_order_template and not fixed_order:
         raise ValueError('CP 次序候选只适用于固定顺序模式')
     if resource_order_template is not None and (cp_order_template or group_neighborhood
@@ -1108,6 +1111,22 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                               calendar_intervals=calendar_intervals, movable_keys=cp_movable)
     if calendar is not None:
         calendar.bind_cp(cp)
+    type_cover = None
+    if monthly_type_regions:
+        from exact_type_profile import add_monthly_type_profiles, replay_full_delivery_type_cover
+
+        cover, installed = replay_full_delivery_type_cover(data, ctx['machines'], monthly_changeover_cap, monthly_type_regions)
+        type_cover = {'status': cover['status'], 'capacityMs': cover['regionCapacityUpperMs'],
+                      'baseIntroductions': cover['baseIntroductions']}
+        if cover['status'] == 'COMPLETE':
+            type_cover.update(cover['counts'])
+            if cover['hasRelaxedCover']:
+                type_cover.update(add_monthly_type_profiles(model, cp, cp_ops, ctx['machines'], cover['typeOrder'],
+                                                           cover['supportedTypeMasks'], installed=installed,
+                                                           introduction_cap=(monthly_changeover_cap
+                                                                             if installed is not None else None)))
+            else:
+                model.add(False)
     add_partition_constraints(model, partition_choices, routes, monthly, cp, grid)
     capacity_cuts = None
     if all_monthly and mode == 'full' and capacity_cut_mode != 'none':
@@ -1183,6 +1202,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                       modelTimeQuantumUs=grid.quantum, sourceTimeQuantumUs=grid.constant_quantum,
                       timeAnchorQuantumUs=anchor_quantum,
                       monthlyChangeoverCap=monthly_changeover_cap,
+                      monthlyTypeCover=type_cover,
                       bakeOccupiedEndCandidates=len(bake_end_candidates),
                       lotSymmetryGroups=len(lot_classes), lotOrderingRows=symmetry_rows,
                       capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
@@ -1278,6 +1298,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 requiredMonthlyLots=list(required_monthly_lots),
                 allMonthly=all_monthly,
                 monthlyChangeoverCap=monthly_changeover_cap,
+                monthlyTypeCoverRegions=[list(region) for region in monthly_type_regions],
+                monthlyTypeCover=type_cover,
                 proofPartition=list(partition),
                 primaryOnly=primary_only,
                 lotSymmetry=lot_symmetry,

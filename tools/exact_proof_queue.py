@@ -196,6 +196,8 @@ def classify(result, path, settings):
     cap = settings.get('monthlyChangeoverCap')
     if result.get('monthlyChangeoverCap') != cap:
         return None
+    if result.get('monthlyTypeCoverRegions', []) != settings.get('monthlyTypeCoverRegions', []):
+        return None
     challenge = result.get('strictImprovement')
     expected = 'monthlyChangeovers' if cap is not None else settings['objective'] or 'completedWafers'
     if settings['objective'] and (not challenge or challenge.get('objective') != expected):
@@ -242,6 +244,8 @@ def _proof_command(settings, predicates, result_path, events, wall_seconds):
             command.append('--all-monthly')
         if settings.get('monthlyChangeoverCap') is not None:
             command.extend(('--monthly-changeover-cap', str(settings['monthlyChangeoverCap'])))
+        for region in settings.get('monthlyTypeCoverRegions', ()):
+            command.extend(('--monthly-type-region', ','.join(region)))
         if settings.get('compactCards'):
             command.append('--compact-cards')
         if settings.get('lotSymmetry'):
@@ -304,6 +308,7 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
                           sourceTimeQuantumUs=result.get('sourceTimeQuantumUs'),
                           timeAnchorQuantumUs=result.get('timeAnchorQuantumUs', result.get('sourceTimeQuantumUs')),
                           monthlyChangeoverCap=result.get('monthlyChangeoverCap'),
+                          monthlyTypeCover=result.get('monthlyTypeCover'),
                           inputSha256=result.get('inputSha256'), score=result.get('score'))
             if settings.get('modelDomain') == 'prefix':
                 detail.update(assumedPrefix=result.get('assumedPrefix'), strictTarget=result.get('strictTarget'),
@@ -334,6 +339,7 @@ def main():
     creation.add_argument('--prefix-completion-seconds', type=float)
     creation.add_argument('--all-monthly', action='store_true')
     creation.add_argument('--monthly-changeover-cap', type=int)
+    creation.add_argument('--monthly-type-region', action='append', default=[])
     creation.add_argument('--time-quantum-us', type=int, required=True)
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
     creation.add_argument('--cp-encoding', choices=('explicit', 'lazy', 'sorted'), default='explicit')
@@ -365,6 +371,8 @@ def main():
         if args.monthly_changeover_cap is not None and (args.monthly_changeover_cap < 0 or args.objective is not None
                 or not args.all_monthly or args.model_domain != 'full'):
             parser.error('a monthly changeover cap requires a complete all-monthly model and no incumbent objective')
+        if args.monthly_type_region and (args.monthly_changeover_cap is None or len(args.monthly_type_region) != 2):
+            parser.error('exactly two type regions can strengthen a monthly changeover cap')
         if args.model_domain == 'prefix' and (args.objective not in OBJECTIVES[:2] or args.all_monthly
                 or args.cp_encoding == 'sorted' or args.bake_encoding == 'explicit'
                 or args.compact_cards or args.lot_symmetry or args.capacity_cuts != 'none'
@@ -387,6 +395,7 @@ def main():
         settings = dict(input=identity(args.input), options=identity(args.options), hint=identity(args.hint),
                         objective=args.objective, allMonthly=args.all_monthly, timeQuantumUs=args.time_quantum_us,
                         monthlyChangeoverCap=args.monthly_changeover_cap,
+                        monthlyTypeCoverRegions=[item.split(',') for item in args.monthly_type_region],
                         modelDomain=args.model_domain, prefixMonthlyWindows=args.prefix_monthly_windows,
                         prefixCompletionSeconds=args.prefix_completion_seconds,
                         capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding,

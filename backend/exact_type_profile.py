@@ -1,0 +1,119 @@
+"""Apply replayed necessary recipe/CP-type profiles to a complete CP model."""
+
+from collections import defaultdict
+from math import ceil
+
+from ortools.sat.python import cp_model
+
+
+def replay_full_delivery_type_cover(data, machines, through, regions):
+    """Derive type masks using origin-verified calendars, never external capacities."""
+    from exact_changeover_bound import _indices, _machine_masks, _machines, _required_work
+    from exact_weighted_changeover_bound import _capacities, weighted_changeover_certificate
+    from exact_weighted_type_cover import pareto_type_cover
+    from scheduler import DAY, parse_date
+
+    start = parse_date(data['meta']['start'])
+    stop = start + data['meta']['days'] * DAY
+    capacities, _ = _capacities(data, start, stop, conservative=False)
+    complete = {machine['type']: capacities.get(machine['type'], 0) for machine in machines}
+    report = pareto_type_cover(data, regions, through=through, type_capacity_upper_ms=complete)
+    installed = None
+    if report.get('hasRelaxedCover'):
+        weighted = weighted_changeover_certificate(data, list(zip(regions, (65, 35))),
+                                                  through=max(0, through - 1), card_prep=True)
+        if through == 0 or weighted['monthlyChangeoversLowerBound'] >= through:
+            horizon = ceil(stop - start)
+            resources, free = _machines(data, start, horizon)
+            groups, eligible = _machine_masks(data, resources)
+            work, _ = _required_work(data, start, horizon, free, groups, eligible)
+            used = 0
+            for rows in work.values():
+                for job in rows:
+                    used |= job.machines
+            installed = {resources[index]['id']: event['recipe'] for index in _indices(used)
+                         for event in resources[index]['wip']
+                         if parse_date(event['end']) >= start and parse_date(event['start']) < start
+                         and event.get('recipe')}
+    return report, installed
+
+
+def add_monthly_type_profiles(model, cp, operations, machines, type_order, supported,
+                              installed=None, introduction_cap=None):
+    """Restrict the set of production types, independent of machine order."""
+    type_index = {kind: index for index, kind in enumerate(type_order)}
+    machine_types = {cp.machine_indices[machine['id']]: type_index[machine['type']]
+                     for machine in machines}
+    devices_by_type, carried = defaultdict(list), defaultdict(set)
+    for machine, kind in machine_types.items():
+        devices_by_type[kind].append(machine)
+    for machine, recipe in (installed or {}).items():
+        code = cp.machine_indices[machine]
+        carried[recipe, machine_types[code]].add(code)
+    new_owners = {}
+    by_recipe_type = defaultdict(list)
+    selectors = 0
+    for op in operations:
+        if op.present is not None or op.recipe not in supported:
+            raise ValueError('Type profiles require all mandatory CP operations and every known recipe')
+        assignment = cp.machine_assignment(op.lot_key, op.op_index)
+        if isinstance(assignment, int):
+            codes = {assignment}
+        else:
+            domain = assignment.proto.domain
+            codes = {value for start, stop in zip(domain[::2], domain[1::2]) for value in range(start, stop + 1)}
+        if installed is not None:
+            retained = {code for code in codes if not carried.get((op.recipe, machine_types[code]))
+                        or code in carried[op.recipe, machine_types[code]]}
+            if not retained:
+                model.add(False)
+                continue
+            if retained != codes:
+                model.add_linear_expression_in_domain(assignment, cp_model.Domain.from_values(sorted(retained)))
+            codes = retained
+        type_codes = defaultdict(list)
+        for code in sorted(codes):
+            type_codes[machine_types[code]].append(code)
+        for kind, members in sorted(type_codes.items()):
+            selected = 1
+            if len(type_codes) > 1:
+                selected = model.new_bool_var('cp_selected_type')
+                inside = cp_model.Domain.from_values(members)
+                complement = sorted(codes - set(members))
+                outside = cp_model.Domain.from_values(complement)
+                model.add_linear_expression_in_domain(assignment, inside).only_enforce_if(selected)
+                model.add_linear_expression_in_domain(assignment, outside).only_enforce_if(~selected)
+                selectors += 1
+            if installed is not None and not carried.get((op.recipe, kind)):
+                key = op.recipe, kind
+                if key not in new_owners:
+                    new_owners[key] = model.new_int_var_from_domain(
+                        cp_model.Domain.from_values(sorted(devices_by_type[kind])), 'new_recipe_type_machine')
+                model.add(assignment == new_owners[key]).only_enforce_if(selected)
+            by_recipe_type[op.recipe, kind].append(selected)
+
+    introductions = []
+    for recipe, profiles in sorted(supported.items()):
+        mask = []
+        for kind in range(len(type_order)):
+            choices = by_recipe_type.get((recipe, kind), ())
+            if not choices:
+                continue
+            if any(isinstance(value, int) for value in choices):
+                observed = 1
+            else:
+                observed = model.new_bool_var('cp_recipe_used_type')
+                model.add_max_equality(observed, choices)
+            if introduction_cap is not None and not carried.get((recipe, kind)):
+                introductions.append(observed)
+            mask.append((1 << kind) * observed)
+        if profiles:
+            footprint = model.new_int_var_from_domain(cp_model.Domain.from_values(sorted(profiles)), 'required_cp_type_profile')
+            model.add(footprint == sum(mask))
+        else:
+            model.add(False)
+    if introduction_cap is not None:
+        model.add(sum(introductions) == introduction_cap)
+    return {'recipes': len(supported), 'machineTypeSelectors': selectors,
+            'supportedProfiles': sum(len(profiles) for profiles in supported.values()),
+            'typeIntroductionsUseEntireBudget': installed is not None, 'sharedTypeMachineVariables': len(new_owners)}

@@ -1,0 +1,48 @@
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+
+from ortools.sat.python import cp_model
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
+from exact_type_profile import add_monthly_type_profiles
+
+
+class ExactTypeProfileTests(unittest.TestCase):
+    def test_exact_type_budget_uses_carried_devices_and_one_new_device(self):
+        model = cp_model.CpModel()
+        machines = [{'id': str(i), 'type': 'A' if i < 2 else 'C'} for i in range(4)]
+        owners = {lot: model.new_int_var(0, 3, lot) for lot in ('A', 'B')}
+        cp = SimpleNamespace(machine_indices={str(i): i for i in range(4)}, machine_assignment=lambda lot, _: owners[lot])
+        operations = [SimpleNamespace(lot_key=lot, op_index=0, present=None, recipe='R') for lot in owners]
+        details = add_monthly_type_profiles(model, cp, operations, machines, ('A', 'C'), {'R': [1, 2, 3]},
+                                            installed={'0': 'R', '1': 'X', '2': 'X', '3': 'X'})
+        self.assertTrue(details['typeIntroductionsUseEntireBudget'])
+        self.assertEqual(details['sharedTypeMachineVariables'], 1)
+        a, b = owners.values()
+        solver = cp_model.CpSolver()
+        solver.parameters.num_workers = 1
+        projection = set()
+        for _ in range(16):
+            if solver.solve(model) != cp_model.OPTIMAL:
+                break
+            pair = solver.value(a), solver.value(b)
+            projection.add(pair)
+            model.add_forbidden_assignments([a, b], [pair])
+        self.assertEqual(projection, {(0, 0), (0, 2), (0, 3), (2, 0), (3, 0), (2, 2), (3, 3)})
+
+    def test_both_recipe_types_must_be_used_for_a_two_type_mask(self):
+        model = cp_model.CpModel()
+        machines = [{'id': 'M1', 'type': 'A'}, {'id': 'M2', 'type': 'C'}]
+        owners = {lot: model.new_int_var(0, 1, lot) for lot in ('A', 'B')}
+        cp = SimpleNamespace(machine_indices={'M1': 0, 'M2': 1}, machine_assignment=lambda lot, _: owners[lot])
+        operations = [SimpleNamespace(lot_key=lot, op_index=0, present=None, recipe='R') for lot in owners]
+        details = add_monthly_type_profiles(model, cp, operations, machines, ('A', 'C'), {'R': [3]})
+        self.assertEqual(details['supportedProfiles'], 1)
+        solver = cp_model.CpSolver()
+        solver.parameters.num_workers = 1
+        self.assertEqual(solver.solve(model), cp_model.OPTIMAL)
+        self.assertEqual(sorted(solver.value(machine) for machine in owners.values()), [0, 1])
+        model.add(owners['A'] == owners['B'])
+        self.assertEqual(solver.solve(model), cp_model.INFEASIBLE)
