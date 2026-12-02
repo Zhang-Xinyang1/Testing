@@ -1,0 +1,289 @@
+{
+  "scoreReference": "405062afc74612e86485b53c5e4fdd8af3db3d0e",
+  "cooldownMinutes": 120,
+  "scheduleReplayOrder": [
+    "frozen production output",
+    "incumbent archive snapshot",
+    "M14 matched budget"
+  ],
+  "cases": [
+    {
+      "case": "allcp",
+      "inputSha256": "d2cf8e3f453f5286824dc05de26c09cef39a86b51f4eaaa4370121b3c607df04",
+      "shortLastBakeCount": 8,
+      "maxCoolingOverhangMinutes": 110,
+      "lastBakeTailHistogram": {
+        "10": 1,
+        "24": 1,
+        "37": 1,
+        "78": 1,
+        "100": 1,
+        "104": 1,
+        "116": 1,
+        "119": 1
+      },
+      "replays": [
+        {
+          "scheduleSha256": "ce89e1fa49e59572b4e93205193bea576cd899ff5e74173b16550e60f88a195d",
+          "lastLot": 1791466800000,
+          "occupiedThrough": 1791466800000
+        },
+        {
+          "scheduleSha256": "d3db57ce6e9b74e5d1b42210edde470520bd5f1a5d32993a93cae1ffeb5ac8d3",
+          "lastLot": 1790783970000,
+          "occupiedThrough": 1790783970000
+        },
+        {
+          "scheduleSha256": "ac247c520ecb8badf347d6656434f5c3f9572112103e74d5704fbe88a02f4af4",
+          "lastLot": 1791204840000,
+          "occupiedThrough": 1791204840000
+        }
+      ]
+    },
+    {
+      "case": "altseed",
+      "inputSha256": "d79a0ff69ad4121377afb8b7faeb7798ea824dec36235a406394dea4166d9c88",
+      "shortLastBakeCount": 10,
+      "maxCoolingOverhangMinutes": 110,
+      "lastBakeTailHistogram": {
+        "10": 1,
+        "24": 1,
+        "37": 1,
+        "78": 1,
+        "84": 1,
+        "100": 1,
+        "102": 1,
+        "104": 1,
+        "116": 1,
+        "119": 1
+      },
+      "replays": [
+        {
+          "scheduleSha256": "f054f47ccd29d7ab638b5800a984c247726599abf3fad17ea3054e41ad005976",
+          "lastLot": 1791396600000,
+          "occupiedThrough": 1791396600000
+        },
+        {
+          "scheduleSha256": "b3e38b97ceef09744d77a336bb0666b9a7ad37e95cb41f737a8459e124ef7a25",
+          "lastLot": 1791862140000,
+          "occupiedThrough": 1791862140000
+        },
+        {
+          "scheduleSha256": "d6434f7b917ba389c458c5f5eedd73dfa789a4c9d3f72b01a0f2995b5a8fc853",
+          "lastLot": 1791180480000,
+          "occupiedThrough": 1791180480000
+        }
+      ]
+    },
+    {
+      "case": "five",
+      "inputSha256": "28a7b9fd3e5ff95a45a5ca8c896e989583d88c58bbb2c53198b5e9e95736f5a3",
+      "shortLastBakeCount": 10,
+      "maxCoolingOverhangMinutes": 110,
+      "lastBakeTailHistogram": {
+        "10": 1,
+        "24": 1,
+        "37": 1,
+        "78": 1,
+        "84": 1,
+        "100": 1,
+        "102": 1,
+        "104": 1,
+        "116": 1,
+        "119": 1
+      },
+      "replays": [
+        {
+          "scheduleSha256": "63dd4e1614df70a0899df56b9f9a1592a3f2771e6554e8d9989025025e4c46bb",
+          "lastLot": 1791434520000,
+          "occupiedThrough": 1791434520000
+        },
+        {
+          "scheduleSha256": "991c3e7810ec928a06dcbcc1c53df713c8742dfb6d68d019a3abe57a9f02e6fa",
+          "lastLot": 1791327060000,
+          "occupiedThrough": 1791327060000
+        },
+        {
+          "scheduleSha256": "69311f78aeffe1678fcaadece9e4da5745b2e6507ef5c67097e75639381d658e",
+          "lastLot": 1791186240000,
+          "occupiedThrough": 1791186240000
+        }
+      ]
+    },
+    {
+      "case": "nine",
+      "inputSha256": "d79a0ff69ad4121377afb8b7faeb7798ea824dec36235a406394dea4166d9c88",
+      "shortLastBakeCount": 10,
+      "maxCoolingOverhangMinutes": 110,
+      "lastBakeTailHistogram": {
+        "10": 1,
+        "24": 1,
+        "37": 1,
+        "78": 1,
+        "84": 1,
+        "100": 1,
+        "102": 1,
+        "104": 1,
+        "116": 1,
+        "119": 1
+      },
+      "replays": [
+        {
+          "scheduleSha256": "aa419ece6197eaa640974e2a09c3e580a07376139dcd553d6d8938babc5073bb",
+          "lastLot": 1791336060000,
+          "occupiedThrough": 1791336060000
+        },
+        {
+          "scheduleSha256": "b3e38b97ceef09744d77a336bb0666b9a7ad37e95cb41f737a8459e124ef7a25",
+          "lastLot": 1791862140000,
+          "occupiedThrough": 1791862140000
+        },
+        {
+          "scheduleSha256": "d1275fb07603f70d104f81acdde78a8877d0bf6c2d4e3bb4df4721d475a834fd",
+          "lastLot": 1791180480000,
+          "occupiedThrough": 1791180480000
+        }
+      ]
+    },
+    {
+      "case": "single",
+      "inputSha256": "f94d1e1c15f028c36ca5e22a3c1cfd28bb59ed835d9301f7cd989b1aee5d5311",
+      "shortLastBakeCount": 10,
+      "maxCoolingOverhangMinutes": 110,
+      "lastBakeTailHistogram": {
+        "10": 1,
+        "24": 1,
+        "37": 1,
+        "78": 1,
+        "84": 1,
+        "100": 1,
+        "102": 1,
+        "104": 1,
+        "116": 1,
+        "119": 1
+      },
+      "replays": [
+        {
+          "scheduleSha256": "9d7e4037e7b25a383d84b0d55ad3ee128e6779bbe401f47cada95bf2c343b6a6",
+          "lastLot": 1791756120000,
+          "occupiedThrough": 1791756120000
+        },
+        {
+          "scheduleSha256": "4799dc39280b240759bc95d82a5e63cbde049dbf469aab93cc9dff5604c44390",
+          "lastLot": 1791537840000,
+          "occupiedThrough": 1791537840000
+        },
+        {
+          "scheduleSha256": "867e0dc158dae669afd51877d7d1d54aba745101cd2743dc551f88e03ac6efd2",
+          "lastLot": 1791145740000,
+          "occupiedThrough": 1791145740000
+        }
+      ]
+    },
+    {
+      "case": "thirteen",
+      "inputSha256": "f6f989570c21cd4f0dbd9d44c1d9962f62f647577a09b3c110789db08198fbad",
+      "shortLastBakeCount": 10,
+      "maxCoolingOverhangMinutes": 110,
+      "lastBakeTailHistogram": {
+        "10": 1,
+        "24": 1,
+        "37": 1,
+        "78": 1,
+        "84": 1,
+        "100": 1,
+        "102": 1,
+        "104": 1,
+        "116": 1,
+        "119": 1
+      },
+      "replays": [
+        {
+          "scheduleSha256": "de13f09103eb13dc32c86c2fa0550ed18d5490db11174d5566b116e025efdacf",
+          "lastLot": 1791562380000,
+          "occupiedThrough": 1791562380000
+        },
+        {
+          "scheduleSha256": "0098715541da26a98c7bbe678c049b31207fcdd7c58b3fb2080d8d84e2c4a81d",
+          "lastLot": 1791288900000,
+          "occupiedThrough": 1791288900000
+        },
+        {
+          "scheduleSha256": "c6204205d2b5a6448b2c2a58368f7dac41e8dd15385d9e528144284d359d1312",
+          "lastLot": 1791136620000,
+          "occupiedThrough": 1791136620000
+        }
+      ]
+    },
+    {
+      "case": "thirteen-seed73129",
+      "inputSha256": "f6f989570c21cd4f0dbd9d44c1d9962f62f647577a09b3c110789db08198fbad",
+      "shortLastBakeCount": 10,
+      "maxCoolingOverhangMinutes": 110,
+      "lastBakeTailHistogram": {
+        "10": 1,
+        "24": 1,
+        "37": 1,
+        "78": 1,
+        "84": 1,
+        "100": 1,
+        "102": 1,
+        "104": 1,
+        "116": 1,
+        "119": 1
+      },
+      "replays": [
+        {
+          "scheduleSha256": "157b3bed98eb6f94d5cf0efe3b27722b9f370db28f0d1a79831dad4b4202007a",
+          "lastLot": 1791562380000,
+          "occupiedThrough": 1791562380000
+        },
+        {
+          "scheduleSha256": "f094ca2e2f460c8691a8e3125b1b1637fdcd12254c37a34befafcca18647c7d2",
+          "lastLot": 1791288900000,
+          "occupiedThrough": 1791288900000
+        },
+        {
+          "scheduleSha256": "c72aa14cff0226b463c202335ac09bc0f6eb331332775771894776790b8dd591",
+          "lastLot": 1791136620000,
+          "occupiedThrough": 1791136620000
+        }
+      ]
+    },
+    {
+      "case": "wip",
+      "inputSha256": "66353fc435f8e2cfb2dd4d55fd05e24c12fd7747fda9ef37336d8f1221bfb8a8",
+      "shortLastBakeCount": 10,
+      "maxCoolingOverhangMinutes": 110,
+      "lastBakeTailHistogram": {
+        "10": 1,
+        "24": 1,
+        "37": 1,
+        "78": 1,
+        "84": 1,
+        "100": 1,
+        "102": 1,
+        "104": 1,
+        "116": 1,
+        "119": 1
+      },
+      "replays": [
+        {
+          "scheduleSha256": "cbebcd80dcf0cf1e2f16a003d05bea4e50b6ce358fc8cb59334126a92a2a004c",
+          "lastLot": 1791398220000,
+          "occupiedThrough": 1791398220000
+        },
+        {
+          "scheduleSha256": "06bc1ac9fb32fa01636d63a11bef4b599b451956f0fa5508d8dad54ce372b5e2",
+          "lastLot": 1791216840000,
+          "occupiedThrough": 1791216840000
+        },
+        {
+          "scheduleSha256": "3d16a6d628ef167a42ed32d57e5888355a8a2ae2904ec82aa3613504908f6cbb",
+          "lastLot": 1791200460000,
+          "occupiedThrough": 1791200460000
+        }
+      ]
+    }
+  ]
+}
