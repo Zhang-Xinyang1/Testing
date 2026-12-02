@@ -88,6 +88,15 @@ class TestProofQueue(unittest.TestCase):
                                 strict_improve='monthlyChangeovers', cp_encoding='lazy')
         self.assertEqual(challenge['stages'][0]['status'], 'INFEASIBLE')
         self.assertIsNone(challenge['schedule'])
+        fixture['recipes'][0]['cards'].append('CARD-A-ALIAS')
+        fixture['cardSetupMinutes']['CARD-A-ALIAS'] = fixture['cardSetupMinutes']['CARD-A']
+        compact = solve_exact(fixture, wall_seconds=8, all_monthly=True, cp_encoding='lazy',
+                              bake_encoding='pooled', compact_cards=True)
+        self.assertEqual(compact['rank'][0], reference['rank'][0])
+        self.assertEqual(compact['cardDominance']['removedModels'], 1)
+        self.assertEqual([stage['objective'] for stage in compact['stages']], ['completedWafers'])
+        fixture['recipes'][0]['cards'].pop()
+        del fixture['cardSetupMinutes']['CARD-A-ALIAS']
         lot = dict(kind='lot-in-month', lotKey='LOT-000001')
         for positive, windows in ((True, 3), (False, 0)):
             challenge = solve_exact(fixture, wall_seconds=8, hint=refined['schedule'],

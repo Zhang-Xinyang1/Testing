@@ -64,6 +64,8 @@ def main():
                         help='build all CP predecessor links or materialize them during full proof search')
     parser.add_argument('--cp-refinements', type=Path, help='read and update a CP predecessor refinement snapshot')
     parser.add_argument('--bake-encoding', choices=('explicit', 'pooled'), default='explicit')
+    parser.add_argument('--compact-cards', action='store_true',
+                        help='reduce equivalent CP card models for a full primary or strict monthly-changeover solve')
     parser.add_argument('--solver-presolve', choices=('auto', 'on', 'off', 'light'), default='auto')
     parser.add_argument('--cp-order-template', type=Path,
                         help='optional JSON rows of lotKey, opIndex and proposed machine, card or order marker')
@@ -189,7 +191,7 @@ def main():
                                save_refinements=save_refinements if args.cp_refinements else None,
                                solver_presolve={'auto': None, 'on': True, 'off': False, 'light': 'light'}[
                                    args.solver_presolve],
-                               bake_encoding=args.bake_encoding)
+                               bake_encoding=args.bake_encoding, compact_cards=args.compact_cards)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')

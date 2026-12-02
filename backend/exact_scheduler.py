@@ -17,6 +17,7 @@ from exact_bake_pools import add_pooled_bake_resources
 from exact_bake_resources import add_bake_resources
 from exact_calendar import add_flexible_calendars
 from exact_capacity_cuts import add_cp_capacity_cuts
+from exact_card_dominance import build_card_dominance
 from exact_cp_resources import add_cp_resources
 from exact_group_neighborhood import directional_group_neighborhood
 from exact_lazy_cp import add_lazy_cp_resources
@@ -615,10 +616,10 @@ def _solve_lazy_stage(model, solver, name, lazy_cp, progress, record_model_diges
 
 def _solution_stages(model, objectives, deadline, workers, seed, progress, scope,
                      primary_upper, lightly_preprocess, challenge, all_monthly, record_model_digest, lazy_cp,
-                     save_refinements, solver_presolve):
+                     save_refinements, solver_presolve, single_objective):
     first_index = OBJECTIVES.index(challenge) if challenge else 0
     stages, best, proven_prefix = [], None, first_index == 0
-    if lightly_preprocess and not challenge and not all_monthly and lazy_cp is None:
+    if lightly_preprocess and not challenge and not all_monthly and lazy_cp is None and not single_objective:
         model.maximize(objectives[0])
         available = deadline - monotonic()
         if available > 3:
@@ -641,7 +642,8 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             if progress is not None:
                 progress(dict(record, event='stage'))
     fractions = (0.52, 0.20, 0.12, 0.09, 0.07)
-    for index in range(first_index, len(OBJECTIVES)):
+    last_index = first_index + 1 if single_objective else len(OBJECTIVES)
+    for index in range(first_index, last_index):
         name, expression = OBJECTIVES[index], objectives[index]
         available = deadline - monotonic()
         if available <= 0:
@@ -658,7 +660,7 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
                 break
         solver = cp_model.CpSolver()
         solver.parameters.max_time_in_seconds = (
-            available if (challenge or all_monthly) and index == first_index
+            available if (challenge or all_monthly or single_objective) and index == first_index
             else available * fractions[index] / sum(fractions[index:]))
         solver.parameters.num_workers = workers
         solver.parameters.random_seed = seed
@@ -786,7 +788,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 neighborhood_flexible_calendar=False, all_monthly=False,
                 neighborhood_fill_on_time=False, cp_order_template=None,
                 partition=(), capacity_cut_mode='none', record_model_digest=False, cp_encoding='explicit',
-                cp_refinements=(), save_refinements=None, solver_presolve=None, bake_encoding='explicit'):
+                cp_refinements=(), save_refinements=None, solver_presolve=None, bake_encoding='explicit',
+                compact_cards=False):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -847,6 +850,18 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if options.get('borrowTwoWaferGrace', data.get('borrowTwoWaferGrace', False)):
         options['borrowTwoWaferGrace'] = True
     _load_lots(ctx)
+    cp_data, cp_hint, card_stats = data, resource_hint, None
+    if compact_cards:
+        reduction = build_card_dominance(
+            data, mode=mode, objective=strict_improve or OBJECTIVES[0], strict_improve=strict_improve,
+            fixed_wafers=overall_objective(hint)[0] if hint is not None else None, partition=partition)
+        cp_data = dict(data, recipes=[dict(row, cards=reduction.cards_by_recipe[row['recipe']])
+                                      for row in data.get('recipes', ())])
+        if cp_hint is not None:
+            cp_hint = dict(cp_hint, cpTasks=[dict(task, card=reduction.map_card(task['card']))
+                                           for task in cp_hint['cpTasks']])
+        card_stats = dict(candidateModels=len({card for cards in reduction.cards_by_recipe.values() for card in cards}),
+                          removedModels=len(reduction.removed_cards), sourceAnchors=len(reduction.anchors))
     grid, horizon = _time_domain(ctx, time_quantum_us, hint, cp_order_template)
     model = _ScheduleModel(filter_hints=all_monthly)
     cp_movable, bake_movable, windows, group = None, None, None, None
@@ -903,12 +918,12 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     lazy_cp = None
     if cp_encoding == 'lazy':
         cp = lazy_cp = add_lazy_cp_resources(
-            model, cp_ops, ctx['machines'], data, grid.at, grid.duration, grid.at(ctx['monthEnd']),
-            hint=resource_hint, calendar_intervals=calendar_intervals, lazy_uniqueness=True)
+            model, cp_ops, ctx['machines'], cp_data, grid.at, grid.duration, grid.at(ctx['monthEnd']),
+            hint=cp_hint, calendar_intervals=calendar_intervals, lazy_uniqueness=True)
         lazy_cp.replay_refinements(cp_refinements)
     else:
-        cp = add_cp_resources(model, cp_ops, ctx['machines'], data, grid.at, grid.duration,
-                              grid.at(ctx['monthEnd']), hint=resource_hint,
+        cp = add_cp_resources(model, cp_ops, ctx['machines'], cp_data, grid.at, grid.duration,
+                              grid.at(ctx['monthEnd']), hint=cp_hint,
                               lock_incumbent_assignments=fixed,
                               lock_incumbent_order=fixed_order,
                               calendar_intervals=calendar_intervals, movable_keys=cp_movable)
@@ -982,7 +997,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                       constraintCount=len(model.proto.constraints),
                       activeVariables=active_vars, hintedVariables=hint_vars,
                       capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
-                      bakePools=bake_stats))
+                      bakePools=bake_stats, cardDominance=card_stats))
     scope = {'full': 'all-production-decisions-with-preplaced-cancellation-status',
              'nominal-calendar': 'fixed-production-calendar',
              'fixed-order': 'fixed-assignments-batches-and-orders',
@@ -1010,7 +1025,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                                      int(options.get('seed', 0)), progress, scope, primary_upper,
                                      hint is not None and not restricted and len(cp_ops) >= 256,
                                      strict_improve, all_monthly, record_model_digest, lazy_cp,
-                                     save_refinements, solver_presolve)
+                                     save_refinements, solver_presolve, compact_cards)
     schedule, rank = None, None
     render_started = monotonic()
     if solver is not None:
@@ -1058,6 +1073,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 cpEncoding=cp_encoding,
                 bakeEncoding=bake_encoding,
                 bakePools=bake_stats,
+                cardDominance=card_stats,
                 requestedSolverPresolve=solver_presolve,
                 routeWindowOperations=len(route_bounds.timing_windows) if route_bounds is not None else 0,
                 routeInfeasibleLots=len(route_bounds.infeasible_lots) if route_bounds is not None else 0,

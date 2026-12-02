@@ -164,7 +164,8 @@ def classify(result, path, settings):
             or result.get('allMonthly') != settings['allMonthly']
             or result.get('modelTimeQuantumUs') != settings['timeQuantumUs']
             or result.get('cpEncoding', 'explicit') != settings.get('cpEncoding', 'explicit')
-            or result.get('bakeEncoding', 'explicit') != settings.get('bakeEncoding', 'explicit')):
+            or result.get('bakeEncoding', 'explicit') != settings.get('bakeEncoding', 'explicit')
+            or bool(result.get('cardDominance')) != settings.get('compactCards', False)):
         return None
     challenge = result.get('strictImprovement')
     expected = settings['objective'] or 'completedWafers'
@@ -217,6 +218,8 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
             command.extend(('--strict-improve', settings['objective']))
         if settings['allMonthly']:
             command.append('--all-monthly')
+        if settings.get('compactCards'):
+            command.append('--compact-cards')
         detail = dict(node=node, command=command, wallBudgetSeconds=wall_seconds, maxPrivateGiB=private_gib,
                       frozenSettings=settings, reproducedCode=actual_code, partitionSha256=digest(predicates))
         refinement_path = None
@@ -266,6 +269,7 @@ def main():
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
     creation.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='explicit')
     creation.add_argument('--bake-encoding', choices=('explicit', 'pooled'), default='explicit')
+    creation.add_argument('--compact-cards', action='store_true')
     creation.add_argument('--solver-presolve', choices=('auto', 'on', 'off', 'light'), default='auto')
     division = commands.add_parser('split')
     division.add_argument('node')
@@ -286,10 +290,13 @@ def main():
             parser.error('the fixed time quantum must be positive')
         if args.cp_encoding == 'lazy' and args.capacity_cuts != 'none':
             parser.error('lazy CP encoding requires --capacity-cuts none')
+        if args.compact_cards and args.objective not in (None, 'completedWafers', 'monthlyChangeovers'):
+            parser.error('card reduction requires a primary or strict monthly-changeover solve')
         settings = dict(input=identity(args.input), options=identity(args.options), hint=identity(args.hint),
                         objective=args.objective, allMonthly=args.all_monthly, timeQuantumUs=args.time_quantum_us,
                         capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding,
                         bakeEncoding=args.bake_encoding,
+                        compactCards=args.compact_cards,
                         solverPresolve=args.solver_presolve, code=source_identity())
         queue.mkdir(parents=True)
     elif not (queue / 'queue.sqlite3').is_file():
