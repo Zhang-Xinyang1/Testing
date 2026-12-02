@@ -36,6 +36,7 @@ class PhysicalTrajectoryReplacementTest(unittest.TestCase):
 
         result = render_trajectory_replacement(data, source, large, small, options=settings)
         self.assertEqual(source, initial)
+        self.assertEqual(result['runMs'], 0)
         lots = {lot['key']: lot for lot in result['lots']}
         tasks = {task['lotKey']: task for task in result['cpTasks']}
         self.assertLess(lots[large]['complete'], cutoff)

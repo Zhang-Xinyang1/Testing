@@ -199,4 +199,5 @@ def render_trajectory_replacement(data, source, entering, leaving, *, options=No
     result = render_decoded_schedule(ctx, schedule.span, True)
     result['changeovers']['inputSha256'] = fingerprint
     result['optimization'] = dict(algorithm='verified-whole-trajectory-replacement', objective='overall-mps')
+    result['runMs'] = 0
     return make_json_safe(result)
