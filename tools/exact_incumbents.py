@@ -198,47 +198,76 @@ def share_equivalent_inputs(database, directory, fixtures):
     return updates
 
 
+def audit_snapshot(directory, fixtures, incumbents):
+    """Recalculate the archived schedules from their respective frozen inputs."""
+    checked = {}
+    for name, candidate in incumbents.items():
+        require(candidate is not None, f"missing archived schedule for {name}")
+        data, digest, _, _, _, reference_path = work_root(fixtures, name)
+        require(candidate["inputSha256"] == digest, "archive input fingerprint mismatch")
+        artifact = directory / candidate["archiveFile"]
+        audit, _ = verify_schedule(fixtures, data, digest, read_json(artifact))
+        require(tuple(candidate["score"]) == audit["score"], "archive score differs from independent audit")
+        reference = read_json(reference_path)
+        require(
+            (audit["businessSignature"] != schedule_signature(reference))
+            == candidate["newScheduleVersusReference"],
+            "archive reference comparison changed",
+        )
+        checked[name] = audit
+    return checked
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", required=True, type=Path, help="local archive outside the repository")
     parser.add_argument("--fixtures", type=Path, help="local lot-delivery evidence root")
     parser.add_argument("--run", type=Path, action="append", default=[], help="prior experiment results directory")
     parser.add_argument("--case", action="append", choices=SCENARIOS)
-    parser.add_argument("--show", action="store_true", help="inspect current archive without importing candidates")
+    read_only = parser.add_mutually_exclusive_group()
+    read_only.add_argument("--show", action="store_true", help="inspect the current archive")
+    read_only.add_argument("--audit", action="store_true", help="independently recheck an archive snapshot")
     args = parser.parse_args()
 
     directory = args.archive.resolve()
     if directory == ROOT or ROOT in directory.parents:
         parser.error("--archive must be outside the Git worktree")
     if not args.show and args.fixtures is None:
-        parser.error("--fixtures is required when updating the archive")
-    if args.show and args.run:
+        parser.error("--fixtures is required when updating or auditing the archive")
+    if (args.show or args.audit) and args.run:
         parser.error("--run is only used when updating the archive")
 
     selected = list(dict.fromkeys(args.case or SCENARIOS))
     path = directory / "incumbents.sqlite3"
-    if args.show:
+    read_only = args.show or args.audit
+    if read_only:
         require(path.is_file(), "no archive database found")
     else:
         directory.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=30)) as database:
+    fixtures = args.fixtures.resolve(strict=True) if args.fixtures else None
+    database_uri = path.as_uri() + "?mode=ro" if read_only else str(path)
+    with closing(sqlite3.connect(database_uri, uri=read_only, timeout=30)) as database:
         updates = None
-        if not args.show:
+        if not read_only:
             database.executescript(SCHEMA)
             roots = [run.resolve(strict=True) for run in args.run]
-            fixtures = args.fixtures.resolve(strict=True)
             updates = {
                 name: update_case(database, directory, fixtures, roots, name)
                 for name in selected
             }
             for name, count in share_equivalent_inputs(database, directory, fixtures).items():
                 updates[name] = updates.get(name, 0) + count
+        database.execute("BEGIN")
         incumbents = {name: read_incumbent(database, name) for name in selected}
+        database.rollback()
         for candidate in incumbents.values():
             if candidate is not None:
                 artifact = directory / candidate["archiveFile"]
                 require(file_sha256(artifact) == candidate["scheduleSha256"], "archive artifact hash mismatch")
-        print(json.dumps({"updates": updates, "incumbents": incumbents}, ensure_ascii=False, indent=2))
+        report = {"updates": updates, "incumbents": incumbents}
+        if args.audit:
+            report["independentAudit"] = audit_snapshot(directory, fixtures, incumbents)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
 

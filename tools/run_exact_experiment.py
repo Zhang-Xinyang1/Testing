@@ -385,6 +385,8 @@ def solve_candidate(args, name, temperature, output, row, data, digest, options,
                 search_options.update(neighborhood_size=args.neighborhood_size,
                                       neighborhood_offset=args.neighborhood_offset,
                                       neighborhood_window_hours=args.neighborhood_window_hours)
+            if "groupNeighborhood" in row:
+                search_options["group_neighborhood"] = row["groupNeighborhood"]
             if args.strict_improve:
                 search_options["strict_improve"] = args.strict_improve
             if args.require_monthly_lot:
@@ -437,6 +439,16 @@ def run_candidate(args, name, temperature, case_dir, version, data, digest, opti
     if args.mode == "neighborhood":
         row.update(neighborhoodSize=args.neighborhood_size, neighborhoodOffset=args.neighborhood_offset,
                    neighborhoodWindowHours=args.neighborhood_window_hours)
+    if args.group_neighborhood:
+        bottleneck, bridge, relief = args.group_chain
+        row["groupNeighborhood"] = {
+            "strategy": args.group_neighborhood,
+            "size": args.group_size,
+            "window_hours": args.group_window_hours,
+            "bottleneck": bottleneck,
+            "bridge": bridge,
+            "relief": relief,
+        }
     if args.strict_improve:
         row["strictImprove"] = args.strict_improve
     if args.require_monthly_lot:
@@ -513,6 +525,12 @@ def main():
     parser.add_argument("--neighborhood-size", type=int)
     parser.add_argument("--neighborhood-offset", type=int)
     parser.add_argument("--neighborhood-window-hours", type=int)
+    parser.add_argument("--group-neighborhood", choices=("wait", "deadline", "spread"))
+    parser.add_argument("--group-chain", nargs=3, default=("CP-A", "CP-C", "CP-B"),
+                        metavar=("BOTTLENECK", "BRIDGE", "RELIEF"))
+    parser.add_argument("--group-size", type=int, default=24)
+    parser.add_argument("--group-window-hours", type=int, default=24,
+                        help="hours used to select operations for a group neighborhood")
     parser.add_argument("--strict-improve", choices=OBJECTIVES, help="require a strict improvement in one objective")
     parser.add_argument("--require-monthly-lot", action="append", default=[], metavar="LOT_KEY",
                         help="require a particular lot to complete strictly before month end; repeatable")
@@ -557,6 +575,11 @@ def main():
     elif any(value is not None for value in
              (args.neighborhood_size, args.neighborhood_offset, args.neighborhood_window_hours)):
         parser.error("neighborhood options require --mode neighborhood")
+    if args.group_neighborhood:
+        if args.mode != "neighborhood":
+            parser.error("--group-neighborhood requires --mode neighborhood")
+        if args.group_size <= 0 or args.group_window_hours <= 0:
+            parser.error("group selection size and window must be positive")
     if args.strict_improve and not audit_only and args.temperature != "warm":
         parser.error("--strict-improve requires --temperature warm")
     if args.logical_core is not None and args.affinity != "reference":
