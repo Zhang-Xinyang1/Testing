@@ -9,7 +9,9 @@ from run_exact_experiment import ROOT, file_sha256, read_json, write_json
 from exact_joint_changeover_threshold import _WindowsMemoryJob
 from exact_profile_recipe_segments import solve_profile_recipe_segments, verify_profile_segment_witness
 from exact_proof_evidence import git_environment
-from run_exact_profile_device_milp import MIN_FREE_MIB
+
+# This smaller model uses a separate hard ceiling of 420 MiB.
+MIN_FREE_MIB = 3 * 1024
 
 
 def main():
