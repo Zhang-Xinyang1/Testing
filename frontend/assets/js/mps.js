@@ -94,6 +94,7 @@
       var deliveryRepair = opt.lotDeliveryRepair;
       var finalCpRepair = opt.lotFinalCpRepair;
       var finalSwap = opt.lotSameProductFinalSwap;
+      var borrowGrace = opt.borrowTwoWaferGrace;
       var originalPlan = (cpStart && cpStart.selected) || [exchange, secondRound, merge, deadline, deliveryRepair, finalCpRepair, finalSwap].some(function (stage) {
         return stage && stage.applied;
       }) ? '基准方案 · ' : '';
@@ -112,7 +113,8 @@
         'lot-final-cp-tail-repair': '末炉放行后 CP 联合改排',
         'lot-same-state-backfill': '同配方同针卡插入与空档回填',
         'lot-critical-finish-card-reuse': '临界欠产批末测共卡',
-        'lot-same-product-final-cp-swap': '同产品末道 CP 对调'
+        'lot-same-product-final-cp-swap': '同产品末道 CP 对调',
+        'borrow-two-wafer-grace': '借机前最后两片例外'
       }[opt.selectedPlanStage];
       if (selectedStage) html += '<div class="note-card">最终采用至 ' + esc(selectedStage) + '。</div>';
       if (opt.deliveryComparison) html += deliveryComparison(opt.deliveryComparison, opt.selectedTrial);
@@ -181,6 +183,18 @@
       }[finalCpRepair.solutionStage];
       html += cpGraphStage(finalRepairLabel || '末炉放行后 CP 联合改排', finalCpRepair);
       html += cpGraphStage('同产品末道 CP 对调', finalSwap);
+      if (borrowGrace) {
+        html += cpGraphStage('借机前最后两片例外', borrowGrace);
+        if (borrowGrace.selected && borrowGrace.applied) {
+          var shift = borrowGrace.selected;
+          html += '<div class="note-card">' + esc(shift.borrowId) + ' · ' + esc(shift.lotId) + ' ' + esc(shift.step) +
+            ' · 原预约时剩 ' + num(shift.remainingWafers) + ' 片 / ' + num(shift.remainingMinutes) + ' 分钟。' +
+            (shift.outsideNominalWindow ? ' 由两片例外允许越过原开始窗口。' : '') + '</div>';
+        }
+        if (borrowGrace.unverifiedFixedWip && borrowGrace.unverifiedFixedWip.length) {
+          html += '<div class="note-card">' + num(borrowGrace.unverifiedFixedWip.length) + ' 条固定在制缺少可核验的纯加工证据或不满足两片时限，保留原处理。</div>';
+        }
+      }
       if (opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
         html += '<div class="note-card">月末交付沿用常规 GA 的全部候选。分配预算时的领先方案尚无已验收的定向产品微调。</div>';
       }
@@ -219,6 +233,9 @@
       'no-predicted-swap-delivery': '未找到按工时可使至少一批在月内完成的同产品对调',
       'no-certified-swap-window': '对调位置的后续工序时段不足',
       'no-protected-swap-delivery-gain': '对调复算未产生通过保护条件的月内增量',
+      'no-planned-appointments': '没有待执行借机预约',
+      'no-two-wafer-window': '没有满足纯加工、剩片和后续预约的时段',
+      'no-protected-borrow-improvement': '试排改进未通过月内交付、换线或末端保护',
       'no-protected-improvement': '试排没有通过保护条件并改善结果',
       'final-audit-failed': '最终硬约束复核未通过'
     };

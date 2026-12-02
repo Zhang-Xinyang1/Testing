@@ -374,7 +374,9 @@ function ganttHit(e) {
       html = '<div class="tip-title">借机 ' + esc(br.id) + '</div>' +
         '<div class="tip-row"><span class="tip-muted">机台</span><b>' + esc(br.eqp) + '</b></div>' +
         '<div class="tip-row"><span class="tip-muted">时间</span><span>' + fmtDateTime(br.start) + ' → ' + fmtDateTime(br.end) + '</span></div>' +
-        '<div class="tip-row"><span class="tip-muted">执行方式</span><span>固定开始时间，不延期</span></div>';
+        '<div class="tip-row"><span class="tip-muted">执行方式</span><span>' + (br.grace ? '两片例外，等待纯加工完成' : br.req && br.req.executed ? '已执行记录' : '计划预约') + '</span></div>' +
+        (br.grace ? '<div class="tip-row"><span class="tip-muted">原预约</span><span>' + fmtDateTime(br.grace.nominalStart) + ' → ' + fmtDateTime(br.grace.nominalEnd) + '</span></div>' +
+          '<div class="tip-row"><span class="tip-muted">当时剩余</span><span>' + esc(br.grace.lotId) + ' ' + esc(br.grace.step) + ' · ' + br.grace.remainingWafers + ' 片</span></div>' : '');
     }
     showTip(html, e);
   }

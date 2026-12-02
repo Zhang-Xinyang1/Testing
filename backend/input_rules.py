@@ -136,7 +136,8 @@ def ordered_plans(plans, kind):
     def order(entry):
         index, plan = entry
         deadline = (plan.get('start') or plan['over']) if kind == 'pm' else (plan.get('date') or plan['start'])
-        return (not bool(plan.get('start')), parse_datetime(deadline), index)
+        return (not (kind == 'borrow' and plan.get('executed')), not bool(plan.get('start')),
+                parse_datetime(deadline), index)
     return sorted(enumerate(plans), key=order)
 
 

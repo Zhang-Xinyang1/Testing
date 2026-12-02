@@ -14,6 +14,7 @@ from scheduler import DAY, is_plan_time, local_day
 from platforms import card_type_allows, dedicated_card_types, normalize_platforms, split_platforms
 from input_rules import parse_datetime, resolve_wip, row_key
 from changeovers import CHANGE_TYPES, transition
+from borrow_rules import HOUR, grace_evidence, observed_cp_task, observed_lots
 
 VERSION = 'diag-6-pdf-ga'
 LOCK = threading.Lock()
@@ -191,18 +192,44 @@ def inspect_run(body):
         for resource in p['resources']:
             reserve(('machine:' if resource in eqps and 'OVEN' not in eqps[resource]['type'].upper() else 'chamber:') + resource,
                     p['start'], p['end'], p['id'], 'pm')
+    borrow_inputs = {f'BR-{i:02d}': row for i, row in enumerate(data.get('borrow', ()), 1)}
+    cp_by_key = {(task.get('lotKey'), task.get('opIndex')): task for task in tasks}
+    source_lots = observed_lots(data)
+    wip_by_key = {task['lotKey']: task for task in wip}
     for b in result.get('borrows', []):
+        source = borrow_inputs.get(b['id'], {})
         if b['status'] == 'cancel':
             add('C04', b['id'] + '：' + b.get('reason', '未执行'))
+            if source.get('executed'):
+                add('R05', b['id'] + '：已执行借机未保留')
         else:
             request = b.get('req') or {}
-            if request:
+            if b.get('grace') is not None:
+                witness = b['grace']
+                expected = None
+                if isinstance(witness, dict) and source and source == request and source['eqp'] == b['eqp']:
+                    key = witness.get('lotKey')
+                    if witness.get('evidenceSource') == 'fixed-wip' and key in wip_by_key:
+                        task = observed_cp_task(wip_by_key[key], source_lots.get(key), data.get('flows', {}))
+                    else:
+                        task = cp_by_key.get((key, witness.get('opIndex')))
+                    nominal, nominal_end = witness.get('nominalStart'), witness.get('nominalEnd')
+                    if task and all(type(value) in (int, float) and math.isfinite(value) for value in (nominal, nominal_end)):
+                        expected = grace_evidence(b, task, nominal, nominal_end, task['start'], task['end'])
+                if (expected is None or witness != expected or not result.get('options', {}).get('borrowTwoWaferGrace') or
+                        b['status'] != 'delayed' or b['start'] != expected['actualStart'] or b['end'] != expected['actualEnd'] or
+                        b.get('duration') != request['hours'] * HOUR or b.get('delay') != b['start'] - expected['nominalStart']):
+                    add('R05', b['id'] + '：两片例外与原预约或纯加工证据不符')
+            elif request:
                 fixed = request.get('start')
                 if fixed and b['start'] != ms(fixed):
                     add('R05', b['id'] + '：指定开始时间被移动')
                 if not fixed and (not is_plan_time(b['start'])
                                   or local_day(b['start']) != local_day(ms(request['date']))):
                     add('R05', b['id'] + '：开始时间越窗')
+            if source.get('executed') and (source['eqp'] != b['eqp'] or b['start'] != ms(source['start']) or
+                                            b['end'] != ms(source['start']) + source['hours'] * HOUR):
+                add('R05', b['id'] + '：已执行借机时段被改变')
             reserve('machine:' + b['eqp'], b['start'], b['end'], b['id'], 'borrow')
     for row in data.get('downtime', []):
         resource = 'machine:' + row['eqp']

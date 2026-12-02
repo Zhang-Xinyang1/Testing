@@ -154,7 +154,7 @@
       if (hit && hit.type === 'cp') openLotDrawer(hit.data.lotKey || hit.data.lotId);
       else if (hit && hit.type === 'bake') openBatchDrawer(hit.data.id);
       else if (hit && hit.type === 'pm') A.toast('PM 维护：' + hit.res.id + ' · ' + fmtDateTime(hit.data[0]) + ' → ' + fmtDateTime(hit.data[1]));
-      else if (hit && hit.type === 'borrow') A.toast('借机 ' + hit.data.id + ' · ' + hit.data.eqp + ' · 按指定时间执行');
+      else if (hit && hit.type === 'borrow') A.toast('借机 ' + hit.data.id + ' · ' + hit.data.eqp + (hit.data.grace ? ' · 两片例外顺延' : ''));
       else if (hit && hit.type === 'wip') A.toast('在制 Lot ' + hit.data.lotId + ' · 预计释放 ' + fmtDateTime(A.SCHED.parseDate(hit.data.end)));
       return;
     }
@@ -241,7 +241,7 @@
 
   A.changeoverExportPayload = function (result) {
     var keys = ['changeovers', 'metrics', 'optimization', 'trials', 'runMs', 'runAt',
-      'mpsPeriod', 'productStats', 'weeklyRows', 'importDiagnostics'];
+      'mpsPeriod', 'productStats', 'weeklyRows', 'importDiagnostics', 'borrows'];
     var output = {};
     keys.forEach(function (key) { output[key] = result[key]; });
     return output;

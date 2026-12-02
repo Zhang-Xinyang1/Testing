@@ -402,7 +402,7 @@ def place_plans(ctx):
     for _, plan in ordered_plans(data.get('borrow') or [], 'borrow'):
         start = parse_date(plan.get('start'))
         machine = ctx['machineMap'].get(plan['eqp'])
-        if start is None or not machine or not machine['available']:
+        if start is None or not machine or not (machine['available'] or plan.get('executed')):
             continue
         duration = plan['hours'] * HOUR
         blocks = fixed_borrows.setdefault(machine['id'], [])
@@ -445,13 +445,17 @@ def place_plans(ctx):
     for index, plan in ordered_plans(data.get('borrow') or [], 'borrow'):
         machine = ctx['machineMap'].get(plan['eqp'])
         duration = plan['hours'] * HOUR
+        if plan.get('executed') and not plan.get('start'):
+            issues.append('BR-' + pad(index + 1) + ' 已执行借机必须填写实际开始时间')
+            continue
         day = local_day(parse_date(plan.get('date') or plan['start']))
+        executed = plan.get('executed', False)
         fixed = bool(plan.get('start'))
         first = parse_date(plan['start']) if fixed else day
         latest = first if fixed else day + 15 * HOUR
         blocks = machine['pm'] + machine['reserved'] if machine else []
         slot = (plan_gap(blocks, first, duration, latest, fixed)
-                if machine and machine['available'] else None)
+                if machine and (machine['available'] or executed) else None)
         record = {
             'id': 'BR-' + pad(index + 1), 'eqp': plan['eqp'], 'hours': plan['hours'],
             'req': plan, 'duration': duration, 'delay': 0,
@@ -465,6 +469,8 @@ def place_plans(ctx):
         else:
             record['status'] = 'cancel'
             record['reason'] = '原机台在允许开始时间内无连续空档'
+            if executed:
+                issues.append(record['id'] + ' 已执行借机与固定维护、在制或其他实际占用冲突')
             if machine and machine['available']:
                 suggestion = plan_gap(blocks, first, duration)
                 record['suggestion'] = {'eqp': plan['eqp'], 'start': suggestion,
@@ -1515,7 +1521,7 @@ def input_fingerprint(data):
 
     keys = ('mps', 'lots', 'flows', 'recipes', 'eqp', 'bakeResources', 'pm', 'borrow', 'wip',
             'weekly', 'constraints', 'cardSetupMinutes', 'explicitCardTypes', 'downtime', 'utilizationWindow',
-            'actuals', 'importDiagnostics')
+            'actuals', 'importDiagnostics', 'borrowTwoWaferGrace')
     fingerprint = {key: data[key] for key in keys if key in data}
     fingerprint['period'] = [data['meta']['start'], data['meta']['days']]
     encoded = json.dumps(canonical(fingerprint), sort_keys=True, ensure_ascii=False, separators=(',', ':'))
@@ -1529,6 +1535,11 @@ def run(data, options=None):
     data['wip'] = resolve_wip(data)
     options = dict(options or {})
     options['strategy'] = 'attainment'
+    borrow_grace = options.get('borrowTwoWaferGrace', data.get('borrowTwoWaferGrace', False))
+    if type(borrow_grace) is not bool:
+        raise ValueError('borrowTwoWaferGrace 须为布尔值')
+    if borrow_grace:
+        options['borrowTwoWaferGrace'] = True
     raw_window = options.get('bakeWindowHours')
     if raw_window is None:
         windows = [0, 4, 8]
@@ -1613,12 +1624,17 @@ def apply_cp_delivery_stages(incumbent, decoded, options):
                 used = tail['sharedGraphCalls']
                 if tail['applied']:
                     protected = [*protected, *(row['lotKey'] for row in tail['newMonthLots'])]
-                incumbent, _ = _apply_protected_cp_stage(
+                incumbent, decoded = _apply_protected_cp_stage(
                     incumbent, decoded, 'lotSameProductFinalSwap', 'lot-same-product-final-cp-swap',
                     repair_same_product_swap, budget=DEFAULT_BUDGET - used, protected_lots=protected)
                 swap = incumbent['optimization']['lotSameProductFinalSwap']
                 swap['sharedGraphBudget'] = DEFAULT_BUDGET
                 swap['sharedGraphCalls'] = used + swap['graphEvaluations'] + swap['calibrationEvaluations']
+    if options.get('borrowTwoWaferGrace'):
+        from borrow_grace import repair_borrow_grace
+
+        incumbent, _ = _apply_protected_cp_stage(
+            incumbent, decoded, 'borrowTwoWaferGrace', 'borrow-two-wafer-grace', repair_borrow_grace)
     return incumbent
 
 

@@ -214,6 +214,13 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
         'downtime': (('CP宕机', 'CP Downtime'), {
             'eqp': ('EQPID', '机台'), 'start': ('开始时间', 'Start'), 'end': ('结束时间', 'End'),
         }),
+        'wip': (('在制Lot', '在制', 'WIP'), {
+            'lotId': ('LotID', 'Lot ID'), 'lotKey': ('Lot Key', '行键'), 'eqp': ('EQPID', '机台'),
+            'chamber': ('Chamber', '腔体'), 'card': ('ProbeCard', '针卡'), 'recipe': ('Recipe',),
+            'step': ('Step', '工序'), 'start': ('Start', '占用开始'), 'end': ('End', '预计释放'),
+            'pureStart': ('Pure Start', '纯加工开始'), 'pureEnd': ('Pure End', '纯加工结束'),
+            'timePerWafer': ('Minutes Per Wafer', '实际分钟每片', '实际分钟/片'),
+        }),
     }
     if production:
         optional_tables['lots'] = (('Lot明细', '生产Lot', 'Lot', 'Lots'), {
@@ -224,7 +231,8 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
         })
         optional_tables.update({
             'borrow': (('借机计划', 'Borrow'), {
-                'date': 'DATE', 'eqp': 'EQPID', 'hours': ('借机时数', 'Hours'), 'start': ('Start', '指定开始')}),
+                'date': 'DATE', 'eqp': 'EQPID', 'hours': ('借机时数', 'Hours'), 'start': ('Start', '指定开始'),
+                'executed': ('实际已执行', '已执行', 'Executed')}),
             'pm': (('PM计划', 'PM'), {
                 'eqp': ('EQP ID', 'EQPID'), 'early': 'Early Due', 'due': 'Due Date', 'over': 'Over Due',
                 'hours': ('Estimated Hours', 'Hours'), 'start': ('Start', '指定开始')}),
@@ -394,9 +402,16 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
                     'recipe': str(get(r, 'constraints', 'recipe', '')).strip()} for r in con_rows]
 
     _, borrow_rows = rows_of('borrow')
-    borrow = [{'date': get(r, 'borrow', 'date', ''), 'eqp': str(get(r, 'borrow', 'eqp', '')).strip(),
-               'hours': getn(r, 'borrow', 'hours', 0),
-               'start': get(r, 'borrow', 'start')} for r in borrow_rows]
+    borrow = []
+    for row in borrow_rows:
+        record = {'date': get(row, 'borrow', 'date', ''), 'eqp': str(get(row, 'borrow', 'eqp', '')).strip(),
+                  'hours': getn(row, 'borrow', 'hours', 0), 'start': get(row, 'borrow', 'start')}
+        executed = str(get(row, 'borrow', 'executed', '') or '').strip().casefold()
+        if executed:
+            if executed not in ('1', 'true', 'yes', '是', '已执行', '0', 'false', 'no', '否', '计划', '未执行'):
+                raise ValueError('借机“实际已执行”须填写是或否')
+            record['executed'] = executed in ('1', 'true', 'yes', '是', '已执行')
+        borrow.append(record)
 
     _, weekly_rows = rows_of('weekly')
     weekly = [{'platform': str(get(r, 'weekly', 'platform', '')).strip(),
@@ -517,10 +532,20 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
             payload[key] = overrides[key]
     if 'cardType' in overrides:
         explicit_card_types.update(overrides['cardType'])
+    if 'borrowTwoWaferGrace' in overrides:
+        payload['borrowTwoWaferGrace'] = overrides['borrowTwoWaferGrace']
     if explicit_card_types:
         payload['explicitCardTypes'] = explicit_card_types
     _, wip_rows = rows_of('wip')
     wip = [{key: get(r, 'wip', key, '') for key in ('lotId', 'lotKey', 'eqp', 'chamber', 'card', 'recipe', 'step', 'start', 'end')} for r in wip_rows]
+    for row, snapshot in zip(wip_rows, wip):
+        for key in ('pureStart', 'pureEnd'):
+            value = get(row, 'wip', key, '')
+            if value:
+                snapshot[key] = value
+        time_per_wafer = getn(row, 'wip', 'timePerWafer', None)
+        if time_per_wafer is not None:
+            snapshot['timePerWafer'] = time_per_wafer
     payload['wip'] = overrides.get('wip', wip)
     if smap.get('actuals'):
         _, actual_rows = rows_of('actuals')
@@ -563,6 +588,7 @@ def validate_schedule(data, *, allow_partial=False):
     require(type(data['meta'].get('days')) is int and 1 <= data['meta']['days'] <= 366,
             '排产天数必须为 1 至 366 的整数')
     date(data['meta'].get('start'))
+    require(type(data.get('borrowTwoWaferGrace', False)) is bool, '借机前两片例外须为布尔值')
     for key in ('eqp', 'pm', 'borrow', 'wip', 'mps', 'lots', 'recipes'):
         require(isinstance(data[key], list), key + ' 必须为记录列表')
     recipe_ids = [r.get('recipe') for r in data['recipes']]
@@ -785,6 +811,8 @@ def validate_schedule(data, *, allow_partial=False):
             require(number(p['hours']) and 0 < p['hours'] <= 744, '计划时长必须大于 0 且不超过 744 小时')
             if key == 'borrow':
                 require(0.6 <= p['hours'] <= 24, '借机时数必须为 0.6 至 24 小时')
+                require(type(p.get('executed', False)) is bool, '借机的实际已执行标记须为布尔值')
+                require(not p.get('executed') or bool(p.get('start')), '已执行借机必须填写实际开始时间')
                 date(p.get('start') or p['date'])
                 if p.get('start') and p.get('date'):
                     require(date(p['start']).astimezone(CST).date() == date(p['date']).astimezone(CST).date(), '借机 start 必须在指定 DATE 当天')

@@ -42,7 +42,8 @@
       "date": "DATE",
       "eqp": "EQPID",
       "hours": "借机时数",
-      "start": ["Start", "指定开始"]
+      "start": ["Start", "指定开始"],
+      "executed": ["实际已执行", "已执行", "Executed"]
     },
     "PM计划": {
       "eqp": "EQP ID",

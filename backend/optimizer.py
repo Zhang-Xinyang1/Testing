@@ -672,8 +672,8 @@ def search_schedules(data, options, windows, simulate):
                 month_end_comparison is not None and month_end_comparison['selected'])
     replay_options = dict(options, bakeWindowHours=best_window, explainChanges=True,
                           _reassignCpAfterDecode=reassign, _reassignCpBlocksAfterDecode=algorithm == 'ga' and cp_blocks,
-                          _captureDecodedContext=algorithm == 'ga' and (
-                              cp_exchange or cp_iterative or cp1_deadline or lot_delivery_repair))
+                          _captureDecodedContext=options.get('borrowTwoWaferGrace', False) or (algorithm == 'ga' and (
+                              cp_exchange or cp_iterative or cp1_deadline or lot_delivery_repair)))
     selected = simulate(data, replay_options, best_policy)
     selected_score = objective(selected)
     reassignment = selected.pop('cpReassignment', None)

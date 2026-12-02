@@ -15,13 +15,13 @@
     // Operational timestamps do not alter the scheduling input identity.
     delete input.meta.loadedAt; delete input.meta.configPath;
     var output = result ? {
-      cpTasks: result.cpTasks.map(function (t) { return pick(t, ['lotId','lotKey','prod','step','recipe','machine','card','start','end','blockStart','opIndex','setupCategory','recipePrepMs','cardPrepMs']); }),
+      cpTasks: result.cpTasks.map(function (t) { return pick(t, ['kind','lotId','lotKey','prod','step','recipe','machine','card','start','end','blockStart','opIndex','timePerWafer','duration','wafer','setupCategory','recipePrepMs','cardPrepMs']); }),
       batches: result.batches.map(function (b) { return {id:b.id, chamber:b.chamber, lots:b.lots.map(function (l) {return {id:l.id, key:l.key};}), wafers:b.wafers, start:b.start,end:b.end,processStart:b.processStart,processEnd:b.processEnd,recipe:b.recipe}; }),
       lots: result.lots.map(function (l) {return pick(l,['id','key','prod','wafer','complete','routeTasks','unscheduledReason']);}),
       machines: (result.machines || []).map(function (m) { return pick(m, ['id','changeoverCounts','changeoverCount']); }),
       metrics: pick(result.metrics, ['changeovers']), changeovers: result.changeovers, importDiagnostics: result.importDiagnostics,
       borrows: result.borrows, pmRecords: result.pmRecords, runMs: result.runMs,
-      optimization: result.optimization, trials: result.trials
+      optimization: result.optimization, trials: result.trials, options: result.options
     } : null;
     try {
       var response = await fetch(endpoint(), {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input:input, options:options,result:output,error:error ? error.message : null,trigger:trigger})});

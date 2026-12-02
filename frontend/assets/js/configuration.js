@@ -4,16 +4,16 @@
   var A = window.TSApp, esc = A.esc, busy = false, pendingUpload = null;
   var schemas = {
     eqp: [['id', 'EQPID'], ['type', 'TYPE'], ['card', 'Current ProbeCard'], ['recipe', 'Current Recipe'], ['cardEmpty', '确认空机', 'checkbox'], ['status', 'status', 'status']],
-    borrow: [['eqp', '机台', 'machine'], ['date', '借机日期', 'date'], ['hours', '连续小时', 'number'], ['start', '指定开始（可留空）', 'datetime-local']],
+    borrow: [['eqp', '机台', 'machine'], ['date', '借机日期', 'date'], ['hours', '连续小时', 'number'], ['start', '指定或实际开始', 'datetime-local'], ['executed', '实际已执行', 'checkbox']],
     pm: [['eqp', '固定机台', 'resource'], ['early', '最早日期', 'date'], ['due', '期望日期', 'date'], ['over', '最迟完成日期', 'date'], ['hours', '连续小时', 'number'], ['start', '指定开始（可留空）', 'datetime-local']],
-    wip: [['lotId', '在制 LotID'], ['lotKey', '行键（同名 Lot 必填）'], ['eqp', '占用机台（等待可空）', 'resource'], ['chamber', 'BAKE 腔体（CP 留空）'], ['card', '占用针卡（BAKE 留空）'], ['recipe', '已知 CP Recipe（可留空）'], ['step', '已知 CP 工序（可留空）'], ['start', '占用开始', 'datetime-local'], ['end', '预计释放', 'datetime-local']]
+    wip: [['lotId', '在制 LotID'], ['lotKey', '行键（同名 Lot 必填）'], ['eqp', '占用机台（等待可空）', 'resource'], ['chamber', 'BAKE 腔体（CP 留空）'], ['card', '占用针卡（BAKE 留空）'], ['recipe', '已知 CP Recipe（可留空）'], ['step', '已知 CP 工序（可留空）'], ['start', '占用开始', 'datetime-local'], ['end', '预计释放', 'datetime-local'], ['pureStart', 'CP 纯加工开始', 'datetime-local'], ['pureEnd', 'CP 纯加工结束', 'datetime-local'], ['timePerWafer', '实际分钟／片', 'number']]
   };
   function localTime(value) {
     if (!value) return '';
     var ms = A.SCHED.parseDate(value);
-    return isFinite(ms) ? new Date(ms + 8 * A.HOUR).toISOString().slice(0, 16) : '';
+    return isFinite(ms) ? new Date(ms + 8 * A.HOUR).toISOString().slice(0, 23) : '';
   }
-  function iso(value) { return value ? value + ':00+08:00' : ''; }
+  function iso(value) { return value ? value + (value.length === 16 ? ':00' : '') + '+08:00' : ''; }
   function input(id, label, value, type) {
     return '<label class="config-field">' + label + '<input class="input" id="cfg-' + id + '" type="' + (type || 'text') + '" value="' + esc(value == null ? '' : value) + '"></label>';
   }
@@ -36,11 +36,15 @@
         if (values.indexOf(value) < 0) values.push(value);
         return '<td><select class="select"' + attrs + '>' + values.map(function (v) { return '<option value="' + esc(v) + '"' + (v === value ? ' selected' : '') + '>' + esc(v || '—') + '</option>'; }).join('') + '</select></td>';
       }
-      return '<td><input class="input"' + attrs + ' type="' + type + '"' + (type === 'number' ? ' min="0.01" step="any"' : '') + ' value="' + esc(value) + '"></td>';
+      return '<td><input class="input"' + attrs + ' type="' + type + '"' + (type === 'number' ? ' min="0.01" step="any"' : type === 'datetime-local' ? ' step="0.001"' : '') + ' value="' + esc(value) + '"></td>';
     }).join('') + '<td><button class="btn ghost small" data-cfg-delete="' + key + '">删除</button></td></tr>';
   }
   function table(key, label, rows) {
     return '<details class="config-details"><summary>' + label + ' · ' + rows.length + ' 条</summary><div class="table-scroll config-editor"><table class="data-table" id="cfg-table-' + key + '"><thead><tr>' + schemas[key].map(function (col) { return '<th>' + col[1] + '</th>'; }).join('') + '<th>操作</th></tr></thead><tbody>' + rows.map(function (row) { return rowHTML(key, row); }).join('') + '</tbody></table></div><button class="btn ghost small" data-cfg-new="' + key + '">增加一行</button></details>';
+  }
+  function borrowPolicy(config) {
+    return '<label class="config-field"><span><input id="cfg-borrow-grace" type="checkbox"' +
+      ((config.scheduling || {}).borrowTwoWaferGrace ? ' checked' : '') + '> 试排借机前最后两片例外</span></label>';
   }
   A.configurationHTML = function () {
     if (A.state.mode !== 'server') return '<div class="card production-config"><div class="card-head"><div><h3>Excel 导入</h3><p>上传只读副本后保存并自动重排，不修改原文件。</p></div></div><div class="card-body">' +
@@ -56,7 +60,7 @@
         input('month', '计划月份', c.dataSource.month, 'month') +
         input('bake-machines', 'BAKE 台数（EQP 无 OVEN 时必填）', '', 'number') +
         input('bake-chambers', '每台 BAKE 腔体数', 4, 'number') +
-        '</div>' + jsonBox('source', 'Sheet 设置', {sheetMap:c.dataSource.sheetMap, headerRow:c.dataSource.headerRow}) +
+        '</div>' + borrowPolicy(c) + jsonBox('source', 'Sheet 设置', {sheetMap:c.dataSource.sheetMap, headerRow:c.dataSource.headerRow}) +
         jsonBox('fields', '字段映射', c.fieldMap) +
         '<button class="btn primary" id="cfg-save">保存并排产</button><div id="cfg-result" role="status"></div></div></div>';
     }
@@ -71,7 +75,7 @@
       '<p class="config-hint">输入如 {"CARD-01": 30}，该卡作为新卡时替代 120 分钟的针卡调整项。Recipe 改变另计 120 分钟。借机与 PM 的可调整开始时间为当地 08:00–15:00。</p>' +
       '<p class="config-hint">同一 TYPE 可有多台设备，EQPID 必须唯一。Platform 可用分号填写多个 TYPE，匹配时忽略大小写、空白和全半角格式差异；产品、工序、Recipe、针卡及机台编号的关联也忽略大小写；针卡列表支持逗号、分号和换行。</p>' +
       (d.meta.eqpSource === 'override' ? '<div class="note-card">当前使用手工机台配置，会覆盖 Excel 的 EQP 表。上传新文件后，请核对下方 TYPE；“恢复参考配置”会清空机台、PM、借机和在制的全部手工覆盖。</div>' : '') +
-      table('eqp', 'CP 机台', d.eqp) + table('pm', 'PM 计划', d.pm) + table('borrow', '借机计划', borrow) +
+      borrowPolicy(c) + table('eqp', 'CP 机台', d.eqp) + table('pm', 'PM 计划', d.pm) + table('borrow', '借机计划', borrow) +
       '<details class="config-details"><summary>在制填写说明</summary><p>在制不重排，保留当前占用。等待中 LotID 唯一时可只填 LotID，同名时还须填写行键（Lot 详情可查看）；重新导入后请核对行键；RUN 表示可用资格，资源日历保证任务互斥；非 RUN 不安排生产。</p></details>' + table('wip', '在制 Lot', d.wip || []) +
       '<div class="source-actions config-actions"><button class="btn primary" id="cfg-save">保存并排产</button><button class="btn ghost" id="cfg-excel">恢复参考配置</button></div>' +
       ((d.planIssues || []).length ? '<div class="note-card">当前计划冲突：' + d.planIssues.map(esc).join('<br>') + '</div>' : '') +
@@ -84,6 +88,11 @@
   };
   function draft() {
     var src = Object.assign({}, A.state.config.dataSource, JSON.parse(A.$('#cfg-source').value)), scheduling = Object.assign({}, A.state.config.scheduling || {});
+    var grace = A.$('#cfg-borrow-grace');
+    if (grace) {
+      if (grace.checked) scheduling.borrowTwoWaferGrace = true;
+      else delete scheduling.borrowTwoWaferGrace;
+    }
     if (A.state.data.importRequired) {
       var month = A.$('#cfg-month').value;
       if (!pendingUpload) throw new Error('请先选择 Excel 工作簿');
@@ -103,7 +112,8 @@
       scheduling[key] = A.$$('#cfg-table-' + key + ' tbody tr').map(function (tr) {
         var row = {};
         A.$$('[data-field]', tr).forEach(function (el) { var v = el.value.trim(); row[el.dataset.field] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(v) : el.type === 'datetime-local' ? iso(v) : v; });
-        if (key === 'borrow') { row.date = row.date || (row.start || '').slice(0, 10); delete row.generatedAt; }
+        if (key === 'borrow') { row.date = row.date || (row.start || '').slice(0, 10); delete row.generatedAt; if (!row.executed) delete row.executed; }
+        if (key === 'wip') ['pureStart', 'pureEnd', 'timePerWafer'].forEach(function (field) { if (!row[field]) delete row[field]; });
         return row;
       });
     });
@@ -186,7 +196,12 @@
         A.state.config.oracle = saved.oracle;
         A.$('#cfg-oracle-status').textContent = '配置已保存；接口预留，尚未连接数据库。';
       }
-      else if (id === 'cfg-excel') { cfg.scheduling = {cardSetupMinutes: cfg.scheduling.cardSetupMinutes || {}}; await save(cfg); }
+      else if (id === 'cfg-excel') {
+        var borrowGrace = cfg.scheduling.borrowTwoWaferGrace;
+        cfg.scheduling = {cardSetupMinutes: cfg.scheduling.cardSetupMinutes || {}};
+        if (borrowGrace) cfg.scheduling.borrowTwoWaferGrace = true;
+        await save(cfg);
+      }
       else if (id === 'cfg-save') await save(cfg);
       else {
         var preview = await request('api/preview', cfg), data = preview.data;
