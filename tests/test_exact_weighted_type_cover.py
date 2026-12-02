@@ -59,6 +59,36 @@ class WeightedTypeCoverTests(unittest.TestCase):
         self.assertIsNone(result['supportedTypeMasks'])
         self.assertNotIn('excludedTypeMasks', result)
 
+    def test_joint_tables_keep_dominated_and_equal_load_mask_tuples(self):
+        data = two_types()
+        for regions in (REGIONS, (('CP-A', 'CP-B'), ('CP-A', 'CP-B'))):
+            result = pareto_type_cover(data, regions, through=1, card_prep=False,
+                                       joint_limit=10, exact_type_introductions=1)
+            self.assertEqual(result['pureTypeIntroductionsLowerBound'], 1)
+            self.assertEqual(len(result['paretoRepresentatives']), 1)
+            self.assertEqual(result['jointRecipeOrder'], ['R1'])
+            self.assertEqual(result['jointTypeMasks'], [[1], [2]])
+            self.assertEqual(replay_type_cover(data, result), {'R1': [1, 2]})
+
+    def test_joint_table_never_shows_a_truncated_or_unproved_list(self):
+        too_small = pareto_type_cover(two_types(), REGIONS, through=1, card_prep=False, joint_limit=1)
+        self.assertEqual(too_small['jointStatus'], 'INCOMPLETE')
+        self.assertIsNone(too_small['jointTypeMasks'])
+        slack = pareto_type_cover(two_types(), REGIONS, through=2, card_prep=False,
+                                  joint_limit=10, exact_type_introductions=2)
+        self.assertEqual(slack['jointStatus'], 'UNPROVED_TYPE_SATURATION')
+        self.assertIsNone(slack['jointTypeMasks'])
+
+    def test_joint_table_excludes_incompatible_combinations_of_supported_masks(self):
+        data = data_for([('T', 'R1', 'CP-A;CP-B', 100), ('U', 'R2', 'CP-A;CP-B', 100)],
+                        machine_types=('CP-A', 'CP-B'),
+                        fixed=[(0, 'R0', BEFORE, AFTER, False), (1, 'R0', BEFORE, AFTER, False)])
+        result = pareto_type_cover(data, (('CP-A',), ('CP-B',)), through=2, card_prep=False,
+                                   type_capacity_upper_ms={'CP-A': 300 * MIN, 'CP-B': 300 * MIN},
+                                   joint_limit=10, exact_type_introductions=2)
+        self.assertEqual(result['supportedTypeMasks'], {'R1': [1, 2], 'R2': [1, 2]})
+        self.assertEqual(result['jointTypeMasks'], [[1, 2], [2, 1]])
+
 
 if __name__ == '__main__':
     unittest.main()

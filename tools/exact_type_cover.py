@@ -15,6 +15,8 @@ def main():
     parser.add_argument('--capacity-report', type=Path,
                         help='audited capacity JSON containing typeCapacityUpperMs, or a bare type-to-capacity table')
     parser.add_argument('--state-limit', type=int, default=16_384)
+    parser.add_argument('--joint-limit', type=int, help='also enumerate all compatible recipe mask tuples up to this limit')
+    parser.add_argument('--exact-type-introductions', type=int, help='require a replayed saturated pure type count')
     parser.add_argument('--no-recipe-prep', action='store_true')
     parser.add_argument('--no-card-prep', action='store_true')
     parser.add_argument('--replay', type=Path, help='previous certificate to recompute against the frozen input')
@@ -33,7 +35,8 @@ def main():
     data = payload.get('input', payload)
     capacity_claim = None
     if args.replay:
-        if args.region or args.through is not None or args.capacity_report or args.no_recipe_prep or args.no_card_prep:
+        if (args.region or args.through is not None or args.capacity_report or args.no_recipe_prep or args.no_card_prep
+                or args.joint_limit is not None or args.exact_type_introductions is not None):
             parser.error('A replay uses the recorded regions, capacity and preparation rules')
         source = read_json(args.replay)
         result = source.get('certificate', source)
@@ -47,7 +50,8 @@ def main():
         capacities = None if capacity_claim is None else capacity_claim.get('typeCapacityUpperMs', capacity_claim)
         result = pareto_type_cover(data, [region.split(',') for region in args.region], through=args.through,
                                    type_capacity_upper_ms=capacities, state_limit=args.state_limit,
-                                   recipe_prep=not args.no_recipe_prep, card_prep=not args.no_card_prep)
+                                   recipe_prep=not args.no_recipe_prep, card_prep=not args.no_card_prep,
+                                   joint_limit=args.joint_limit, exact_type_introductions=args.exact_type_introductions)
     if payload.get('inputSha256', result['inputSha256']) != result['inputSha256']:
         parser.error('Frozen wrapper input fingerprint differs from the reconstructed input')
     if capacity_claim and capacity_claim.get('inputSha256', result['inputSha256']) != result['inputSha256']:
@@ -62,11 +66,14 @@ def main():
     if result['status'] != 'COMPLETE':
         print('INCOMPLETE', result['reason'])
         return 2
+    summary = result['counts'].copy()
+    if 'jointStatus' in result:
+        summary.update(jointStatus=result['jointStatus'], jointProfiles=result.get('jointProfileCount'))
     if args.redacted_out:
         args.redacted_out.parent.mkdir(parents=True, exist_ok=True)
-        write_json(args.redacted_out, result['counts'])
-    print(result['counts'])
-    return 0
+        write_json(args.redacted_out, summary)
+    print(summary)
+    return 0 if result.get('jointStatus', 'COMPLETE') == 'COMPLETE' else 2
 
 
 if __name__ == '__main__':

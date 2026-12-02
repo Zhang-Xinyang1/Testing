@@ -82,11 +82,11 @@ def _recipe_menus(work, group_masks, region_masks, free, carried_types, carried_
             cards = 0
             for index in _indices(used):
                 cards |= membership.get((recipe, index), 0)
-            menus[recipe].append((used, extra, a, ac, cards))
+            menus[recipe].append((used, extra, a, ac, cards, new.bit_count()))
     return minimum, menus, considered
 
 
-def _component_variants(menus, cards, region_masks, capacity, remaining, limit):
+def _component_variants(menus, cards, region_masks, capacity, remaining, limit, pure_type=False):
     # A card component cannot span two convolution units. Connect its recipes first.
     links = defaultdict(set)
     for _, _, recipes in cards:
@@ -107,7 +107,8 @@ def _component_variants(menus, cards, region_masks, capacity, remaining, limit):
             raise _LimitExceeded('card component combinations')
         entries = []
         for picks in product(*pools):
-            extra = sum(pick[1] for pick in picks)
+            type_count = sum(pick[5] for pick in picks)
+            extra = type_count if pure_type else sum(pick[1] for pick in picks)
             if extra > remaining:
                 continue
             mounting = 0
@@ -118,7 +119,7 @@ def _component_variants(menus, cards, region_masks, capacity, remaining, limit):
             a = sum(pick[2] for pick in picks) + charges[0]
             ac = sum(pick[3] for pick in picks) + charges[1]
             if a <= capacity[0] and ac <= capacity[1]:
-                entries.append((extra, a, ac, tuple(pick[0] for pick in picks)))
+                entries.append((extra, a, ac, tuple(pick[0] for pick in picks), type_count))
         units.append((recipes, entries))
     return units
 
@@ -164,7 +165,7 @@ def _check_atoms(units, variants, left, right, budget, capacity, limit):
                 least_ac = min(least_ac, ac)
                 best.append(least_ac)
             queries.append((xs, best))
-        for (extra, a, ac, _), (_, _, _, masks) in zip(variants[i], entries):
+        for (extra, a, ac, _), (_, _, _, masks, _) in zip(variants[i], entries):
             xs, best = queries[budget-extra]
             j = bisect_right(xs, capacity[0]-a) - 1
             if j >= 0 and ac + best[j] <= capacity[1]:
@@ -173,17 +174,79 @@ def _check_atoms(units, variants, left, right, budget, capacity, limit):
     return supported
 
 
+def _verify_pure_type_saturation(menus, mounts, region_masks, capacity, through, state_limit):
+    if through == 0:
+        return True
+    maximum = through - 1
+    active = ((0, 0, 0, 0),)
+    for _, entries in _component_variants(menus, mounts, region_masks, capacity, maximum, state_limit, pure_type=True):
+        terms = tuple((used, a, ac, 0) for used, a, ac, _, _ in entries)
+        active = _combine(active, terms, maximum, capacity, state_limit)
+        if not active:
+            return True
+    return False
+
+
+def _joint_profiles(units, suffix, supported, budget, capacity, joint_limit, state_limit, exact_types):
+    """Enumerate actual local tuples, using suffix dominance only to test possible completion."""
+    components = []
+    for recipes, entries in units:
+        choices = [entry for entry in entries if all(mask in supported[recipe]
+                                                     for recipe, mask in zip(recipes, entry[3]))]
+        components.append(choices)
+    order = sorted(supported)
+    columns = {recipe: i for i, recipe in enumerate(order)}
+    positions = [tuple(columns[recipe] for recipe in recipes) for recipes, _ in units]
+    selected = [0] * len(order)
+    profiles = []
+    visited = 0
+    maximum_visits = max(state_limit * 4, joint_limit * 128)
+
+    def visit(index, used, a, ac, pure_types):
+        nonlocal visited
+        visited += 1
+        if visited > maximum_visits:
+            raise _LimitExceeded('joint type profile search nodes')
+        if exact_types is not None and pure_types > exact_types:
+            return
+        if not any(used + remaining <= budget and a + lower_a <= capacity[0] and ac + lower_ac <= capacity[1]
+                   for remaining, lower_a, lower_ac, _ in suffix[index]):
+            return
+        if index == len(components):
+            if exact_types is None or pure_types == exact_types:
+                if len(profiles) >= joint_limit:
+                    raise _LimitExceeded('joint type profile result rows')
+                profiles.append(tuple(selected))
+            return
+        for count, lower_a, lower_ac, masks, new_types in components[index]:
+            for position, mask in zip(positions[index], masks):
+                selected[position] = mask
+            visit(index+1, used+count, a+lower_a, ac+lower_ac, pure_types+new_types)
+
+    visit(0, 0, 0, 0, 0)
+    return dict(jointStatus='COMPLETE', jointRecipeOrder=order, jointTypeMasks=[list(row) for row in sorted(profiles)],
+                jointProfileCount=len(profiles), jointVisitedNodes=visited)
+
+
 def pareto_type_cover(data, regions, *, through, type_capacity_upper_ms=None, recipe_prep=True,
-                      card_prep=True, state_limit=16_384):
+                      card_prep=True, state_limit=16_384, joint_limit=None, exact_type_introductions=None):
     """Return the type masks surviving the two capacity rows at the given budget.
 
     A caller-supplied capacity is an assumption of this replay. By default,
     only provably fixed resource reservations are deducted. Supported masks
     preserve candidates for a full model. A representative of a Pareto state
     is never used to exclude another physical schedule with the same mask.
+    Request a joint enumeration to retain every compatible tuple of masks.
+    An exact type-introduction count is applied only after proving saturation
+    with the type count itself, independent of minimum machine touches.
     """
     if type(through) is not int or through < 0 or type(state_limit) is not int or state_limit < 1:
         raise ValueError('Nonnegative introduction threshold and positive state limit required')
+    if joint_limit is not None and (type(joint_limit) is not int or joint_limit < 1):
+        raise ValueError('A joint enumeration requires a positive row limit')
+    if exact_type_introductions is not None and (type(exact_type_introductions) is not int
+            or exact_type_introductions != through or joint_limit is None):
+        raise ValueError('An exact pure type count requires joint enumeration and the same threshold')
     data = normalize_platforms(data)
     data['wip'] = resolve_wip(data)
     start = parse_date(data['meta']['start'])
@@ -225,11 +288,13 @@ def pareto_type_cover(data, regions, *, through, type_capacity_upper_ms=None, re
     budget = through - base
     supported, witnessed = {}, []
     prefix_sizes, suffix_sizes = [], []
+    if joint_limit is not None:
+        result.update(jointLimit=joint_limit, exactTypeIntroductions=exact_type_introductions, jointTypeMasks=None)
     if budget >= 0:
         try:
             units = _component_variants(menus, mounts, region_masks, capacity, budget, state_limit)
             width = max((len(entries).bit_length() for _, entries in units), default=1)
-            variants = [tuple((extra, a, ac, (j+1) << (i*width)) for j, (extra, a, ac, _) in enumerate(entries))
+            variants = [tuple((extra, a, ac, (j+1) << (i*width)) for j, (extra, a, ac, _, _) in enumerate(entries))
                         for i, (_, entries) in enumerate(units)]
             zero = ((0, 0, 0, 0),)
             left, right = [zero], [zero] * (len(units)+1)
@@ -255,6 +320,21 @@ def pareto_type_cover(data, regions, *, through, type_capacity_upper_ms=None, re
             return result | dict(status='INCOMPLETE', reason=str(error), supportedTypeMasks=None)
     kept = {recipe: sorted(supported.get(recipe, ())) for recipe in considered}
     removed = {recipe: sorted(set(considered[recipe]) - set(masks)) for recipe,masks in kept.items()}
+    if joint_limit is not None:
+        try:
+            if not witnessed:
+                result.update(jointStatus='COMPLETE', jointRecipeOrder=sorted(kept), jointTypeMasks=[],
+                              jointProfileCount=0, jointVisitedNodes=0)
+            elif exact_type_introductions is not None and not _verify_pure_type_saturation(
+                    menus, mounts, region_masks, capacity, exact_type_introductions, state_limit):
+                result.update(jointStatus='UNPROVED_TYPE_SATURATION')
+            else:
+                result.update(_joint_profiles(units, right, supported, budget, capacity, joint_limit, state_limit,
+                                              exact_type_introductions))
+                if exact_type_introductions is not None:
+                    result['pureTypeIntroductionsLowerBound'] = exact_type_introductions
+        except _LimitExceeded as error:
+            result.update(jointStatus='INCOMPLETE', jointReason=str(error))
     return result | dict(status='COMPLETE', hasRelaxedCover=bool(witnessed), supportedTypeMasks=kept,
                          excludedTypeMasks=removed, paretoRepresentatives=witnessed,
                          counts=dict(recipes=len(considered), testedTypeMasks=sum(map(len, considered.values())),
@@ -269,7 +349,8 @@ def replay_type_cover(data, evidence):
     replay = pareto_type_cover(data, evidence['regions'], through=evidence['through'],
                                type_capacity_upper_ms=evidence['typeCapacityUpperMs'] if provided else None,
                                recipe_prep=evidence['recipePrep'], card_prep=evidence['cardPrep'],
-                               state_limit=evidence['stateLimit'])
+                               state_limit=evidence['stateLimit'], joint_limit=evidence.get('jointLimit'),
+                               exact_type_introductions=evidence.get('exactTypeIntroductions'))
     if replay['status'] != 'COMPLETE' or evidence != replay:
         raise ValueError('Two-region type-cover evidence does not match the complete replay')
     return replay['supportedTypeMasks']
