@@ -6,9 +6,6 @@ from itertools import combinations
 from math import ceil, gcd, isfinite
 from time import monotonic
 
-from ortools import __version__ as ortools_version
-from ortools.sat.python import cp_model
-
 from borrow_rules import nominal_window
 from changeovers import REFERENCE_MINUTES
 from input_rules import flow_product, resolve_wip, row_key
@@ -247,6 +244,8 @@ def _checkpoints(month, clock, lots, period_days):
 
 
 def _add_energy_rows(model, terms, resource_ids, fixed, mandatory, windows, multiplier):
+    from ortools.sat.python import cp_model
+
     active = 0
     for begin, end in windows:
         weighted = [(variable, load.in_window(begin, end)) for variable, load in terms]
@@ -266,6 +265,8 @@ def _add_energy_rows(model, terms, resource_ids, fixed, mandatory, windows, mult
 
 def _recipe_setup_rows(model, machines, cp_terms, recipe_terms, capacity, clock, plan_start):
     """Reserve inevitable recipe setup where the group lacks a free prior state."""
+    from ortools.sat.python import cp_model
+
     carried = defaultdict(set)
     unknown = defaultdict(int)
     for machine in machines:
@@ -307,6 +308,9 @@ def primary_wafer_bound(data, *, wall_seconds=30, workers=1, verified_incumbent=
     An independently verified incumbent may be supplied to search directly for
     one more wafer. An infeasible threshold rules out all better full plans.
     """
+    from ortools import __version__ as ortools_version
+    from ortools.sat.python import cp_model
+
     if not isfinite(wall_seconds) or wall_seconds <= 0 or workers < 1 or type(period_days) is not int or period_days < 1:
         raise ValueError('Positive wall time, worker count and integer checkpoint days are required')
     if verified_incumbent is not None and (type(verified_incumbent) is not int or verified_incumbent < 0):

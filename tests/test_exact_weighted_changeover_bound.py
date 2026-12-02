@@ -5,6 +5,17 @@ from exact_weighted_changeover_bound import weighted_changeover_certificate
 
 
 class WeightedChangeoverCertificateTests(unittest.TestCase):
+    def test_physical_machine_count_limits_the_pure_capacity_of_one_recipe(self):
+        data = data_for([('first', 'R1', 'CP-A', 15 * 60), ('second', 'R1', 'CP-A', 15 * 60)],
+                        machine_types=('CP-A', 'CP-A'),
+                        fixed=[(0, 'R0', BEFORE, AFTER, False), (1, 'R0', BEFORE, AFTER, False)])
+        regions = [(('CP-A',), 1)]
+        type_only = weighted_changeover_certificate(data, regions, through=2)
+        physical = weighted_changeover_certificate(data, regions, through=2, machine_capacity=True)
+        self.assertEqual(type_only['monthlyChangeoversLowerBound'], 1)
+        self.assertEqual(physical['monthlyChangeoversLowerBound'], 2)
+        self.assertFalse(physical['budgetComparisons'][-1]['excluded'])
+
     def test_shared_card_component_pays_first_mount_once_per_type(self):
         data = data_for([('first', 'R1', 'CP-A', 580), ('second', 'R2', 'CP-A', 580)],
                         fixed=[(0, 'R0', BEFORE, AFTER, False)])

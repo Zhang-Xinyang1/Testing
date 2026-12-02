@@ -259,11 +259,12 @@ def recalculate_changeover_bound(data, evidence):
             if method == METHOD:
                 source_path = WEIGHTED_CHANGEOVER_SOURCE
                 parameters = ("recipePrep", "cardPrep", "conservativeCalendar")
-                require(all(type(recorded.get(key)) is bool for key in parameters), "missing weighted bound settings")
+                require(all(type(recorded.get(key)) is bool for key in parameters)
+                        and type(recorded.get("machineCapacity", False)) is bool, "missing weighted bound settings")
                 regions = [(row["types"], row["weight"]) for row in recorded["regions"]]
                 result = weighted_changeover_certificate(data, regions, through=recorded["through"],
                     recipe_prep=recorded["recipePrep"], card_prep=recorded["cardPrep"],
-                    conservative=recorded["conservativeCalendar"])
+                    conservative=recorded["conservativeCalendar"], machine_capacity=recorded.get("machineCapacity", False))
                 report.update(method=method, regions=result["regions"],
                               finalBudgetComparison=result["budgetComparisons"][-1],
                               weightedCapacityUpperMs=result["weightedCapacityUpperMs"])

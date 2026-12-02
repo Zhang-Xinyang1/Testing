@@ -29,6 +29,7 @@ def main():
     parser.add_argument('--region', action='append', type=_region, required=True)
     parser.add_argument('--processing-only', action='store_true')
     parser.add_argument('--card-prep', action='store_true')
+    parser.add_argument('--machine-capacity', action='store_true')
     parser.add_argument('--conservative-calendar', action='store_true')
     args = parser.parse_args()
 
@@ -39,7 +40,8 @@ def main():
         payload = json.load(stream)
     result = weighted_changeover_certificate(payload.get('input', payload), args.region, through=args.through,
                                             recipe_prep=not args.processing_only, card_prep=args.card_prep,
-                                            conservative=args.conservative_calendar)
+                                            conservative=args.conservative_calendar,
+                                            machine_capacity=args.machine_capacity)
     if payload.get('inputSha256', result['inputSha256']) != result['inputSha256']:
         parser.error('Frozen wrapper fingerprint differs from its actual input')
     result['implementationSha256'] = sha256(SOURCE.read_bytes()).hexdigest()
