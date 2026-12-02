@@ -71,3 +71,13 @@ class TestProofQueue(unittest.TestCase):
             self.assertEqual(op['start'] < decision['timestampMs'], positive)
             values.append(result['rank'])
         self.assertEqual(max(values), reference['rank'])
+        refined = solve_exact(fixture, wall_seconds=8, all_monthly=True, cp_encoding='lazy',
+                              record_model_digest=True)
+        self.assertEqual(refined['rank'], reference['rank'])
+        self.assertTrue(refined['optimal'])
+        self.assertTrue(all(row['relaxationRounds'][-1]['missingArcs'] == 0 for row in refined['stages']))
+        self.assertTrue(all(len(row['modelProtoSha256']) == 64 for row in refined['stages']))
+        challenge = solve_exact(fixture, wall_seconds=8, hint=refined['schedule'], all_monthly=True,
+                                strict_improve='monthlyChangeovers', cp_encoding='lazy')
+        self.assertEqual(challenge['stages'][0]['status'], 'INFEASIBLE')
+        self.assertIsNone(challenge['schedule'])

@@ -161,7 +161,8 @@ def _run_guarded(command, log, limit_bytes):
 def classify(result, path, settings):
     if (result.get('mode') != 'full' or result.get('proofPartition') != path
             or result.get('allMonthly') != settings['allMonthly']
-            or result.get('modelTimeQuantumUs') != settings['timeQuantumUs']):
+            or result.get('modelTimeQuantumUs') != settings['timeQuantumUs']
+            or result.get('cpEncoding', 'explicit') != settings.get('cpEncoding', 'explicit')):
         return None
     challenge = result.get('strictImprovement')
     expected = settings['objective'] or 'completedWafers'
@@ -197,13 +198,15 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
         attempt = uuid4().hex
         output = directory / 'attempts' / attempt
         output.mkdir(parents=True)
-        predicates, result_path, log = (output / name for name in ('partition.json', 'result.json.gz', 'solver.log'))
+        predicates, result_path, log, events = (output / name for name in (
+            'partition.json', 'result.json.gz', 'solver.log', 'events.jsonl'))
         atomic_json(predicates, path)
         command = [sys.executable, '-B', str(ROOT / 'tools/exact_schedule.py'), settings['input']['path'],
                    '--out', str(result_path), '--mode', 'full', '--wall-seconds', str(wall_seconds),
                    '--workers', '1', '--time-quantum-us', str(settings['timeQuantumUs']),
                    '--capacity-cuts', settings['capacityCuts'], '--proof-partition', str(predicates),
-                   '--record-model-digest']
+                   '--cp-encoding', settings.get('cpEncoding', 'explicit'), '--record-model-digest',
+                   '--progress-jsonl', str(events)]
         for item in ('options', 'hint'):
             if settings[item]:
                 command.extend(('--' + item, settings[item]['path']))
@@ -216,6 +219,8 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
         atomic_json(output / 'request.json', detail)
         returncode, peak, stopped = _run_guarded(command, log, int(private_gib * 1024**3))
         detail.update(returnCode=returncode, peakPrivateBytes=peak, stoppedForMemory=stopped, logSha256=digest(log))
+        if events.is_file():
+            detail['eventsSha256'] = digest(events)
         outcome = None
         if not stopped and returncode in (0, 2) and result_path.is_file():
             with gzip.open(result_path, 'rt', encoding='utf-8') as stream:
@@ -244,6 +249,7 @@ def main():
     creation.add_argument('--all-monthly', action='store_true')
     creation.add_argument('--time-quantum-us', type=int, required=True)
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
+    creation.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='explicit')
     division = commands.add_parser('split')
     division.add_argument('node')
     division.add_argument('--decision', type=Path, required=True)
@@ -261,9 +267,11 @@ def main():
             parser.error('specify all-monthly or a strict objective with an incumbent')
         if args.time_quantum_us <= 0:
             parser.error('the fixed time quantum must be positive')
+        if args.cp_encoding == 'lazy' and args.capacity_cuts != 'none':
+            parser.error('lazy CP encoding requires --capacity-cuts none')
         settings = dict(input=identity(args.input), options=identity(args.options), hint=identity(args.hint),
                         objective=args.objective, allMonthly=args.all_monthly, timeQuantumUs=args.time_quantum_us,
-                        capacityCuts=args.capacity_cuts, code=source_identity())
+                        capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding, code=source_identity())
         queue.mkdir(parents=True)
     elif not (queue / 'queue.sqlite3').is_file():
         parser.error('the requested proof queue does not exist')

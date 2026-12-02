@@ -57,8 +57,11 @@ def main():
     parser.add_argument('--proof-partition', type=Path, help='JSON complementary decision path for a proof leaf')
     parser.add_argument('--record-model-digest', action='store_true',
                         help='hash the actual CP-SAT proto before each objective solve')
+    parser.add_argument('--progress-jsonl', type=Path, help='write one JSON event per model or solve milestone')
     parser.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none',
                         help='redundant CP capacity constraints for full monthly completion')
+    parser.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='explicit',
+                        help='build all CP predecessor links or materialize them during full proof search')
     parser.add_argument('--cp-order-template', type=Path,
                         help='optional JSON rows of lotKey, opIndex and proposed machine, card or order marker')
     parser.add_argument('--neighborhood-size', type=int, default=6)
@@ -95,6 +98,10 @@ def main():
         parser.error('the selected restriction mode requires an incumbent source')
     if args.out.exists():
         parser.error('--out already exists')
+    if args.progress_jsonl and args.progress_jsonl.exists():
+        parser.error('--progress-jsonl already exists')
+    if args.progress_jsonl:
+        args.progress_jsonl.parent.mkdir(parents=True, exist_ok=True)
     group = None
     if args.group_neighborhood:
         bottleneck, bridge, relief = args.group_chain or ('CP-A', 'CP-C', 'CP-B')
@@ -144,6 +151,11 @@ def main():
     partition = _read(args.proof_partition) if args.proof_partition else []
     prepared = monotonic()
     remaining = args.wall_seconds - (prepared - started)
+
+    def progress(event):
+        with args.progress_jsonl.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(dict(event, elapsedSeconds=monotonic() - started)) + '\n')
+
     if remaining > 0:
         response = solve_exact(data, options, wall_seconds=remaining, workers=args.workers,
                                hint=hint, mode=args.mode, neighborhood_size=args.neighborhood_size,
@@ -156,7 +168,8 @@ def main():
                                all_monthly=args.all_monthly,
                                neighborhood_fill_on_time=args.neighborhood_fill_on_time,
                                cp_order_template=template, partition=partition,
-                               capacity_cut_mode=args.capacity_cuts, record_model_digest=args.record_model_digest)
+                               capacity_cut_mode=args.capacity_cuts, record_model_digest=args.record_model_digest,
+                               cp_encoding=args.cp_encoding, progress=progress if args.progress_jsonl else None)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')

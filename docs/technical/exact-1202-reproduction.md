@@ -41,6 +41,8 @@ python tools/exact_proof_queue.py --queue $proofDir status
 
 `--capacity-cuts` 可选 `processing` 或 `setup`，在完整全月模型中追加工作量约束。默认省略这些冗余行，以降低内存占用。
 
+`--cp-encoding lazy` 可用于完整全月或严格改进检验。它保留机台、卡、真实占用区间、所有日历和 BAKE，并按各轮候选所选的 CP 前驱补充约束。只有全部选中前驱已按原规则链接的解才可导出排程。中间主模型是松弛域，松弛域不可行可以排除同范围内的原问题。逐轮状态和模型摘要在阶段记录中保留，`--progress-jsonl` 可以在结果文件产生前持续写出事件。
+
 `--all-monthly` 要求全部可计分 Lot 在严格月界前完工，并按路线后缀工时反推每道工序的最晚时刻。若独立复算确认达到了绝对可计分片数，主目标的可行值和上界相等。邻域的 `--neighborhood-flexible-calendar` 可放开生产允许移动的 PM 和借机，`--neighborhood-fill-on-time` 可在晚交 Lot 数不够时纳入月界前的候选 Lot。未发现可行表时，仍按实际模型和时基区分受限不可行与限时未知。
 
 固定顺序模式可在 `--hint` 之外用 `--cp-order-template` 传入候选 CP 次序。输入是带 `lotKey`、`opIndex` 和可选 `machine`、`card`、数值 `start` 的记录列表。给定的 `start` 用来表示同机次序，实际开工及占用仍由模型求解。提供模板的实验界限于该顺序。

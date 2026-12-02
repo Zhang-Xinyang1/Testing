@@ -18,6 +18,7 @@ from exact_calendar import add_flexible_calendars
 from exact_capacity_cuts import add_cp_capacity_cuts
 from exact_cp_resources import add_cp_resources
 from exact_group_neighborhood import directional_group_neighborhood
+from exact_lazy_cp import add_lazy_cp_resources
 from exact_neighborhood import group_retiming_operations, neighborhood_operations
 from exact_partition import add_partition_constraints
 from exact_route_bounds import derive_monthly_route_bounds
@@ -544,18 +545,23 @@ def _render(ctx, routes, cp, bake, solver, grid, phases, elapsed, grace, calenda
 
 
 class _FirstSolution(cp_model.CpSolverSolutionCallback):
-    def __init__(self, name, progress):
+    def __init__(self, name, progress, lazy_cp=None, stop_at_valid=False):
         super().__init__()
         self.name = name
         self.progress = progress
         self.first_wall = None
+        self.lazy_cp = lazy_cp
+        self.stop_at_valid = stop_at_valid
 
     def on_solution_callback(self):
         if self.first_wall is None:
             self.first_wall = self.wall_time
             if self.progress is not None:
-                self.progress(dict(event='first-feasible', objective=self.name,
+                self.progress(dict(event=('first-relaxation-solution' if self.lazy_cp else 'first-feasible'),
+                                   objective=self.name,
                                    solverWallSeconds=self.first_wall))
+        if self.lazy_cp is not None and (self.stop_at_valid or self.lazy_cp.missing_arcs(self)):
+            self.stop_search()
 
 
 class _ScheduleModel(cp_model.CpModel):
@@ -572,11 +578,41 @@ class _ScheduleModel(cp_model.CpModel):
         self.hint_seconds += monotonic() - started
 
 
+def _add_solution_hint(model, solver):
+    model.clear_hints()
+    for index, value in enumerate(solver.response_proto.solution):
+        model.add_hint(model.get_int_var_from_proto_index(index), value)
+
+
+def _solve_lazy_stage(model, solver, name, lazy_cp, progress, record_model_digest, stop_at_valid):
+    deadline = monotonic() + solver.parameters.max_time_in_seconds
+    rounds = []
+    while True:
+        round_budget = max(0.001, deadline - monotonic())
+        solver.parameters.max_time_in_seconds = round_budget
+        witness = _FirstSolution(name, progress, lazy_cp, stop_at_valid)
+        model_digest = (sha256(model.proto.SerializeToString(deterministic=True)).hexdigest()
+                        if record_model_digest else None)
+        status = solver.solve(model, witness)
+        missing = (lazy_cp.missing_arcs(solver) if status in (cp_model.OPTIMAL, cp_model.FEASIBLE) else [])
+        result = dict(status=solver.status_name(status), wallSeconds=solver.wall_time, branches=solver.num_branches,
+                      missingArcs=len(missing), linkedArcs=lazy_cp.linked_arcs, modelProtoSha256=model_digest)
+        rounds.append(result)
+        if progress is not None:
+            progress(dict(result, event='relaxation-round', objective=name, round=len(rounds)))
+        if not missing:
+            return status, witness, rounds
+        if monotonic() >= deadline:
+            return cp_model.UNKNOWN, witness, rounds
+        lazy_cp.refine(solver)
+        _add_solution_hint(model, solver)
+
+
 def _solution_stages(model, objectives, deadline, workers, seed, progress, scope,
-                     primary_upper, lightly_preprocess, challenge, all_monthly, record_model_digest):
+                     primary_upper, lightly_preprocess, challenge, all_monthly, record_model_digest, lazy_cp):
     first_index = OBJECTIVES.index(challenge) if challenge else 0
     stages, best, proven_prefix = [], None, first_index == 0
-    if lightly_preprocess and not challenge and not all_monthly:
+    if lightly_preprocess and not challenge and not all_monthly and lazy_cp is None:
         model.maximize(objectives[0])
         available = deadline - monotonic()
         if available > 3:
@@ -609,7 +645,7 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
         else:
             model.minimize(expression)
         model_digest = None
-        if record_model_digest:
+        if record_model_digest and lazy_cp is None:
             model_digest = sha256(model.proto.SerializeToString(deterministic=True)).hexdigest()
             available = deadline - monotonic()
             if available <= 0:
@@ -625,20 +661,32 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             # Give CP-SAT a repair attempt before unrestricted search.
             solver.parameters.repair_hint = True
             solver.parameters.hint_conflict_limit = 5000
-        if lightly_preprocess:
+        if lightly_preprocess and lazy_cp is None:
             # Avoid expanding the large predecessor-domain arrays during
             # presolve before CP-SAT has a chance to register the warm start.
             solver.parameters.cp_model_presolve = False
             solver.parameters.symmetry_level = 0
             solver.parameters.linearization_level = 0
         started = monotonic()
-        witness = _FirstSolution(name, progress)
-        status = solver.solve(model, witness)
+        stage_budget = solver.parameters.max_time_in_seconds
+        rounds = None
+        if lazy_cp is None:
+            witness = _FirstSolution(name, progress)
+            status = solver.solve(model, witness)
+        else:
+            status, witness, rounds = _solve_lazy_stage(model, solver, name, lazy_cp, progress,
+                                                        record_model_digest, name == challenge)
+            model_digest = rounds[-1]['modelProtoSha256']
         row = dict(objective=name, status=solver.status_name(status), wallSeconds=monotonic()-started,
-                   solverWallSeconds=solver.wall_time, budgetSeconds=solver.parameters.max_time_in_seconds,
+                   solverWallSeconds=(solver.wall_time if rounds is None else sum(r['wallSeconds'] for r in rounds)),
+                   budgetSeconds=stage_budget,
                    branches=solver.num_branches, previousObjectivesProven=proven_prefix,
-                   boundScope=scope, firstFeasibleSeconds=witness.first_wall,
-                   solverPresolve=not lightly_preprocess, solutionInfo=solver.solution_info())
+                   boundScope=scope, firstFeasibleSeconds=(witness.first_wall if rounds is None else None),
+                   solverPresolve=solver.parameters.cp_model_presolve, solutionInfo=solver.solution_info())
+        if rounds is not None:
+            row.update(relaxationRounds=rounds, linkedCpArcs=lazy_cp.linked_arcs)
+            if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                row['firstFeasibleSeconds'] = row['wallSeconds']
         if solver.parameters.repair_hint:
             row['hintRepairConflicts'] = solver.parameters.hint_conflict_limit
         if model_digest is not None:
@@ -654,9 +702,7 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             row.update(value=achieved, bound=bound)
             model.add(expression == achieved)
             proven_prefix = proven_prefix and status == cp_model.OPTIMAL
-            model.clear_hints()
-            for var_index, var_value in enumerate(solver.response_proto.solution):
-                model.add_hint(model.get_int_var_from_proto_index(var_index), var_value)
+            _add_solution_hint(model, solver)
         elif status == cp_model.UNKNOWN:
             # The CP-SAT UNKNOWN response can contain the default bound 0
             # without having initialized the search. Expose no bound then.
@@ -727,7 +773,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 time_quantum_us=None, group_neighborhood=None,
                 neighborhood_flexible_calendar=False, all_monthly=False,
                 neighborhood_fill_on_time=False, cp_order_template=None,
-                partition=(), capacity_cut_mode='none', record_model_digest=False):
+                partition=(), capacity_cut_mode='none', record_model_digest=False, cp_encoding='explicit'):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -744,6 +790,9 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('证明分支只适用于全量完工或严格改进的完整模型')
     if capacity_cut_mode not in ('none', 'processing', 'setup'):
         raise ValueError('无效的机群工作量约束选项')
+    if cp_encoding not in ('explicit', 'lazy') or (cp_encoding == 'lazy' and (
+            mode != 'full' or not (all_monthly or strict_improve) or capacity_cut_mode != 'none')):
+        raise ValueError('按需加载 CP 前驱适用于无冗余工作量行的完整全月或严格改进模型')
     if (neighborhood_window_hours is not None or group_neighborhood is not None
             or neighborhood_flexible_calendar or neighborhood_fill_on_time) and mode != 'neighborhood':
         raise ValueError('工序时间窗和机群改派只适用于精确邻域')
@@ -827,11 +876,17 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         calendar_intervals, grace = _incumbent_borrow_intervals(
             ctx, model, routes, grid, hint if restricted else None)
     case_seconds = monotonic() - started
-    cp = add_cp_resources(model, cp_ops, ctx['machines'], data, grid.at, grid.duration,
-                          grid.at(ctx['monthEnd']), hint=resource_hint,
-                          lock_incumbent_assignments=fixed,
-                          lock_incumbent_order=fixed_order,
-                          calendar_intervals=calendar_intervals, movable_keys=cp_movable)
+    lazy_cp = None
+    if cp_encoding == 'lazy':
+        cp = lazy_cp = add_lazy_cp_resources(
+            model, cp_ops, ctx['machines'], data, grid.at, grid.duration, grid.at(ctx['monthEnd']),
+            hint=resource_hint, calendar_intervals=calendar_intervals, lazy_uniqueness=True)
+    else:
+        cp = add_cp_resources(model, cp_ops, ctx['machines'], data, grid.at, grid.duration,
+                              grid.at(ctx['monthEnd']), hint=resource_hint,
+                              lock_incumbent_assignments=fixed,
+                              lock_incumbent_order=fixed_order,
+                              calendar_intervals=calendar_intervals, movable_keys=cp_movable)
     if calendar is not None:
         calendar.bind_cp(cp)
     add_partition_constraints(model, partition, routes, monthly, cp, grid)
@@ -921,7 +976,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     solver, stages = _solution_stages(model, objectives, deadline, workers,
                                      int(options.get('seed', 0)), progress, scope, primary_upper,
                                      hint is not None and not restricted and len(cp_ops) >= 256,
-                                     strict_improve, all_monthly, record_model_digest)
+                                     strict_improve, all_monthly, record_model_digest, lazy_cp)
     schedule, rank = None, None
     render_started = monotonic()
     if solver is not None:
@@ -966,6 +1021,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 requiredMonthlyLots=list(required_monthly_lots),
                 allMonthly=all_monthly,
                 proofPartition=list(partition),
+                cpEncoding=cp_encoding,
                 routeWindowOperations=len(route_bounds.timing_windows) if route_bounds is not None else 0,
                 routeInfeasibleLots=len(route_bounds.infeasible_lots) if route_bounds is not None else 0,
                 capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
