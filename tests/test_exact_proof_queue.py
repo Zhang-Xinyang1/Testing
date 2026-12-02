@@ -46,6 +46,39 @@ class TestProofQueue(unittest.TestCase):
         self.assertIsNone(classify(dict(result, stages=[dict(objective='monthlyChangeovers', status='UNKNOWN')]),
                                    path, self.settings))
 
+    def test_recipe_type_split_preserves_lot_symmetry_and_covers_both_outcomes(self):
+        decision = dict(kind='recipe-type-used', recipe='R1', machineType='CP-B')
+        with self.assertRaisesRegex(ValueError, 'monthly type-cover'):
+            split(self.db, 'root', decision)
+        settings = dict(self.settings, lotSymmetry=True, monthlyTypeCoverRegions=[['CP-A'], ['CP-B']])
+        self.db.execute('UPDATE settings SET value = ?', (json.dumps(settings),))
+        self.db.commit()
+        split(self.db, 'root', decision)
+        self.assertEqual([leaf['path'] for leaf in show(self.db)['leaves']], [
+            [dict(decision=decision, positive=False)], [dict(decision=decision, positive=True)]])
+
+    def test_full_type_leaf_solves_under_its_own_branch(self):
+        from test_exact_scheduler import ortools
+
+        if ortools is None:
+            self.skipTest('install requirements-exact.txt to exercise the CP-SAT partition model')
+        from exact_scheduler import solve_exact
+        from test_exact_weighted_type_cover import REGIONS, two_types
+
+        decision = dict(kind='recipe-type-used', recipe='R1', machineType='CP-B')
+        for positive, expected in ((False, 'M0'), (True, 'M1')):
+            with self.subTest(positive=positive):
+                data = two_types()
+                for row in data['lots']:
+                    row.extend(['W1', '2026-09-01', '2026-09-01', 1])
+                result = solve_exact(data, wall_seconds=5, all_monthly=True, monthly_changeover_cap=1,
+                                     monthly_type_regions=REGIONS, lot_symmetry=True, compact_cards=True,
+                                     partition=[dict(decision=decision, positive=positive)])
+                self.assertEqual(result['monthlyTypeCover']['jointProfilesBeforePartition'], 2)
+                self.assertEqual(result['monthlyTypeCover']['jointProfiles'], 1)
+                self.assertEqual(result['stages'][0]['status'], 'OPTIMAL')
+                self.assertEqual(result['schedule']['cpTasks'][0]['machine'], expected)
+
     def test_prefix_proof_results_are_bound_to_their_cover_and_witnesses_need_replay(self):
         path = [dict(decision=dict(kind='lot-in-month', lotKey='DEMO'), positive=True)]
         settings = dict(self.settings, modelDomain='prefix', allMonthly=False, prefixMonthlyWindows=True,

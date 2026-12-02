@@ -25,7 +25,7 @@ from exact_group_neighborhood import directional_group_neighborhood
 from exact_lazy_cp import add_lazy_cp_resources
 from exact_lot_symmetry import add_lot_ordering, canonical_lot_hint, equivalent_lot_classes
 from exact_neighborhood import group_retiming_operations, neighborhood_operations, parse_neighborhood_selection
-from exact_partition import add_partition_constraints, cp_machine_domains, parse_branch
+from exact_partition import TYPE_BRANCH, add_partition_constraints, cp_machine_domains, parse_branch
 from exact_route_bounds import derive_monthly_route_bounds
 from input_rules import flow_product, resolve_wip, row_key
 from optimizer import overall_objective
@@ -912,9 +912,13 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('模板后缀起点须为活动日历固定顺序模式下的有限时刻')
     if partition and (mode != 'full' or not (all_monthly or strict_improve)):
         raise ValueError('证明分支只适用于全量完工或严格改进的完整模型')
-    if lot_symmetry and (mode != 'full' or partition or required_monthly_lots or resource_order_template is not None):
-        raise ValueError('同类 Lot 次序只适用于没有指定 Lot 或身份分支的完整根模型')
     partition_choices = [parse_branch(branch) for branch in partition]
+    type_decisions = [(decision, positive) for decision, positive in partition_choices if decision['kind'] == TYPE_BRANCH]
+    if type_decisions and not monthly_type_regions:
+        raise ValueError('配方机型证明分支需要完整的联合机型筛选')
+    if lot_symmetry and (mode != 'full' or len(type_decisions) != len(partition_choices)
+                         or required_monthly_lots or resource_order_template is not None):
+        raise ValueError('同类 Lot 次序只适用于没有指定 Lot 或身份分支的完整根模型')
     if capacity_cut_mode not in ('none', 'processing', 'setup'):
         raise ValueError('无效的机群工作量约束选项')
     if cp_encoding not in ('explicit', 'lazy', 'sorted') or (cp_encoding == 'lazy' and (
@@ -1095,11 +1099,14 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     type_cover, cover, installed = None, None, None
     domains = cp_machine_domains(partition_choices, (m['id'] for m in ctx['machines'])) if cp_encoding == 'lazy' else {}
     if monthly_type_regions:
-        from exact_type_profile import add_monthly_type_profiles, machines_for_type_profiles, replay_full_delivery_type_cover
+        from exact_type_profile import (add_monthly_type_profiles, machines_for_type_profiles,
+                                        partition_type_cover, replay_full_delivery_type_cover)
 
         cover, installed = replay_full_delivery_type_cover(data, ctx['machines'], monthly_changeover_cap, monthly_type_regions)
+        cover = partition_type_cover(cover, type_decisions)
         type_cover = {'status': cover['status'], 'capacityMs': cover['regionCapacityUpperMs'],
-                      'baseIntroductions': cover['baseIntroductions'], 'jointStatus': cover.get('jointStatus')}
+                      'baseIntroductions': cover['baseIntroductions'], 'jointStatus': cover.get('jointStatus'),
+                      'jointProfilesBeforePartition': cover.get('partitionJointProfilesBefore')}
         if cover['status'] == 'COMPLETE':
             type_cover.update(cover['counts'])
             if not cover['hasRelaxedCover']:
@@ -1201,10 +1208,13 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         strict_target = limits[tier] + (1 if tier == 0 else -1)
         model.add(objectives[tier] >= strict_target if tier == 0 else objectives[tier] <= strict_target)
     if installed is not None:
+        from exact_type_flowshop import add_saturated_flowshop_bounds, saturated_flowshop_bounds
         from exact_type_hulls import add_saturated_recipe_hulls
 
         hull_started, old_hint_seconds = monotonic(), model.hint_seconds
         type_cover['saturatedHulls'] = add_saturated_recipe_hulls(model, cp, cp_ops, ctx['machines'], installed)
+        type_cover['saturatedFlowshop'] = add_saturated_flowshop_bounds(
+            model, routes, saturated_flowshop_bounds(ctx, installed, grid.duration))
         modeling_seconds += monotonic() - hull_started - (model.hint_seconds - old_hint_seconds)
     solve_started = monotonic()
     hint_seconds = solve_started - started - modeling_seconds

@@ -56,6 +56,24 @@ def machines_for_type_profiles(operations, machines, type_order, supported, inst
     return {(op.lot_key, op.op_index): by_recipe[op.recipe] for op in operations}
 
 
+def partition_type_cover(cover, decisions):
+    """Take the intersection with complementary predicates on used CP types."""
+    if not decisions:
+        return cover
+    if cover.get('jointStatus') != 'COMPLETE':
+        raise ValueError('Recipe-type proof branches require a complete joint cover replay')
+    recipes, kinds = cover['jointRecipeOrder'], cover['typeOrder']
+    if any(item['recipe'] not in recipes or item['machineType'] not in kinds for item, _ in decisions):
+        raise ValueError('Unknown recipe or CP type in proof branch')
+    conditions = [(recipes.index(item['recipe']), 1 << kinds.index(item['machineType']), positive)
+                  for item, positive in decisions]
+    rows = [row for row in cover['jointTypeMasks']
+            if all(bool(row[index] & bit) == positive for index, bit, positive in conditions)]
+    supported = {recipe: sorted({row[index] for row in rows}) for index, recipe in enumerate(recipes)}
+    return dict(cover, hasRelaxedCover=bool(rows), supportedTypeMasks=supported, jointTypeMasks=rows,
+                partitionJointProfilesBefore=len(cover['jointTypeMasks']), jointProfileCount=len(rows))
+
+
 def add_monthly_type_profiles(model, cp, operations, machines, type_order, supported,
                               installed=None, introduction_cap=None, joint=None):
     """Restrict the set of production types, independent of machine order."""

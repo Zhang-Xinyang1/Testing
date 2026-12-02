@@ -18,7 +18,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 
-from exact_partition import validate_decision
+from exact_partition import TYPE_BRANCH, validate_decision
 
 
 OBJECTIVES = ('completedWafers', 'monthlyChangeovers', 'wholeChangeovers', 'lastLot', 'occupiedThrough')
@@ -104,7 +104,9 @@ def split(db, node, decision):
     with db:
         db.execute('BEGIN IMMEDIATE')
         settings = decode(db.execute('SELECT value FROM settings').fetchone()[0])
-        if settings.get('lotSymmetry'):
+        if decision['kind'] == TYPE_BRANCH and not settings.get('monthlyTypeCoverRegions'):
+            raise ValueError('A recipe-type branch requires a full monthly type-cover queue')
+        if settings.get('lotSymmetry') and decision['kind'] != TYPE_BRANCH:
             raise ValueError('A lot symmetry root cannot be split by a Lot identity; start a separate queue')
         if settings.get('modelDomain') == 'prefix' and decision['kind'] != 'lot-in-month':
             raise ValueError('A month-prefix queue may only split by a Lot month indicator')

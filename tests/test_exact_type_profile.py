@@ -6,7 +6,7 @@ import unittest
 from ortools.sat.python import cp_model
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
-from exact_type_profile import add_monthly_type_profiles, machines_for_type_profiles
+from exact_type_profile import add_monthly_type_profiles, machines_for_type_profiles, partition_type_cover
 
 
 class ExactTypeProfileTests(unittest.TestCase):
@@ -70,3 +70,16 @@ class ExactTypeProfileTests(unittest.TestCase):
         self.assertNotEqual(solver.value(owners['R']), solver.value(owners['S']))
         model.add(owners['R'] == owners['S'])
         self.assertEqual(solver.solve(model), cp_model.INFEASIBLE)
+
+    def test_proof_type_branches_partition_every_complete_joint_profile(self):
+        cover = dict(jointStatus='COMPLETE', jointRecipeOrder=['R', 'S'], typeOrder=['A', 'C'],
+                     jointTypeMasks=[[1, 2], [2, 1], [3, 2]], hasRelaxedCover=True)
+        decision = dict(kind='recipe-type-used', recipe='R', machineType='C')
+        absent = partition_type_cover(cover, [(decision, False)])
+        present = partition_type_cover(cover, [(decision, True)])
+        self.assertEqual(absent['jointTypeMasks'], [[1, 2]])
+        self.assertEqual(present['jointTypeMasks'], [[2, 1], [3, 2]])
+        self.assertEqual(present['supportedTypeMasks'], {'R': [2, 3], 'S': [1, 2]})
+        self.assertEqual(absent['jointTypeMasks'] + present['jointTypeMasks'], cover['jointTypeMasks'])
+        with self.assertRaisesRegex(ValueError, 'complete joint cover'):
+            partition_type_cover(dict(cover, jointStatus='INCOMPLETE'), [(decision, False)])

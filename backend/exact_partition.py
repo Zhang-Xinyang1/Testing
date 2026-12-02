@@ -4,11 +4,20 @@ from math import isfinite
 from numbers import Real
 
 
+TYPE_BRANCH = 'recipe-type-used'
+
+
 def validate_decision(decision):
     if not isinstance(decision, dict):
         raise ValueError('Invalid proof partition predicate')
     common = {'kind', 'lotKey'}
     kind = decision.get('kind')
+    if kind == TYPE_BRANCH:
+        names = ('recipe', 'machineType')
+        if set(decision) != {'kind', *names} or any(not isinstance(decision[name], str) or not decision[name]
+                                                    for name in names):
+            raise ValueError('A recipe-type predicate requires a recipe and CP type')
+        return
     if kind == 'lot-in-month':
         fields = common
     elif kind == 'cp-start-before':
@@ -64,6 +73,8 @@ def cp_machine_domains(prefix, machine_ids):
 
 def add_partition_constraints(model, prefix, routes, monthly, cp, grid):
     for decision, positive in prefix:
+        if decision['kind'] == TYPE_BRANCH:
+            continue  # Applied to the verified joint type table before CP construction.
         key, kind = decision['lotKey'], decision['kind']
         if key not in monthly:
             raise ValueError('A proof partition predicate refers to an unknown scoreable Lot')
