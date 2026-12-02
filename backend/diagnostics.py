@@ -195,7 +195,7 @@ def inspect_run(body):
     borrow_inputs = {f'BR-{i:02d}': row for i, row in enumerate(data.get('borrow', ()), 1)}
     cp_by_key = {(task.get('lotKey'), task.get('opIndex')): task for task in tasks}
     source_lots = observed_lots(data)
-    wip_by_key = {task['lotKey']: task for task in wip}
+    wip_by_key = {task['lotKey']: task for task in wip if task.get('lotKey')}
     borrow_rows = result.get('borrows', [])
     observed_ids = Counter(row['id'] for row in borrow_rows)
     for key, source in borrow_inputs.items():
