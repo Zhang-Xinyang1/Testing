@@ -1,0 +1,346 @@
+{
+  "inputSha256": "d2cf8e3f453f5286824dc05de26c09cef39a86b51f4eaaa4370121b3c607df04",
+  "compressedInputSha256": "fb3e00cf98063bc35078aec2abc77c5bc7f9fb45a5db5a2b86847246f879327e",
+  "fullDeliveryWafers": 10381,
+  "maximumNewRecipeTypesTested": 62,
+  "adequateCapacityHours": {
+    "A": 5903,
+    "C": 5962
+  },
+  "resourceWeights": {
+    "A": 100,
+    "B": 0,
+    "C": 35
+  },
+  "recipeSetupMinutes": 120,
+  "cardSetupMinutes": 120,
+  "cardComponents": [
+    [
+      {
+        "recipe": "CP-R01",
+        "initialTypes": "A",
+        "processingMinutes": {
+          "A": 13920,
+          "AC": 3802,
+          "BC": 12110
+        }
+      },
+      {
+        "recipe": "CP-R02",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 17645,
+          "AC": 3783,
+          "BC": 7200
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R03",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 22933,
+          "AC": 6508,
+          "BC": 7898
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R04",
+        "initialTypes": "B",
+        "processingMinutes": {
+          "A": 24420,
+          "AC": 9941,
+          "BC": 0
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R05",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 15129,
+          "AC": 5632,
+          "BC": 4360
+        }
+      },
+      {
+        "recipe": "CP-R06",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 3257,
+          "AC": 5465,
+          "BC": 17856
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R07",
+        "initialTypes": "AC",
+        "processingMinutes": {
+          "A": 12592,
+          "AC": 9955,
+          "BC": 7011
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R08",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 8316,
+          "AC": 4700,
+          "BC": 11162
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R09",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 16763,
+          "AC": 4932,
+          "BC": 864
+        }
+      },
+      {
+        "recipe": "CP-R10",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 12027,
+          "AC": 16576,
+          "BC": 2217
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R11",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 7767,
+          "AC": 8972,
+          "BC": 5136
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R12",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 7074,
+          "AC": 12562,
+          "BC": 4644
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R13",
+        "initialTypes": "B",
+        "processingMinutes": {
+          "A": 10031,
+          "AC": 4260,
+          "BC": 6192
+        }
+      },
+      {
+        "recipe": "CP-R14",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 13927,
+          "AC": 10618,
+          "BC": 3999
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R15",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 9154,
+          "AC": 11037,
+          "BC": 3936
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R16",
+        "initialTypes": "C",
+        "processingMinutes": {
+          "A": 10550,
+          "AC": 5064,
+          "BC": 9075
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R17",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 4709,
+          "AC": 13529,
+          "BC": 3003
+        }
+      },
+      {
+        "recipe": "CP-R18",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 8047,
+          "AC": 15245,
+          "BC": 9678
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R19",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 13379,
+          "AC": 13115,
+          "BC": 3364
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R20",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 6926,
+          "AC": 20774,
+          "BC": 4634
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R21",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 6012,
+          "AC": 4732,
+          "BC": 1852
+        }
+      },
+      {
+        "recipe": "CP-R22",
+        "initialTypes": "B",
+        "processingMinutes": {
+          "A": 7431,
+          "AC": 10516,
+          "BC": 790
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R23",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 3268,
+          "AC": 11034,
+          "BC": 2872
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R24",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 10149,
+          "AC": 2043,
+          "BC": 8473
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R25",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 8098,
+          "AC": 6914,
+          "BC": 10378
+        }
+      },
+      {
+        "recipe": "CP-R26",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 6662,
+          "AC": 9474,
+          "BC": 12666
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R27",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 8371,
+          "AC": 15646,
+          "BC": 1650
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R28",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 8654,
+          "AC": 14494,
+          "BC": 3142
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R29",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 9927,
+          "AC": 11859,
+          "BC": 16094
+        }
+      },
+      {
+        "recipe": "CP-R30",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 10150,
+          "AC": 16393,
+          "BC": 12474
+        }
+      }
+    ],
+    [
+      {
+        "recipe": "CP-R31",
+        "initialTypes": "",
+        "processingMinutes": {
+          "A": 7840,
+          "AC": 6115,
+          "BC": 13185
+        }
+      }
+    ]
+  ],
+  "minimumWeightedMinutes": 47974320,
+  "maximumWeightedMinutes": 47938200
+}
