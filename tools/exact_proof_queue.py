@@ -106,7 +106,7 @@ def split(db, node, decision):
         settings = decode(db.execute('SELECT value FROM settings').fetchone()[0])
         if decision['kind'] == TYPE_BRANCH and not settings.get('monthlyTypeCoverRegions'):
             raise ValueError('A recipe-type branch requires a full monthly type-cover queue')
-        if settings.get('lotSymmetry') and decision['kind'] not in IDENTITY_FREE_BRANCHES:
+        if (settings.get('lotSymmetry') or settings.get('releaseOrderSymmetry')) and decision['kind'] not in IDENTITY_FREE_BRANCHES:
             raise ValueError('A lot symmetry root cannot be split by a Lot identity; start a separate queue')
         if settings.get('modelDomain') == 'prefix' and decision['kind'] not in MONTHLY_BRANCHES:
             raise ValueError('A month-prefix queue may only split by monthly delivery decisions')
@@ -178,6 +178,7 @@ def classify(result, path, settings):
             or result.get('bakeEncoding', 'explicit') != settings.get('bakeEncoding', 'explicit')
             or bool(result.get('cardDominance')) != settings.get('compactCards', False)
             or result.get('lotSymmetry', False) != settings.get('lotSymmetry', False)
+            or result.get('releaseOrderSymmetry', False) != settings.get('releaseOrderSymmetry', False)
             or result.get('lazyPhysicalArcs', False) != settings.get('lazyPhysicalArcs', False)
             or result.get('lazyLinkRoundBudget') != settings.get('lazyLinkSeconds')):
         return None
@@ -201,6 +202,8 @@ def classify(result, path, settings):
     if result.get('monthlyTypeCoverRegions', []) != settings.get('monthlyTypeCoverRegions', []):
         return None
     if result.get('monthlyTypeCardCapacity', False) != settings.get('monthlyTypeCardCapacity', False):
+        return None
+    if result.get('monthlyTypePrefixIdle') != settings.get('monthlyTypePrefixIdle'):
         return None
     challenge = result.get('strictImprovement')
     expected = 'monthlyChangeovers' if cap is not None else settings['objective'] or 'completedWafers'
@@ -252,10 +255,14 @@ def _proof_command(settings, predicates, result_path, events, wall_seconds):
             command.extend(('--monthly-type-region', ','.join(region)))
         if settings.get('monthlyTypeCardCapacity'):
             command.append('--monthly-type-card-capacity')
+        if settings.get('monthlyTypePrefixIdle'):
+            command.extend(('--monthly-type-prefix-idle', *settings['monthlyTypePrefixIdle']))
         if settings.get('compactCards'):
             command.append('--compact-cards')
     if settings.get('lotSymmetry'):
         command.append('--lot-symmetry')
+    if settings.get('releaseOrderSymmetry'):
+        command.append('--release-order-symmetry')
     if settings.get('lazyLinkSeconds') is not None:
         command.extend(('--lazy-link-seconds', str(settings['lazyLinkSeconds'])))
     if settings.get('lazyPhysicalArcs'):
@@ -347,12 +354,14 @@ def main():
     creation.add_argument('--monthly-changeover-cap', type=int)
     creation.add_argument('--monthly-type-region', action='append', default=[])
     creation.add_argument('--monthly-type-card-capacity', action='store_true')
+    creation.add_argument('--monthly-type-prefix-idle', nargs=2, metavar=('TYPE', 'RECIPE'))
     creation.add_argument('--time-quantum-us', type=int, required=True)
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
     creation.add_argument('--cp-encoding', choices=('explicit', 'lazy', 'sorted'), default='explicit')
     creation.add_argument('--bake-encoding', choices=('explicit', 'pooled', 'sorted'), default='explicit')
     creation.add_argument('--compact-cards', action='store_true')
     creation.add_argument('--lot-symmetry', action='store_true')
+    creation.add_argument('--release-order-symmetry', action='store_true')
     creation.add_argument('--solver-presolve', choices=('auto', 'on', 'off', 'light'), default='auto')
     creation.add_argument('--lazy-link-seconds', type=float)
     creation.add_argument('--lazy-physical-arcs', action='store_true')
@@ -380,7 +389,7 @@ def main():
             parser.error('a monthly changeover cap requires a complete all-monthly model and no incumbent objective')
         if args.monthly_type_region and (args.monthly_changeover_cap is None or len(args.monthly_type_region) != 2):
             parser.error('exactly two type regions can strengthen a monthly changeover cap')
-        if args.monthly_type_card_capacity and not args.monthly_type_region:
+        if (args.monthly_type_card_capacity or args.monthly_type_prefix_idle) and not args.monthly_type_region:
             parser.error('typed card capacity requires the full joint type-cover options')
         if args.model_domain == 'prefix' and (args.objective not in OBJECTIVES[:2] or args.all_monthly
                 or args.cp_encoding == 'sorted' or args.bake_encoding == 'explicit'
@@ -405,13 +414,15 @@ def main():
                         objective=args.objective, allMonthly=args.all_monthly, timeQuantumUs=args.time_quantum_us,
                         monthlyChangeoverCap=args.monthly_changeover_cap,
                         monthlyTypeCoverRegions=[item.split(',') for item in args.monthly_type_region],
-                        monthlyTypeCardCapacity=args.monthly_type_card_capacity,
+                        monthlyTypeCardCapacity=bool(args.monthly_type_card_capacity or args.monthly_type_prefix_idle),
+                        monthlyTypePrefixIdle=args.monthly_type_prefix_idle,
                         modelDomain=args.model_domain, prefixMonthlyWindows=args.prefix_monthly_windows,
                         prefixCompletionSeconds=args.prefix_completion_seconds,
                         capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding,
                         bakeEncoding=args.bake_encoding,
                         compactCards=args.compact_cards,
                         lotSymmetry=args.lot_symmetry,
+                        releaseOrderSymmetry=args.release_order_symmetry,
                         lazyLinkSeconds=args.lazy_link_seconds,
                         lazyPhysicalArcs=args.lazy_physical_arcs,
                         solverPresolve=args.solver_presolve, code=source_identity())

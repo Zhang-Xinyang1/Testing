@@ -273,6 +273,7 @@ def recalculate_profile_capacity(domain, evidence):
                           jointTableSha256=checked["jointTableSha256"], threshold=checked["threshold"],
                           fullDeliveryWafers=checked["completeMonthlyWafers"], profileCount=checked["profileCount"],
                           typedCardCover=checked.get("typedCardCover", False), excludedProfiles=len(excluded),
+                          prefixIdleAnchor=checked.get("prefixIdleAnchor"),
                           openProfiles=checked["profileCount"] - len(excluded), excludedProfileSha256=excluded)
         except (ValueError, TypeError, KeyError, OSError) as error:
             report.update(status="rejected", reason=str(error))

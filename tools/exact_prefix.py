@@ -74,6 +74,8 @@ def main():
     parser.add_argument('--monthly-windows', action='store_true')
     parser.add_argument('--proof-partition', type=Path, help='JSON path of complementary monthly decisions')
     parser.add_argument('--lot-symmetry', action='store_true', help='order monthly indicators for interchangeable Lots')
+    parser.add_argument('--release-order-symmetry', action='store_true',
+                        help='order the first CP start across release groups of interchangeable Lots')
     parser.add_argument('--progress-jsonl', type=Path)
     parser.add_argument('--complete-out', type=Path, help='optionally reconstruct and verify the entire route')
     parser.add_argument('--completion-seconds', type=float, default=60)
@@ -106,7 +108,8 @@ def main():
                               time_quantum_us=args.time_quantum_us, progress=progress if args.progress_jsonl else None,
                               lazy_physical_arcs=args.lazy_physical_arcs, minimum_wafers=args.minimum_wafers,
                               lazy_link_seconds=args.lazy_link_seconds, monthly_windows=args.monthly_windows,
-                              bake_encoding=args.bake_encoding, partition=partition, lot_symmetry=args.lot_symmetry)
+                              bake_encoding=args.bake_encoding, partition=partition, lot_symmetry=args.lot_symmetry,
+                              release_order_symmetry=args.release_order_symmetry)
     else:
         output = dict(prefix=None, stage=dict(status='NOT_RUN', objective=args.objective), timing={})
     output['timing']['wallSeconds'] = monotonic() - started

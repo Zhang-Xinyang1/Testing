@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from math import ceil
 
 from exact_changeover_bound import _indices, _machine_masks, _machines, _required_work
-from exact_saturated_shared_capacity import PROFILE_SCOPE, RECIPE_PREP, _digest, _joint_selectors, _prepare
+from exact_saturated_shared_capacity import PROFILE_SCOPE, RECIPE_PREP, _digest, _joint_cover, _joint_selectors, _prepare
 from exact_typed_card_cover import minimum_card_mount, type_card_requirements
 from exact_weighted_changeover_bound import _carry, _type_mask
 from exact_weighted_type_cover import _card_groups
@@ -97,7 +97,7 @@ def _capacity_rows(recipe_masks, demand, carried, anchor, components, membership
     return rows, sum(new_types.values()), blocked_recipe_count
 
 
-def joint_profile_anchor_certificate(data, *, threshold, regions, typed_card_cover=False):
+def joint_profile_anchor_certificate(data, *, threshold, regions, typed_card_cover=False, prefix_idle_anchor=None):
     """Recompute every source-derived row and exclude only strict capacity excesses."""
     prepared = _prepare(data, threshold, regions, False, use_joint_profiles=True, use_anchor_idle=True)
     source = _joint_selectors(prepared)
@@ -110,10 +110,26 @@ def joint_profile_anchor_certificate(data, *, threshold, regions, typed_card_cov
     components, membership, typed = _card_components(data, names, typed_card_cover)
     anchor_provenance = [dict(recipe=recipe, machineType=names[kind], minimumIdleMs=minimum, eligibleDevices=devices)
                          for (recipe, kind), (minimum, devices) in sorted(anchor.items())]
+    prefix = None
+    prefix_mins = {}
+    if prefix_idle_anchor is not None:
+        from exact_profile_prefix_idle import carried_recipe_prefix_idle
+
+        kind, recipe = prefix_idle_anchor
+        prefix = carried_recipe_prefix_idle(data, machine_type=kind, recipe=recipe, cover=_joint_cover(prepared))
+        anchor_key = recipe, type_index[prefix['machineType']]
+        if anchor_key not in anchor:
+            raise ValueError('The prefix idle recipe is missing a supported carried state')
+        old_idle, anchor_devices = anchor[anchor_key]
+        prefix_mins = {row['recipeTypeMask']: max(old_idle, row['minimumIdleMs']) for row in prefix['maskWitnesses']}
     profiles = []
     for index, fixed in enumerate(source['profiles'], 1):
         selected = dict(zip(fixed['recipeOrder'], fixed['typeMasks']))
-        capacity_rows, introduced, blocked = _capacity_rows(selected, demand, carried, anchor,
+        carried_idle = anchor
+        if prefix is not None and selected[recipe] in prefix_mins:
+            carried_idle = dict(anchor)
+            carried_idle[anchor_key] = prefix_mins[selected[recipe]], anchor_devices
+        capacity_rows, introduced, blocked = _capacity_rows(selected, demand, carried, carried_idle,
                                                              components, membership, areas, typed)
         if introduced != threshold:
             raise ValueError('Source-derived joint row did not match the proved pure introduction threshold')
@@ -131,6 +147,8 @@ def joint_profile_anchor_certificate(data, *, threshold, regions, typed_card_cov
                        anchorProvenance=anchor_provenance, profiles=profiles)
     if typed_card_cover:
         certificate['typedCardCover'] = True
+    if prefix is not None:
+        certificate.update(prefixIdleAnchor=[prefix['machineType'], prefix['recipe']], prefixIdleEvidence=prefix)
     if saturation := prepared.record.get('typeSaturation'):
         certificate['pureTypeSaturationEvidence'] = saturation | {'weights': list(saturation['weights'])}
     return certificate | {'certificateSha256': _digest(certificate)}
@@ -139,7 +157,8 @@ def joint_profile_anchor_certificate(data, *, threshold, regions, typed_card_cov
 def replay_joint_profile_anchor_certificate(data, evidence):
     """Require exact source replay before any profile capacity result is reused."""
     candidate = joint_profile_anchor_certificate(data, threshold=evidence['threshold'], regions=evidence['regions'],
-                                                 typed_card_cover=evidence.get('typedCardCover', False))
+                                                 typed_card_cover=evidence.get('typedCardCover', False),
+                                                 prefix_idle_anchor=evidence.get('prefixIdleAnchor'))
     if candidate != evidence:
         raise ValueError('The joint profile evidence differs from the exact source replay')
     return candidate

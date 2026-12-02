@@ -23,7 +23,8 @@ from exact_cp_resources import add_cp_resources
 from exact_cp_sorted import add_sorted_cp_resources
 from exact_group_neighborhood import directional_group_neighborhood
 from exact_lazy_cp import add_lazy_cp_resources
-from exact_lot_symmetry import add_lot_ordering, canonical_lot_hint, equivalent_lot_classes
+from exact_lot_symmetry import (add_lot_ordering, add_release_ordering, canonical_lot_hint, equivalent_lot_classes,
+                                release_order_classes)
 from exact_neighborhood import group_retiming_operations, neighborhood_operations, parse_neighborhood_selection
 from exact_monthly_cardinality import add_monthly_cardinality
 from exact_partition import IDENTITY_FREE_BRANCHES, TYPE_BRANCH, add_partition_constraints, cp_machine_domains, parse_branch
@@ -873,9 +874,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 cp_refinements=(), save_refinements=None, solver_presolve=None, bake_encoding='explicit',
                 compact_cards=False, strict_reference=None, lazy_link_seconds=None,
                 resource_order_template=None, neighborhood_selection=None, primary_only=False, lot_symmetry=False,
+                release_order_symmetry=False,
                 lazy_physical_arcs=False, fixed_template_operations=(), template_suffix_start_floor=None,
                 monthly_changeover_cap=None, monthly_type_regions=(), monthly_type_card_capacity=False,
-                cp_reorder_machines=()):
+                monthly_type_prefix_idle=None, cp_reorder_machines=()):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -895,6 +897,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('月内换线上限要求完整全月模型、非负整数门槛和单独的换线挑战')
     capped_goal = OBJECTIVES[1] if monthly_changeover_cap is not None else None
     monthly_type_regions = tuple(tuple(region) for region in monthly_type_regions)
+    if monthly_type_prefix_idle is not None:
+        if len(monthly_type_prefix_idle) != 2:
+            raise ValueError('初态空闲容量筛选需要指定机型和配方')
+        monthly_type_card_capacity = True
     if monthly_type_regions and (not capped_goal or len(monthly_type_regions) != 2):
         raise ValueError('配方机型容量筛选需要完整全月换线门槛及两个区域')
     if monthly_type_card_capacity and not monthly_type_regions:
@@ -921,9 +927,9 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     type_decisions = [(decision, positive) for decision, positive in partition_choices if decision['kind'] == TYPE_BRANCH]
     if type_decisions and not monthly_type_regions:
         raise ValueError('配方机型证明分支需要完整的联合机型筛选')
-    if lot_symmetry and (mode != 'full' or any(decision['kind'] not in IDENTITY_FREE_BRANCHES
-                                             for decision, _ in partition_choices)
-                         or required_monthly_lots or resource_order_template is not None):
+    if (lot_symmetry or release_order_symmetry) and (
+            mode != 'full' or any(decision['kind'] not in IDENTITY_FREE_BRANCHES for decision, _ in partition_choices)
+            or required_monthly_lots or resource_order_template is not None):
         raise ValueError('同类 Lot 次序只适用于没有指定 Lot 或身份分支的完整根模型')
     if capacity_cut_mode not in ('none', 'processing', 'setup'):
         raise ValueError('无效的机群工作量约束选项')
@@ -994,8 +1000,12 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         options['borrowTwoWaferGrace'] = True
     _load_lots(ctx)
     lot_classes = equivalent_lot_classes(ctx) if lot_symmetry else ()
-    if lot_classes:
-        hint = canonical_lot_hint(hint, lot_classes)
+    release_classes = release_order_classes(ctx) if release_order_symmetry else ()
+    release_labels = tuple(tuple(key for bucket in group for key in bucket) for group in release_classes)
+    release_members = {key for group in release_labels for key in group}
+    lot_classes = tuple(group for group in lot_classes if group[0] not in release_members)
+    if lot_classes or release_labels:
+        hint = canonical_lot_hint(hint, (*lot_classes, *release_labels))
         resource_hint = hint
     cp_data, cp_hint, card_stats = data, resource_hint, None
     if compact_cards:
@@ -1069,6 +1079,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     routes, monthly = _route_operations(model, ctx, grid, horizon, windows, all_monthly)
     _lock_template_times(model, routes, retained, grid)
     symmetry_rows = add_lot_ordering(model, routes, lot_classes)
+    release_order_rows = add_release_ordering(model, routes, release_classes)
     for key in dict.fromkeys(required_monthly_lots):
         if key not in monthly:
             raise ValueError('指定 Lot 缺少可排的完整路线：' + key)
@@ -1113,7 +1124,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         cover = partition_type_cover(complete_cover, type_decisions)
         card_capacity = None
         if monthly_type_card_capacity:
-            cover, card_capacity = prune_typed_card_profiles(data, complete_cover, cover)
+            cover, card_capacity = prune_typed_card_profiles(data, complete_cover, cover,
+                                                            prefix_idle_anchor=monthly_type_prefix_idle)
         type_cover = {'status': cover['status'], 'capacityMs': cover['regionCapacityUpperMs'],
                       'baseIntroductions': cover['baseIntroductions'], 'jointStatus': cover.get('jointStatus'),
                       'jointProfilesBeforePartition': cover.get('partitionJointProfilesBefore'),
@@ -1251,6 +1263,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                       bakeOccupiedEndCandidates=len(bake_end_candidates),
                       bakeOccupiedEndMaxLagTicks=bake_end_lag,
                       lotSymmetryGroups=len(lot_classes), lotOrderingRows=symmetry_rows,
+                      releaseOrderGroups=len(release_classes), releaseOrderRows=release_order_rows,
                       monthlyWaferCardinalityCuts=cardinality_cuts,
                       capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
                       monthlyRecipeBoundMachines=lazy_cp.monthly_recipe_rows if lazy_cp is not None else 0,
@@ -1293,6 +1306,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         scope += '-proof-partition'
     if lot_symmetry:
         scope += '-with-interchangeable-lot-order'
+    if release_order_symmetry:
+        scope += '-with-interchangeable-lot-release-order'
     if grid.quantum > 1:
         scope += '-on-%dus-grid' % grid.quantum
     solver, stages = _solution_stages(model, objectives, deadline, workers,
@@ -1350,12 +1365,15 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 monthlyChangeoverCap=monthly_changeover_cap,
                 monthlyTypeCoverRegions=[list(region) for region in monthly_type_regions],
                 monthlyTypeCardCapacity=monthly_type_card_capacity,
+                monthlyTypePrefixIdle=list(monthly_type_prefix_idle) if monthly_type_prefix_idle is not None else None,
                 monthlyTypeCover=type_cover,
                 proofPartition=list(partition),
                 primaryOnly=primary_only,
                 lotSymmetry=lot_symmetry,
                 lotSymmetryGroups=len(lot_classes),
                 lotOrderingRows=symmetry_rows,
+                releaseOrderSymmetry=release_order_symmetry,
+                releaseOrderGroups=len(release_classes), releaseOrderRows=release_order_rows,
                 cpEncoding=cp_encoding,
                 cpSorting=cp_sorting,
                 cpReorders=cp.reorder_stats if cp_reorder_machines else None,

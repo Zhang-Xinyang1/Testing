@@ -61,6 +61,8 @@ def main():
                         help='use a necessary two-region CP type cover, with each region a comma-separated TYPE list')
     parser.add_argument('--monthly-type-card-capacity', action='store_true',
                         help='exclude saturated profiles by actual typed card coverage and original capacity')
+    parser.add_argument('--monthly-type-prefix-idle', nargs=2, metavar=('TYPE', 'RECIPE'),
+                        help='strengthen saturated profile coverage for a carried recipe')
     parser.add_argument('--proof-partition', type=Path, help='JSON complementary decision path for a proof leaf')
     parser.add_argument('--record-model-digest', action='store_true',
                         help='hash the actual CP-SAT proto before each objective solve')
@@ -79,6 +81,8 @@ def main():
                         help='reduce equivalent CP card models for a full primary or strict monthly-changeover solve')
     parser.add_argument('--lot-symmetry', action='store_true',
                         help='order the first resource start for same-release interchangeable Lots in a full root')
+    parser.add_argument('--release-order-symmetry', action='store_true',
+                        help='order the first CP start across release groups of interchangeable Lots')
     parser.add_argument('--solver-presolve', choices=('auto', 'on', 'off', 'light'), default='auto')
     parser.add_argument('--cp-order-template', type=Path,
                         help='optional JSON rows of lotKey, opIndex and proposed machine, card or order marker')
@@ -242,10 +246,12 @@ def main():
                                strict_reference=strict_reference, lazy_link_seconds=args.lazy_link_seconds,
                                resource_order_template=resource_template, neighborhood_selection=neighborhood_selection,
                                primary_only=args.primary_only, lot_symmetry=args.lot_symmetry,
+                               release_order_symmetry=args.release_order_symmetry,
                                lazy_physical_arcs=args.lazy_physical_arcs, fixed_template_operations=fixed_template,
                                monthly_changeover_cap=args.monthly_changeover_cap,
                                monthly_type_regions=[item.split(',') for item in args.monthly_type_region],
                                monthly_type_card_capacity=args.monthly_type_card_capacity,
+                               monthly_type_prefix_idle=args.monthly_type_prefix_idle,
                                cp_reorder_machines=args.reorder_cp_machine)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,

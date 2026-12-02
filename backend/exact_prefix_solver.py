@@ -12,7 +12,8 @@ from exact_bake_sorted import add_sorted_bake_resources
 from exact_calendar import add_flexible_calendars
 from exact_cp_resources import add_cp_resources
 from exact_lazy_cp import add_lazy_cp_resources
-from exact_lot_symmetry import add_lot_month_ordering, canonical_month_hint, equivalent_lot_classes
+from exact_lot_symmetry import (add_lot_month_ordering, add_release_ordering, canonical_lot_hint, canonical_month_hint,
+                                equivalent_lot_classes, release_order_classes)
 from exact_monthly_cardinality import add_monthly_cardinality
 from exact_partition import MONTHLY_BRANCHES, parse_branch
 from exact_prefix_domain import add_prefix_routes, prefix_domain, tighten_monthly_prefix
@@ -83,7 +84,7 @@ def _extract_prefix(ctx, routes, cp, bake, calendar, solver, grid):
 def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers', hint=None, reference=None,
                  time_quantum_us=None, cp_encoding='explicit', progress=None, lazy_physical_arcs=False,
                  minimum_wafers=None, lazy_link_seconds=None, monthly_windows=False, bake_encoding='pooled',
-                 partition=(), lot_symmetry=False):
+                 partition=(), lot_symmetry=False, release_order_symmetry=False):
     """Solve a primary maximum or strict production-rank challenge on an extendible prefix."""
     started = monotonic()
     if not isfinite(wall_seconds) or wall_seconds <= 0 or objective not in OBJECTIVES:
@@ -105,7 +106,8 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
     monthly_branches = [parse_branch(branch) for branch in partition]
     if any(decision['kind'] not in MONTHLY_BRANCHES for decision, _ in monthly_branches):
         raise ValueError('The month-prefix cover supports only complementary monthly decisions')
-    if lot_symmetry and any(decision['kind'] == 'lot-in-month' for decision, _ in monthly_branches):
+    if (lot_symmetry or release_order_symmetry) and any(decision['kind'] == 'lot-in-month'
+                                                       for decision, _ in monthly_branches):
         raise ValueError('Lot symmetry cannot accompany a proof branch on a specific Lot')
     options = dict(options or {}, strategy='attainment', optimizationObjective='overall-mps')
     data = normalize_platforms(data)
@@ -119,12 +121,16 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
         options['borrowTwoWaferGrace'] = True
     _load_lots(ctx)
     lot_classes = equivalent_lot_classes(ctx) if lot_symmetry else ()
+    release_classes = release_order_classes(ctx) if release_order_symmetry else ()
+    release_labels = tuple(tuple(key for bucket in group for key in bucket) for group in release_classes)
+    hint = canonical_lot_hint(hint, release_labels)
     hint = canonical_month_hint(hint, lot_classes)
     grid, _ = _time_domain(ctx, time_quantum_us, hint)
     domain = prefix_domain(ctx, grid, _operation_duration)
     model = _ScheduleModel(filter_hints=True)
     routes, monthly = add_prefix_routes(model, ctx, grid, domain, Operation, _operation_duration)
     ordering_rows = add_lot_month_ordering(model, monthly, lot_classes)
+    release_order_rows = add_release_ordering(model, routes, release_classes, absent_at=domain.cutoff)
     for decision, positive in monthly_branches:
         if decision['kind'] != 'lot-in-month':
             continue
@@ -175,7 +181,8 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
                  modelSeconds=monotonic() - started - model.hint_seconds, hintSeconds=model.hint_seconds,
                  monthlyWindows=tightening, bakeEncoding=bake_encoding, bakePools=bake.pool_sizes,
                  lotMonthBranchCount=len(monthly_branches), monthlyWaferCardinalityCuts=cardinality_cuts,
-                 lotSymmetryGroups=len(lot_classes), lotMonthOrderingRows=ordering_rows)
+                 lotSymmetryGroups=len(lot_classes), lotMonthOrderingRows=ordering_rows,
+                 releaseOrderGroups=len(release_classes), releaseOrderRows=release_order_rows)
     if progress is not None:
         progress(dict(stats, event='model', domain=asdict(domain), modelTimeQuantumUs=grid.quantum))
     remaining = wall_seconds - (monotonic() - started)
@@ -214,4 +221,5 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
                                minimumWafers=minimum_wafers, lazyLinkRoundBudget=lazy_link_seconds,
                                cpEncoding=cp_encoding, bakeEncoding=bake_encoding, lazyPhysicalArcs=lazy_physical_arcs,
                                lotSymmetry=lot_symmetry,
+                               releaseOrderSymmetry=release_order_symmetry,
                                timing=stats | dict(totalSeconds=monotonic() - started)))

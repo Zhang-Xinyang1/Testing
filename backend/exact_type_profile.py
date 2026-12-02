@@ -79,7 +79,7 @@ def _joint_subset(cover, rows, **details):
                 jointProfileCount=len(rows), **details)
 
 
-def prune_typed_card_profiles(data, complete_cover, branch_cover):
+def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle_anchor=None):
     """Filter the branch using a replay of a stronger original-capacity test."""
     if (not branch_cover.get('hasRelaxedCover') or complete_cover.get('jointStatus') != 'COMPLETE'
             or complete_cover.get('pureTypeIntroductionsLowerBound') != complete_cover['through']):
@@ -88,7 +88,8 @@ def prune_typed_card_profiles(data, complete_cover, branch_cover):
     from exact_joint_profile_identity import require_joint_profile
 
     certificate = joint_profile_anchor_certificate(data, threshold=complete_cover['through'],
-                                                   regions=complete_cover['regions'], typed_card_cover=True)
+                                                   regions=complete_cover['regions'], typed_card_cover=True,
+                                                   prefix_idle_anchor=prefix_idle_anchor)
     profiles = {tuple(require_joint_profile(complete_cover, row['fixedJointProfile'])): row['outcome']
                 for row in certificate['profiles']}
     if profiles.keys() != {tuple(row) for row in complete_cover['jointTypeMasks']}:
@@ -99,6 +100,7 @@ def prune_typed_card_profiles(data, complete_cover, branch_cover):
         'status': 'verified', 'certificateSha256': certificate['certificateSha256'],
         'globallyExcludedProfiles': certificate['excludedProfileCount'],
         'branchProfilesBefore': len(base_rows), 'branchProfilesAfter': len(allowed),
+        'prefixIdleAnchor': certificate.get('prefixIdleAnchor'),
     }
 
 
