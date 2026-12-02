@@ -23,6 +23,8 @@ def main():
     parser.add_argument('--core', type=int, help='optional logical CPU affinity')
     parser.add_argument('--period-days', type=int, default=7)
     parser.add_argument('--verified-incumbent', type=int, help='independently verified monthly wafer count')
+    parser.add_argument('--keep-accepted-borrows', action='store_true',
+                        help='condition the bound on retaining accepted production borrow appointments')
     args = parser.parse_args()
 
     if args.core is not None:
@@ -39,7 +41,8 @@ def main():
     if payload.get('inputSha256', fingerprint) != fingerprint:
         parser.error('input fingerprint differs from the frozen wrapper')
     result = primary_wafer_bound(data, wall_seconds=args.wall_seconds, workers=args.workers,
-                                 verified_incumbent=args.verified_incumbent, period_days=args.period_days)
+                                 verified_incumbent=args.verified_incumbent, period_days=args.period_days,
+                                 keep_accepted_borrows=args.keep_accepted_borrows)
     source = ROOT / 'backend' / 'exact_upper_bound.py'
     result.update(inputSha256=fingerprint, logicalCore=args.core,
                   implementationSha256=sha256(source.read_bytes()).hexdigest())

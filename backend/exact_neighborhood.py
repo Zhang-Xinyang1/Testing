@@ -1,6 +1,7 @@
 """Select complete-schedule neighborhoods around critical late routes."""
 
 from collections import defaultdict
+from bisect import bisect_left
 
 from scheduler import HOUR
 
@@ -61,3 +62,39 @@ def neighborhood_operations(schedule, size, offset=0, required_lots=()):
                  for record in schedule['borrows'] if record.get('grace')}
     bake_keys = set().union(*(member_keys[batch] for batch in unlocked_batches))
     return cp_keys - protected, bake_keys
+
+
+def group_retiming_operations(schedule, group, movable_cp, include_receivers=False):
+    """Allow times of related retained operations to move without reassigning them."""
+    routes = {lot['key']: lot['routeTasks'] for lot in schedule['lots']}
+    affected = set(group.affected_lots) | set(group.target_lots)
+    by_machine_type, movable_tasks = defaultdict(list), {}
+    for machine in schedule['machines']:
+        tasks = sorted(machine['tasks'], key=lambda task: task['blockStart'])
+        if include_receivers and tasks:
+            by_machine_type[machine['type']].append(([task['blockStart'] for task in tasks], tasks))
+        for index, task in enumerate(tasks):
+            key = task['lotKey'], task['opIndex']
+            if key not in movable_cp:
+                continue
+            movable_tasks[key] = task
+            affected.update(peer['lotKey'] for peer in tasks[max(0, index-1):index+2])
+    if include_receivers:
+        for key, (_, destination) in group.directions.items():
+            task = movable_tasks.get(key)
+            if task is None:
+                continue
+            options = []
+            for clocks, tasks in by_machine_type[destination]:
+                insertion = bisect_left(clocks, task['blockStart'])
+                neighbors = tasks[max(0, insertion-1):insertion+1]
+                idle = (max(0, neighbors[1]['blockStart'] - neighbors[0]['end'])
+                        if len(neighbors) == 2 else 0)
+                distance = min(abs(peer['blockStart'] - task['blockStart']) for peer in neighbors)
+                options.append((idle-distance, neighbors))
+            if options:
+                affected.update(peer['lotKey'] for peer in max(options, key=lambda item: item[0])[1])
+    batches = {task['batchId'] for key in affected for task in routes[key]
+               if task['step'] == 'BAKE'}
+    return {(key, task['opIndex']) for key, route in routes.items() for task in route
+            if key in affected or task.get('batchId') in batches}

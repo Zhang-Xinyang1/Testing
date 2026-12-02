@@ -213,15 +213,24 @@ def _assign_preferred_types(ctx):
         remaining[group] = remaining.get(group, 0) - lot['cpLoadMs']
 
 
-def _recipe_homes(ctx, forbidden):
+def _campaign_cp_types(lot, campaign_types, index=None):
+    """Offline dispatch preferences are subsets of the source eligibility."""
+    if index is None:
+        index = lot['index']
+    preferred = campaign_types.get((lot['key'], index))
+    return lot['allowedTypes'] if preferred is None else preferred
+
+
+def _recipe_homes(ctx, forbidden, campaign_types=None):
     """Spread high-volume recipes across compatible machines by monthly load."""
     loads, choices = {}, {}
     for lot in ctx['lots']:
         if lot.get('unscheduledReason'):
             continue
-        for step, recipe, minutes in lot['ops']:
+        for index, (step, recipe, minutes) in enumerate(lot['ops']):
             if step.startswith('CP'):
-                key = (tuple(lot['allowedTypes']), recipe)
+                types = _campaign_cp_types(lot, campaign_types, index) if campaign_types else lot['allowedTypes']
+                key = (tuple(types), recipe)
                 loads[key] = loads.get(key, 0) + minutes * MIN * lot['wafer']
 
     free = {m['id']: max(0, ctx['monthEnd'] - ctx['start']
@@ -655,8 +664,9 @@ def simulate(data, options, policy=None):
     post_month_affinity = policy.get('postMonthRecipeAffinity', late_affinity) if policy else late_affinity
     hold_ms = policy.get('holdHours', 0) * HOUR if policy else 0
     match_tolerance = policy.get('matchTolerance') if policy else None
+    campaign_types = policy.get('_campaignCpTypes') if policy else None
     if base_affinity == 2:
-        _recipe_homes(ctx, forbidden)
+        _recipe_homes(ctx, forbidden, campaign_types)
     durations = data.get('cardSetupMinutes') or {}
     explain = options.get('explainChanges', False)
 
@@ -763,7 +773,8 @@ def simulate(data, options, policy=None):
             ready_machines.append(machine)
 
         matches = match_ready_cp(ready_machines, candidates, by_recipe, ctx['recipeCards'],
-                                 forbidden, durations, dispatch, now, match_tolerance, recipe_cards_by_type)
+                                 forbidden, durations, dispatch, now, match_tolerance, recipe_cards_by_type,
+                                 campaign_types)
         if matches:
             # Execute assignments before any unpaired machine can claim their lots.
             ready_machines.sort(key=lambda machine: machine['id'] not in matches)
@@ -805,6 +816,8 @@ def simulate(data, options, policy=None):
                 if machine['type'] not in lot['allowedTypes'] or (
                         machine['id'] + '|' + op[1]) in forbidden:
                     continue
+                if campaign_types and machine['type'] not in _campaign_cp_types(lot, campaign_types):
+                    continue
                 cards = machine_cards.get(op[1]) or []
                 if not cards:
                     continue
@@ -839,6 +852,7 @@ def simulate(data, options, policy=None):
                     and machine['id'] + '|' + previous_recipe not in forbidden):
                 arrivals = [when for when, other, minutes in arriving.get(previous_recipe, [])
                             if machine['type'] in other['allowedTypes']
+                            and (not campaign_types or machine['type'] in _campaign_cp_types(other, campaign_types))
                             and earliest_slot(machine, when, minutes * MIN * other['wafer']) == when]
                 if arrivals:
                     next_time = min(next_time, min(arrivals))
@@ -1041,7 +1055,8 @@ def render_decoded_schedule(ctx, now, explain):
     return result
 
 
-def match_ready_cp(machines, candidates, queues, cards, forbidden, durations, dispatch, now, tolerance, cards_by_type=None):
+def match_ready_cp(machines, candidates, queues, cards, forbidden, durations, dispatch, now, tolerance,
+                   cards_by_type=None, campaign_types=None):
     """Reserve no-setup pairs across simultaneous idle CP machines."""
     if tolerance is None or len(machines) < 2:
         return {}
@@ -1066,6 +1081,8 @@ def match_ready_cp(machines, candidates, queues, cards, forbidden, durations, di
             if (not compatible_cards or machine['type'] not in lot['allowedTypes']
                     or key + '|' + target in forbidden):
                 continue
+            if campaign_types and machine['type'] not in _campaign_cp_types(lot, campaign_types):
+                continue
             prep = 0
             if target != recipe:
                 next_card = min(compatible_cards, key=lambda card: (
@@ -1083,13 +1100,15 @@ def match_ready_cp(machines, candidates, queues, cards, forbidden, durations, di
     matches = {}
     for recipe, keepers in by_recipe.items():
         ready = queues[recipe]
-        capacity = {machine['id']: sum(machine['type'] in lot['allowedTypes'] for lot in ready)
+        capacity = {machine['id']: sum(machine['type'] in lot['allowedTypes'] and (
+                        not campaign_types or machine['type'] in _campaign_cp_types(lot, campaign_types)) for lot in ready)
                     for machine in keepers} if len(keepers) > 1 else {}
         for lot in ready:
             priority = dispatch[lot['key']][:2]
             choices = [machine for machine in keepers
                        if priority <= limits[machine['id']]
                        and machine['type'] in lot['allowedTypes']
+                       and (not campaign_types or machine['type'] in _campaign_cp_types(lot, campaign_types))
                        and can_start(machine, lot, 0)]
             if choices:
                 machine = min(choices, key=lambda candidate: (capacity.get(candidate['id'], 0), candidate['id']))

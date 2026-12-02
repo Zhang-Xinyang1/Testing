@@ -14,7 +14,8 @@ from changeovers import REFERENCE_MINUTES, temperature_code
 from exact_bake_resources import add_bake_resources
 from exact_calendar import add_flexible_calendars
 from exact_cp_resources import add_cp_resources
-from exact_neighborhood import neighborhood_operations
+from exact_group_neighborhood import directional_group_neighborhood
+from exact_neighborhood import group_retiming_operations, neighborhood_operations
 from input_rules import flow_product, resolve_wip, row_key
 from optimizer import overall_objective
 from platforms import card_type_allows, dedicated_card_types, normalize_platforms
@@ -176,7 +177,7 @@ def _operation_duration(lot, step, amount):
     raise ValueError('无效工序：' + step)
 
 
-def _time_domain(ctx, time_quantum_us=None):
+def _time_domain(ctx, time_quantum_us=None, hint=None):
     data = ctx['data']
     instants = [ctx['start'], ctx['monthEnd']]
     instants.extend(lot['ready'] for lot in ctx['lots'])
@@ -198,7 +199,15 @@ def _time_domain(ctx, time_quantum_us=None):
     durations.extend(card_durations)
     durations.extend(op[2] * MIN for lot in ctx['lots'] for op in lot['ops']
                      if op[0].startswith('CP'))
-    grid = TimeGrid(ctx['start'], instants, durations + [
+    grid_instants = list(instants)
+    if hint is not None:
+        rows = [*hint.get('borrows', ()), *hint.get('pmRecords', ()),
+                *hint.get('cpTasks', ()), *hint.get('batches', ())]
+        rows.extend(task for lot in hint['lots'] for task in lot['routeTasks'])
+        grid_instants.extend(row[field] for row in rows
+                             for field in ('blockStart', 'start', 'end', 'release', 'processStart')
+                             if isinstance(row.get(field), (int, float)) and isfinite(row[field]))
+    grid = TimeGrid(ctx['start'], grid_instants, durations + [
         _operation_duration(lot, step, amount)
         for lot in ctx['lots'] for step, _, amount in lot['ops']])
     if time_quantum_us is not None:
@@ -363,12 +372,13 @@ def _route_operations(model, ctx, grid, horizon, timing_windows=None):
     return routes, monthly
 
 
-def _timing_windows(hint, movable, grid, hours):
+def _timing_windows(hint, movable, grid, hours, retimable=()):
     if hours is None:
         return None
     if isinstance(hours, bool) or not isfinite(hours) or hours <= 0 or hours != int(hours):
         raise ValueError('邻域时间窗须为正整数小时')
     radius = grid.duration(hours * HOUR)
+    retained_radius = min(radius, grid.duration(12 * HOUR))
     limits = {}
     for lot in hint['lots']:
         for task in lot['routeTasks']:
@@ -377,7 +387,7 @@ def _timing_windows(hint, movable, grid, hours):
             key = lot['key'], task['opIndex']
             start = grid.at(task['start'])
             block = grid.at(task.get('blockStart', task['start']))
-            slack = radius if key in movable else 0
+            slack = radius if key in movable else retained_radius if key in retimable else 0
             limits[key] = (block-slack, block+slack, start-slack, start+slack)
     return limits
 
@@ -564,7 +574,9 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
         else:
             model.minimize(expression)
         solver = cp_model.CpSolver()
-        solver.parameters.max_time_in_seconds = available * fractions[index] / sum(fractions[index:])
+        solver.parameters.max_time_in_seconds = (
+            available if challenge and index == first_index
+            else available * fractions[index] / sum(fractions[index:]))
         solver.parameters.num_workers = workers
         solver.parameters.random_seed = seed
         if lightly_preprocess:
@@ -617,6 +629,33 @@ def _rank_targets(score, grid):
     return int(score[0]), -int(score[1]), -int(score[2]), grid.at(-score[3]), grid.at(-score[4])
 
 
+def _require_group_moves(model, cp, machines, group, minimum):
+    if not minimum:
+        return
+    if type(minimum) is not int or minimum < 0:
+        raise ValueError('指定的机群最少转移数须为非负整数')
+    by_type = defaultdict(list)
+    for index, machine in enumerate(machines):
+        by_type[machine['type']].append(index)
+    transfers = defaultdict(list)
+    for key, direction in group.directions.items():
+        assignment = cp.machine_assignment(*key)
+        destinations = by_type[direction[1]]
+        if isinstance(assignment, int):
+            transfers[direction].append(int(assignment in destinations))
+            continue
+        moved = model.new_bool_var('selected_group_move')
+        domain = cp_model.Domain.from_values(destinations)
+        model.add_linear_expression_in_domain(assignment, domain).only_enforce_if(moved)
+        model.add_linear_expression_in_domain(assignment, domain.complement()).only_enforce_if(~moved)
+        model.add_hint(moved, 0)
+        transfers[direction].append(moved)
+    if len(transfers) != 2:
+        model.add(False)
+    for direction in transfers.values():
+        model.add(sum(direction) >= minimum)
+
+
 def _incumbent_floor(model, objectives, limits):
     tied = []
     for index, (expression, target) in enumerate(zip(objectives, limits)):
@@ -635,7 +674,7 @@ def _incumbent_floor(model, objectives, limits):
 def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode='full',
                 progress=None, neighborhood_size=6, neighborhood_offset=0,
                 neighborhood_window_hours=None, strict_improve=None, required_monthly_lots=(),
-                time_quantum_us=None):
+                time_quantum_us=None, group_neighborhood=None):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -645,8 +684,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('无效求解模式，限制模式需要同一冻结输入的已验收排程')
     if strict_improve is not None and (strict_improve not in OBJECTIVES or hint is None):
         raise ValueError('严格改进检验需要已有排程及有效的目标层级')
-    if neighborhood_window_hours is not None and mode != 'neighborhood':
-        raise ValueError('工序时间窗只适用于精确邻域')
+    if (neighborhood_window_hours is not None or group_neighborhood is not None) and mode != 'neighborhood':
+        raise ValueError('工序时间窗和机群改派只适用于精确邻域')
     if not isfinite(wall_seconds) or wall_seconds <= 0 or workers < 1:
         raise ValueError('求解预算与工作线程数必须为正')
     options = dict(options or {}, strategy='attainment', optimizationObjective='overall-mps')
@@ -659,13 +698,28 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if options.get('borrowTwoWaferGrace', data.get('borrowTwoWaferGrace', False)):
         options['borrowTwoWaferGrace'] = True
     _load_lots(ctx)
-    grid, horizon = _time_domain(ctx, time_quantum_us)
+    grid, horizon = _time_domain(ctx, time_quantum_us, hint)
     model = _ScheduleModel()
-    cp_movable, bake_movable, windows = None, None, None
+    cp_movable, bake_movable, windows, group = None, None, None, None
+    retimable, group_minimum = set(), 0
     if mode == 'neighborhood':
+        focus = list(required_monthly_lots)
+        group_receivers = False
+        if group_neighborhood is not None:
+            group_neighborhood = dict(group_neighborhood)
+            group_receivers = group_neighborhood.pop('include_receivers', False)
+            group_minimum = group_neighborhood.pop('minimum_moves', 0)
+            group = directional_group_neighborhood(
+                data, hint, offset=neighborhood_offset,
+                target_count=neighborhood_size, **group_neighborhood)
+            focus.extend(group.target_lots)
         cp_movable, bake_movable = neighborhood_operations(
-            hint, neighborhood_size, neighborhood_offset, required_monthly_lots)
-        windows = _timing_windows(hint, cp_movable | bake_movable, grid, neighborhood_window_hours)
+            hint, neighborhood_size, neighborhood_offset, focus)
+        if group is not None:
+            cp_movable |= group.cp_keys
+            retimable = group_retiming_operations(hint, group, cp_movable, group_receivers)
+        windows = _timing_windows(hint, cp_movable | bake_movable, grid, neighborhood_window_hours,
+                                  retimable)
     routes, monthly = _route_operations(model, ctx, grid, horizon, windows)
     for key in dict.fromkeys(required_monthly_lots):
         if key not in monthly:
@@ -691,6 +745,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                           calendar_intervals=calendar_intervals, movable_keys=cp_movable)
     if calendar is not None:
         calendar.bind_cp(cp)
+    if group is not None:
+        _require_group_moves(model, cp, ctx['machines'], group, group_minimum)
     cp_seconds = monotonic() - started - case_seconds
     bake = add_bake_resources(model, bake_ops, ctx['chambers'], grid.at, grid.duration,
                               horizon, hint=hint, lock_incumbent_batches=fixed,
@@ -742,6 +798,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                               else 'selected-cp-and-bake-operations')}[mode]
     if required_monthly_lots:
         scope += '-with-required-lots'
+    if group is not None:
+        scope += '-with-group-chains'
+        if group_minimum:
+            scope += '-with-required-transfers'
     if grid.quantum > 1:
         scope += '-on-%dus-grid' % grid.quantum
     solver, stages = _solution_stages(model, objectives, deadline, workers,
@@ -760,6 +820,13 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         if rank != model_rank:
             raise ValueError('生产评价与求解模型结果不一致：%s vs %s' % (rank, model_rank))
         schedule = make_json_safe(schedule)
+    actual_group_moves = None
+    if group is not None and schedule is not None:
+        actual_group_moves = defaultdict(int)
+        for task in schedule['cpTasks']:
+            move = group.directions.get((task['lotKey'], task['opIndex']))
+            if move is not None and task['type'] == move[1]:
+                actual_group_moves[' → '.join(move)] += 1
     return dict(schedule=schedule, stages=stages, rank=rank, mode=mode,
                 engine='OR-Tools CP-SAT ' + ortools_version, modelTimeQuantumUs=grid.quantum,
                 horizonTicks=horizon, wallBudget=wall_seconds, workers=workers, inputSha256=fingerprint,
@@ -770,7 +837,12 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 hintedVariables=hint_vars, calendarFreeWaferUpperBound=primary_upper,
                 neighborhood=({'size': neighborhood_size, 'offset': neighborhood_offset,
                                'movableCp': len(cp_movable), 'movableBake': len(bake_movable),
-                               'windowHours': neighborhood_window_hours}
+                               'windowHours': neighborhood_window_hours,
+                               'groupChain': (dict(group.report, retimingOperations=len(retimable),
+                                                   retimingReceivingLots=group_receivers,
+                                                   minimumMovesPerHop=group_minimum,
+                                                   actualMoves=actual_group_moves)
+                                              if group is not None else None)}
                               if mode == 'neighborhood' else None),
                 strictImprovement=({'objective': strict_improve, 'assumedPrefix': assumed_prefix,
                                     'target': strict_target,

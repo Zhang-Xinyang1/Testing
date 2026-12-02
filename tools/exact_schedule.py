@@ -55,6 +55,14 @@ def main():
     parser.add_argument('--neighborhood-size', type=int, default=6)
     parser.add_argument('--neighborhood-offset', type=int, default=0)
     parser.add_argument('--neighborhood-window-hours', type=int)
+    parser.add_argument('--group-neighborhood', choices=('wait', 'deadline', 'spread'))
+    parser.add_argument('--group-chain', nargs=3, metavar=('BOTTLENECK', 'BRIDGE', 'RELIEF'))
+    parser.add_argument('--group-size', type=int, default=24)
+    parser.add_argument('--group-window-hours', type=int, default=24)
+    parser.add_argument('--group-retime-receivers', action='store_true')
+    parser.add_argument('--group-minimum-moves', type=int, default=0)
+    parser.add_argument('--campaign-decodes', type=int, default=6)
+    parser.add_argument('--campaign-profile', help='optional recipe campaign profile')
     parser.add_argument('--strict-improve', choices=OBJECTIVES,
                         help='test a strict improvement at one ranking tier, holding earlier tiers equal')
     parser.add_argument('--require-monthly-lot', action='append', default=[],
@@ -64,14 +72,23 @@ def main():
     startup.add_argument('--generate-hint', action='store_true', help='run one production decode')
     startup.add_argument('--generate-ga-hint', action='store_true',
                          help='run the production scheduler with the supplied GA settings')
+    startup.add_argument('--generate-campaign-hint', action='store_true',
+                         help='generate a new recipe campaign dispatch from the raw input')
     args = parser.parse_args()
     if not math.isfinite(args.wall_seconds) or args.wall_seconds <= 0 or args.workers < 1:
         parser.error('wall-seconds and workers must be positive')
     if (args.mode in ('fixed-order', 'fixed-assignments', 'neighborhood') or args.strict_improve) and not (
-            args.hint or args.generate_hint or args.generate_ga_hint):
+            args.hint or args.generate_hint or args.generate_ga_hint or args.generate_campaign_hint):
         parser.error('the selected restriction mode requires an incumbent source')
     if args.out.exists():
         parser.error('--out already exists')
+    group = None
+    if args.group_neighborhood:
+        bottleneck, bridge, relief = args.group_chain or ('CP-A', 'CP-C', 'CP-B')
+        group = dict(strategy=args.group_neighborhood, size=args.group_size,
+                     window_hours=args.group_window_hours, bottleneck=bottleneck,
+                     bridge=bridge, relief=relief, include_receivers=args.group_retime_receivers,
+                     minimum_moves=args.group_minimum_moves)
 
     started = monotonic()
     payload = _read(args.input)
@@ -92,6 +109,15 @@ def main():
     elif args.generate_ga_hint:
         hint = generate_production_hint(data, options)
         source = 'fresh-production-scheduler'
+    elif args.generate_campaign_hint:
+        from exact_campaign_hint import generate_campaign_hint
+
+        bottleneck, bridge, relief = args.group_chain or (None, None, None)
+        hint = generate_campaign_hint(data, options, max_decodes=args.campaign_decodes,
+                                      wall_seconds=args.wall_seconds * 0.65,
+                                      profile=args.campaign_profile, bottleneck=bottleneck,
+                                      bridge=bridge, relief=relief)
+        source = 'fresh-recipe-campaign'
     prepared = monotonic()
     remaining = args.wall_seconds - (prepared - started)
     if remaining > 0:
@@ -101,7 +127,7 @@ def main():
                                neighborhood_window_hours=args.neighborhood_window_hours,
                                strict_improve=args.strict_improve,
                                required_monthly_lots=args.require_monthly_lot,
-                               time_quantum_us=args.time_quantum_us)
+                               time_quantum_us=args.time_quantum_us, group_neighborhood=group)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')
@@ -121,6 +147,8 @@ def main():
         response['productionIncumbent'] = {
             key: optimization.get(key) for key in ('algorithm', 'seed', 'evaluationBudget', 'totalDecodes')
         }
+    elif args.generate_campaign_hint:
+        response['campaignIncumbent'] = hint.get('campaignHint')
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with _open(args.out, 'wt') as stream:
         json.dump(response, stream, ensure_ascii=False, indent=None if args.out.suffix == '.gz' else 2,

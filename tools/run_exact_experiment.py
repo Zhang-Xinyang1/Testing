@@ -360,16 +360,27 @@ def solve_candidate(args, name, temperature, output, row, data, digest, options,
                 events.write(json.dumps({"elapsedSeconds": time.perf_counter() - wall_start, **event},
                                         ensure_ascii=False, allow_nan=False) + "\n")
 
-            if temperature == "hybrid":
-                from exact_hint import generate_production_hint
-
-                progress({"event": "production-hint-start"})
+            if temperature in ("hybrid", "campaign"):
+                event = "production-hint" if temperature == "hybrid" else "campaign-hint"
+                progress({"event": event + "-start"})
                 started, cpu = time.perf_counter(), time.process_time()
-                hint = generate_production_hint(data, options)
+                if temperature == "hybrid":
+                    from exact_hint import generate_production_hint
+
+                    hint = generate_production_hint(data, options)
+                else:
+                    from exact_campaign_hint import generate_campaign_hint
+
+                    bottleneck, bridge, relief = args.group_chain or (None, None, None)
+                    hint = generate_campaign_hint(
+                        data, options, max_decodes=args.campaign_decodes,
+                        wall_seconds=row["budgetSeconds"] * 0.65, profile=args.campaign_profile,
+                        bottleneck=bottleneck, bridge=bridge, relief=relief, progress=progress)
+                    row["campaignIncumbent"] = hint.get("campaignHint")
                 row["productionHintWallSeconds"] = time.perf_counter() - started
                 row["productionHintCpuSeconds"] = time.process_time() - cpu
                 progress({
-                    "event": "production-hint-complete",
+                    "event": event + "-complete",
                     "wallSeconds": row["productionHintWallSeconds"],
                     "cpuSeconds": row["productionHintCpuSeconds"],
                 })
@@ -398,13 +409,13 @@ def solve_candidate(args, name, temperature, output, row, data, digest, options,
     finally:
         row["wallSeconds"] = time.perf_counter() - wall_start
         row["cpuSeconds"] = time.process_time() - cpu_start
-        if temperature == "hybrid" and hint is not None:
+        if temperature in ("hybrid", "campaign") and hint is not None:
             hint_path = output / "hint-generated.json.gz"
             write_gzip(hint_path, hint)
             verified_at = time.perf_counter()
             audit, _ = verify_schedule(args.fixtures, data, digest, hint)
             row["hint"] = {
-                "source": "fresh-production-solve",
+                "source": "fresh-production-solve" if temperature == "hybrid" else "fresh-recipe-campaign",
                 "scheduleSha256": file_sha256(hint_path),
                 "businessSignature": audit["businessSignature"],
                 "score": audit["score"],
@@ -440,7 +451,7 @@ def run_candidate(args, name, temperature, case_dir, version, data, digest, opti
         row.update(neighborhoodSize=args.neighborhood_size, neighborhoodOffset=args.neighborhood_offset,
                    neighborhoodWindowHours=args.neighborhood_window_hours)
     if args.group_neighborhood:
-        bottleneck, bridge, relief = args.group_chain
+        bottleneck, bridge, relief = args.group_chain or ("CP-A", "CP-C", "CP-B")
         row["groupNeighborhood"] = {
             "strategy": args.group_neighborhood,
             "size": args.group_size,
@@ -448,6 +459,8 @@ def run_candidate(args, name, temperature, case_dir, version, data, digest, opti
             "bottleneck": bottleneck,
             "bridge": bridge,
             "relief": relief,
+            "include_receivers": args.group_retime_receivers,
+            "minimum_moves": args.group_minimum_moves,
         }
     if args.strict_improve:
         row["strictImprove"] = args.strict_improve
@@ -514,7 +527,9 @@ def main():
     audit_mode.add_argument("--audit-schedule", type=Path, help="recheck an existing exact result for one selected case")
     parser.add_argument("--budget", choices=("matched", "extended"), default="matched")
     parser.add_argument("--extended-seconds", type=float)
-    parser.add_argument("--temperature", choices=("cold", "warm", "both", "hybrid"), default="both")
+    parser.add_argument("--temperature", choices=("cold", "warm", "both", "hybrid", "campaign"), default="both")
+    parser.add_argument("--campaign-decodes", type=int, default=6)
+    parser.add_argument("--campaign-profile")
     hint_source = parser.add_mutually_exclusive_group()
     hint_source.add_argument("--hint-dir", type=Path, help="use verified warm schedules from a prior experiment directory")
     hint_source.add_argument("--incumbent-archive", type=Path,
@@ -526,11 +541,12 @@ def main():
     parser.add_argument("--neighborhood-offset", type=int)
     parser.add_argument("--neighborhood-window-hours", type=int)
     parser.add_argument("--group-neighborhood", choices=("wait", "deadline", "spread"))
-    parser.add_argument("--group-chain", nargs=3, default=("CP-A", "CP-C", "CP-B"),
-                        metavar=("BOTTLENECK", "BRIDGE", "RELIEF"))
+    parser.add_argument("--group-chain", nargs=3, metavar=("BOTTLENECK", "BRIDGE", "RELIEF"))
     parser.add_argument("--group-size", type=int, default=24)
     parser.add_argument("--group-window-hours", type=int, default=24,
                         help="hours used to select operations for a group neighborhood")
+    parser.add_argument("--group-retime-receivers", action="store_true")
+    parser.add_argument("--group-minimum-moves", type=int, default=0)
     parser.add_argument("--strict-improve", choices=OBJECTIVES, help="require a strict improvement in one objective")
     parser.add_argument("--require-monthly-lot", action="append", default=[], metavar="LOT_KEY",
                         help="require a particular lot to complete strictly before month end; repeatable")
@@ -558,11 +574,14 @@ def main():
         args.incumbent_archive = args.incumbent_archive.resolve()
     if args.audit_schedule and len(args.case or ()) != 1:
         parser.error("--audit-schedule requires exactly one --case")
-    if args.mode in ("fixed-order", "fixed-assignments") and args.temperature not in ("warm", "hybrid") and not audit_only:
-        parser.error("fixed modes require --temperature warm or hybrid")
+    if args.campaign_decodes <= 0:
+        parser.error("campaign decodes must be positive")
+    if args.mode in ("fixed-order", "fixed-assignments") and args.temperature not in (
+            "warm", "hybrid", "campaign") and not audit_only:
+        parser.error("fixed modes require a warm, hybrid or campaign start")
     if args.mode == "neighborhood":
-        if args.temperature != "warm" and not audit_only:
-            parser.error("--mode neighborhood requires --temperature warm")
+        if args.temperature not in ("warm", "campaign") and not audit_only:
+            parser.error("--mode neighborhood requires a warm or campaign start")
         if args.neighborhood_size is None:
             args.neighborhood_size = 6
         if args.neighborhood_offset is None:
@@ -580,6 +599,10 @@ def main():
             parser.error("--group-neighborhood requires --mode neighborhood")
         if args.group_size <= 0 or args.group_window_hours <= 0:
             parser.error("group selection size and window must be positive")
+        if args.group_minimum_moves < 0:
+            parser.error("minimum group moves cannot be negative")
+    elif args.group_retime_receivers or args.group_minimum_moves:
+        parser.error("group receiving times and minimum moves require --group-neighborhood")
     if args.strict_improve and not audit_only and args.temperature != "warm":
         parser.error("--strict-improve requires --temperature warm")
     if args.logical_core is not None and args.affinity != "reference":
@@ -601,7 +624,9 @@ def main():
             print(json.dumps({"case": name, **reference}, ensure_ascii=False), flush=True)
             continue
         if args.audit_schedule:
-            schedule = read_json(args.audit_schedule)
+            payload = read_json(args.audit_schedule)
+            schedule = payload.get("schedule", payload)
+            require(schedule is not None, "the supplied result contains no schedule")
             audit, trajectories = verify_schedule(args.fixtures, data, digest, schedule)
             audit["meetsFullEvaluator"] = rank(audit["score"]) >= rank(reference["score"])
             audit["newSchedule"] = audit["businessSignature"] != reference["businessSignature"]

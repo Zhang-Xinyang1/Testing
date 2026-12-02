@@ -9,7 +9,7 @@ python -m venv .exact-venv
 & .\.exact-venv\Scripts\python.exe -m unittest discover -s tests -p 'test_exact*.py' -v
 ```
 
-`--options` 可读入独立的选项 JSON。`--hint` 可读入同一输入指纹的生产排程或以前的离线结果。`--generate-hint` 从输入在线生成一次生产解码，`--generate-ga-hint` 从输入运行生产搜索。两者的初解用时均计入墙钟。结果保存完整排程、生产复算、五项评分、逐阶段状态和界。没有求解器排程时命令退出码为 2，有硬违规时为 1。输出可能包含原始输入及派工，应写入本地结果目录。
+`--options` 可读入独立的选项 JSON。`--hint` 可读入同一输入指纹的生产排程或以前的离线结果。`--generate-hint` 从输入在线生成一次生产解码，`--generate-ga-hint` 从输入运行生产搜索，`--generate-campaign-hint` 用同 Recipe 连续生产策略生成新的候选起点。初解生成时间均计入墙钟。结果保存完整排程、生产复算、五项评分、逐阶段状态和界。没有求解器排程时命令退出码为 2，有硬违规时为 1。输出可能包含原始输入及派工，应写入本地结果目录。
 
 | 模式 | 可变决策与界范围 |
 | --- | --- |
@@ -21,7 +21,7 @@ python -m venv .exact-venv
 
 排序依次最大化月内完成的 wafer 数、最小化月内换线、最小化全程换线、最早结束最后一个 Lot、最早结束生产资源占用。月末是严格的右开边界。CP 换线按相邻生产事件的纯加工开始时刻计算，针卡号表示库存充足的型号。QTIME 到达即开始。BAKE 按同完整 Recipe 最多 4 个 Lot 组批，启动后第 26 小时放行 Lot，第 28 小时释放炉腔。固定 WIP 保留占用及适用的 CP 前驱状态，排除其 Lot 的重新排程和完工计分。整数时基从输入和工时求公约数，结果使用生产 epoch 毫秒；输入工时须能表示为整微秒。
 
-求解范围会记录实际时间刻度。带借机严格顺延条件时，粗刻度可能遗漏格点间的可行时刻。`--time-quantum-us 1` 可将离线模型细化到整微秒。容量上界的放松允许恰在月末完工，以覆盖不同离散刻度与格点之间的时刻。
+求解范围会记录实际时间刻度。热启动还把提示的加工、批次、PM 和借机时刻纳入公约数。带借机严格顺延条件时，粗刻度可能遗漏格点间的可行时刻。`--time-quantum-us 1` 可将离线模型细化到整微秒。容量上界的放松允许恰在月末完工，以覆盖不同离散刻度与格点之间的时刻。
 
 CP-SAT 对大规模完整热启动先尝试在完整约束内验证固定提示值，记录为 `incumbentValidation`，该阶段只证明该排程可行。之后的目标阶段不固定提示。每层界适用于该行 `boundScope` 及此前固定的目标值。只有 `previousObjectivesProven` 为真时，前层才已在相应范围内证明最优。没有原生目标界时，主目标另记一条忽略资源冲突和准备时间的路线最早完工上界。
 
@@ -44,3 +44,9 @@ $py = '.\.exact-venv\Scripts\python.exe'
 默认匹配各场景的原始单逻辑核墙钟预算。`--hint-dir` 可从先前实验读取已经单独复算的排程作为新热启动提示。`--audit-schedule` 可独立复验同一场景的导出排程。原启发式的搜索限制是完整解码和 GA 评估预算，CP-SAT 使用墙钟。原始单核匹配与扩时分开归档。
 
 本地 `tools/exact_incumbents.py` 按输入指纹登记独立复算通过的排程，只在五项字典序严格改善时更换当前最佳值。相同输入的不同种子仍分别与各自基准比较，交换的提示记录实际来源。可用 `tools/run_exact_experiment.py --incumbent-archive` 读取后作为新邻域的起点。
+
+机群邻域可用 `--group-neighborhood wait`、`deadline` 或 `spread` 选择焦点和候选工序。`--group-chain CP-A CP-C CP-B` 依次指定瓶颈、桥接和接收机群，`--group-window-hours` 控制候选工序的选择时间范围。 `--group-retime-receivers` 还允许接收机台的少量相邻工序调整时刻。`--group-minimum-moves` 可对两段改派分别要求最低数量，求解器仍按五级生产评分比较同一范围内的排程。
+
+`tools/exact_bound.py` 运行独立的月内完工片数上界。 `--keep-accepted-borrows` 进一步保留所有已被生产预排接受的借机承诺，计算该前提下的容量上界。两种上界分别记录范围。
+
+Recipe 初解根据产品路线、机台资格、配方与针卡状态和负荷生成。默认可从当前输入识别瓶颈、桥接与接收组。指定 `--campaign-profile` 时仅运行相应策略的一次解码。匹配实验可用 `tools/run_exact_experiment.py --temperature campaign --mode fixed-order`。实验分别记录原始初解与 CP-SAT 返回的五项评分。

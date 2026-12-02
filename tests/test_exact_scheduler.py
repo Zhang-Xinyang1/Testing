@@ -14,7 +14,7 @@ except ImportError:
 
 if ortools is not None:
     from diagnostics import inspect_run
-    from exact_scheduler import solve_exact
+    from exact_scheduler import OBJECTIVES, solve_exact
 
 from scheduler import HOUR, MIN, parse_date
 
@@ -114,10 +114,12 @@ class ExactSchedulerTest(unittest.TestCase):
     def test_strict_challenge_returns_infeasible_at_proven_optimum(self):
         data = data_for({'A': [['CP1', 'R', 15]]}, [('A', 2, START)])
         incumbent = self.run_case(data)['schedule']
-        response = solve_exact(data, wall_seconds=15, hint=incumbent, strict_improve='completedWafers')
-        self.assertIsNone(response['schedule'])
-        self.assertEqual(response['strictImprovement']['target'], 3)
-        self.assertEqual(response['strictImprovement']['status'], 'INFEASIBLE')
+        for index, tier in enumerate(OBJECTIVES):
+            with self.subTest(tier=tier):
+                response = solve_exact(data, wall_seconds=15, hint=incumbent, strict_improve=tier)
+                self.assertIsNone(response['schedule'])
+                self.assertEqual(len(response['strictImprovement']['assumedPrefix']), index)
+                self.assertEqual(response['strictImprovement']['status'], 'INFEASIBLE')
 
     def test_offline_marks_lots_without_eligible_equipment_unscheduled(self):
         data = data_for({'A': [['CP1', 'R', 15]]}, [('A', 2, START)])
@@ -126,6 +128,20 @@ class ExactSchedulerTest(unittest.TestCase):
         self.assertTrue(result['optimal'])
         self.assertEqual(result['rank'][0], 0)
         self.assertEqual(result['schedule']['metrics']['unscheduledLots'], 1)
+
+    def test_warm_start_refines_time_grid_for_off_grid_decoded_times(self):
+        data = data_for({'A': [['CP1', 'R', 15]]}, [('A', 2, START)])
+        hint = self.run_case(data)['schedule']
+        lot = hint['lots'][0]
+        task_lists = (hint['cpTasks'], hint['machines'][0]['tasks'], lot['cpTasks'], lot['routeTasks'])
+        for tasks in task_lists:
+            for field in ('blockStart', 'start', 'end'):
+                tasks[0][field] += 36000
+        lot['complete'] += 36000
+        result = solve_exact(data, wall_seconds=15, hint=hint, mode='fixed-order')
+        self.assertEqual(result['modelTimeQuantumUs'], 12_000_000)
+        self.assertEqual(result['rank'][0], 2)
+        self.assertGreater(result['rank'][3], -lot['complete'])
 
 
 if __name__ == '__main__':

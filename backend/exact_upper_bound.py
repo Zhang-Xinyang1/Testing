@@ -9,10 +9,12 @@ from time import monotonic
 from ortools import __version__ as ortools_version
 from ortools.sat.python import cp_model
 
+from borrow_rules import nominal_window
 from changeovers import REFERENCE_MINUTES
 from input_rules import flow_product, resolve_wip, row_key
 from platforms import card_type_allows, dedicated_card_types, normalize_platforms
-from scheduler import DAY, HOUR, MIN, _parse_route, gap, groups, initialize_resources, local_day, parse_date
+from scheduler import (DAY, HOUR, MIN, _parse_route, calendar_snapshot, gap, groups,
+                       initialize_resources, local_day, parse_date)
 
 
 BAKE_COOLDOWN = 2 * HOUR
@@ -61,7 +63,7 @@ class _Clock:
         return ticks
 
 
-def _calendar(data, start):
+def _calendar(data, start, keep_accepted_borrows):
     ctx = dict(data=data, start=start, wip=data['wip'], machineMap={},
                machines=[], eqpByType={}, chambers=[])
     initialize_resources(ctx)
@@ -87,6 +89,23 @@ def _calendar(data, start):
         if row.get('executed') and row.get('start') and row['eqp'] in fixed:
             begin = parse_date(row['start'])
             fixed[row['eqp']].append((begin, begin + row['hours'] * HOUR))
+    if keep_accepted_borrows:
+        nominal, problems = calendar_snapshot(data)
+        if problems:
+            raise ValueError('Cannot retain accepted borrow appointments for this source calendar')
+        grace_limit = max([0] + [
+            amount * 2 * MIN for route in (data.get('flows') or {}).values()
+            for step, _, amount in route if step.startswith('CP')])
+        for record in nominal:
+            if (record['status'] != 'on-time' or record['req'].get('executed')
+                    or record['eqp'] not in fixed):
+                continue
+            first, last = nominal_window(record['req'])
+            # Keep these accepted reservations without constraining the
+            # original nominal time. The latest endpoint allows any possible
+            # two-wafer processing remainder on a scheduled CP operation.
+            last = max(last, record['start'] + grace_limit) + record['duration']
+            mandatory_windows[record['eqp']].append((record['duration'], first, last))
     return machines, chambers, fixed, mandatory_windows
 
 
@@ -281,7 +300,8 @@ def _recipe_setup_rows(model, machines, cp_terms, recipe_terms, capacity, clock,
     return active
 
 
-def primary_wafer_bound(data, *, wall_seconds=30, workers=1, verified_incumbent=None, period_days=7):
+def primary_wafer_bound(data, *, wall_seconds=30, workers=1, verified_incumbent=None, period_days=7,
+                        keep_accepted_borrows=False):
     """Bound only the first lexicographic component without using a schedule.
 
     An independently verified incumbent may be supplied to search directly for
@@ -300,7 +320,7 @@ def primary_wafer_bound(data, *, wall_seconds=30, workers=1, verified_incumbent=
     total = sum(lot.quantity for lot in lots)
     if verified_incumbent is not None and verified_incumbent > total:
         raise ValueError('Verified incumbent exceeds production lot demand')
-    machines, chambers, static_blocks, mandatory_windows = _calendar(data, start)
+    machines, chambers, static_blocks, mandatory_windows = _calendar(data, start, keep_accepted_borrows)
     instants = [start, stop, *(lot.release for lot in lots)]
     instants.extend(value for blocks in static_blocks.values() for block in blocks for value in block)
     instants.extend(value for windows in mandatory_windows.values() for _, first, last in windows for value in (first, last))
@@ -313,8 +333,10 @@ def primary_wafer_bound(data, *, wall_seconds=30, workers=1, verified_incumbent=
             instants.append(parse_date(row['start']))
         elif row.get('date'):
             instants.append(local_day(parse_date(row['date'])))
+    scope = ('completion-relaxation-retaining-accepted-borrows' if keep_accepted_borrows
+             else 'global-completion-relaxation')
     common = dict(rawDemandUpperBound=total, verifiedIncumbent=verified_incumbent,
-                  modelScope='global-completion-relaxation', wallBudget=wall_seconds, workers=workers,
+                  modelScope=scope, wallBudget=wall_seconds, workers=workers,
                   engine='OR-Tools CP-SAT ' + ortools_version, periodDays=period_days,
                   cutoffRelaxation='closed')
     try:
