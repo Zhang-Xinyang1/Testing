@@ -1171,7 +1171,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                               lock_incumbent_assignments=fixed,
                               lock_incumbent_order=fixed_order,
                               calendar_intervals=calendar_intervals, movable_keys=cp_movable,
-                              reorder_machines=cp_reorder_machines)
+                              reorder_machines=cp_reorder_machines, movable_machines=selection.get('cpMachines'))
     if calendar is not None:
         calendar.bind_cp(cp)
     if cover is not None and cover.get('hasRelaxedCover'):

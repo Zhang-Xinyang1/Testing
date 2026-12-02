@@ -8,7 +8,7 @@ from scheduler import HOUR
 
 def parse_neighborhood_selection(payload):
     """Read explicit JSON operation and appointment selections for restricted search."""
-    allowed = {'cp', 'bake', 'pmIds', 'borrowIds', 'allowBorrowGrace'}
+    allowed = {'cp', 'bake', 'cpMachines', 'pmIds', 'borrowIds', 'allowBorrowGrace'}
     if not isinstance(payload, dict) or not payload or set(payload) - allowed:
         raise ValueError('无效的显式邻域选项')
     selection = {}
@@ -27,6 +27,11 @@ def parse_neighborhood_selection(payload):
         if not isinstance(payload[field], list) or any(not isinstance(key, str) or not key for key in payload[field]):
             raise ValueError('预约选择需提供预约 ID 数组')
         selection[field] = frozenset(payload[field])
+    if 'cpMachines' in payload:
+        machines = payload['cpMachines']
+        if not isinstance(machines, list) or not machines or any(not isinstance(name, str) or not name for name in machines):
+            raise ValueError('CP 调整范围须列出至少一台设备')
+        selection['cpMachines'] = frozenset(machines)
     if 'allowBorrowGrace' in payload:
         if type(payload['allowBorrowGrace']) is not bool:
             raise ValueError('借机顺延选项须为布尔值')

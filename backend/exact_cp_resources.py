@@ -649,9 +649,14 @@ def _neighborhood_order(model, nodes, keys, known, movable_keys, machine_count):
 
 
 def _variable_order(model, operations, machines, data, to_ticks, duration_ticks,
-                    month_end, hint_tasks, lock_assignments, calendar_intervals, movable_keys):
+                    month_end, hint_tasks, lock_assignments, calendar_intervals, movable_keys, movable_machines):
     plan_start, nodes, fixed = _base_nodes(machines, data, to_ticks)
     machine_ids = {machine['id']: index for index, machine in enumerate(machines)}
+    movable_machine_ids = None
+    if movable_machines is not None:
+        if set(movable_machines) - machine_ids.keys():
+            raise ValueError('CP neighborhood contains an unknown destination machine')
+        movable_machine_ids = {machine_ids[name] for name in movable_machines}
     restrictions = dedicated_card_types(data)
     forbidden = {(row['eqp'], row['recipe']) for row in data.get('constraints', ())}
     recipe_cards = {row['recipe']: row['cards'] for row in data.get('recipes', ())}
@@ -674,6 +679,8 @@ def _variable_order(model, operations, machines, data, to_ticks, duration_ticks,
         key = operation.lot_key, operation.op_index
         task = hint_tasks.get(key)
         choices = _possible_assignments(operation, machines, recipe_cards, restrictions, forbidden)
+        if movable_machine_ids is not None and key in movable_keys:
+            choices = [(machine, card) for machine, card in choices if machine in movable_machine_ids]
         if task and (machine_ids.get(task['machine']), task['card']) in choices:
             task = dict(task, machine_index=machine_ids[task['machine']])
             known[index] = task
@@ -771,13 +778,14 @@ def _variable_order(model, operations, machines, data, to_ticks, duration_ticks,
 def add_cp_resources(model, operations, machines, data, to_ticks, duration_ticks,
                      month_end, hint=None, lock_incumbent_assignments=False,
                      lock_incumbent_order=False, *, calendar_intervals=None,
-                     movable_keys=None, frozen_time_keys=None, reorder_machines=()):
+                     movable_keys=None, frozen_time_keys=None, reorder_machines=(), movable_machines=None):
     """Constrain CP routes to legal machines, card models and setup sequences.
 
     ``machines`` holds production resource records with fixed reservations in
     ``_blocks``. Extra variable calendar intervals can be supplied by machine ID.
     In a neighborhood, only ``movable_keys`` can change assignment or reorder
-    freely. ``frozen_time_keys`` locks individual incumbent operation times.
+    freely. ``movable_machines`` limits destinations of those operations.
+    ``frozen_time_keys`` locks individual incumbent operation times.
     ``reorder_machines`` thaws order only on named fixed-assignment machines.
     """
     operations = list(operations)
@@ -786,6 +794,8 @@ def add_cp_resources(model, operations, machines, data, to_ticks, duration_ticks
     reorder_machines = set(reorder_machines)
     if reorder_machines and not lock_incumbent_order:
         raise ValueError('CP machine reorder requires fixed incumbent assignments and other orders')
+    if movable_machines is not None and movable_keys is None:
+        raise ValueError('CP destination limits require a selected operation neighborhood')
     if movable_keys is not None or frozen_time_keys:
         keys = {(op.lot_key, op.op_index) for op in operations}
         for selection in (movable_keys, frozen_time_keys):
@@ -812,4 +822,5 @@ def add_cp_resources(model, operations, machines, data, to_ticks, duration_ticks
         return _locked_order(model, operations, machines, data, to_ticks, duration_ticks,
                              month_end, hint_tasks, calendar_intervals, reorder_machines)
     return _variable_order(model, operations, machines, data, to_ticks, duration_ticks,
-                           month_end, hint_tasks, lock_incumbent_assignments, calendar_intervals, movable_keys)
+                           month_end, hint_tasks, lock_incumbent_assignments, calendar_intervals, movable_keys,
+                           movable_machines)

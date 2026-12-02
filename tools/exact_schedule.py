@@ -99,7 +99,7 @@ def main():
     parser.add_argument('--neighborhood-window-hours', type=int)
     parser.add_argument('--neighborhood-flexible-calendar', action='store_true')
     parser.add_argument('--neighborhood-selection', type=Path,
-                        help='select CP/BAKE operations and movable appointments with JSON')
+                        help='select CP/BAKE operations, CP destination machines and movable appointments with JSON')
     parser.add_argument('--neighborhood-fill-on-time', action='store_true',
                         help='fill a neighborhood with near-cutoff on-time Lots when necessary')
     parser.add_argument('--group-neighborhood', choices=('wait', 'deadline', 'spread'))
