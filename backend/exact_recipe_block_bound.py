@@ -175,9 +175,11 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
     blocks, paid, capacities = _recipe_blocks(model, covers, carried, counts, horizon, prep, free, quantum_ms)
     forced = _forced_blocks(covers, work)
     assigned_groups, machine_work = defaultdict(list), defaultdict(list)
+    route_orders = set()
     routed = projected = 0
     for route in _routes(data, work):
         starts = []
+        forced_route = []
         for recipe, job in route:
             duration = job.duration // quantum_ms
             lower, upper = job.release // quantum_ms, (job.deadline - job.duration) // quantum_ms
@@ -187,9 +189,21 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
             key = recipe, job.machines
             if key in forced:
                 assigned_groups[key].append((begin, duration))
+                forced_route.append(key)
                 projected += 1
         for (prior, earliest), (current, next_earliest) in pairwise(starts):
             model.add(current >= prior + (next_earliest - earliest) // quantum_ms)
+        for prior, current in combinations(forced_route, 2):
+            if prior[0] != current[0]:
+                for machine in set(forced[prior]).intersection(forced[current]):
+                    route_orders.add((machine, prior[0], current[0]))
+
+    # When two groups with a known route order choose the same machine, the
+    # projection's two distinct blocks have that whole-block order as well.
+    for machine, earlier, later in sorted(route_orders):
+        before, after = blocks[machine, earlier], blocks[machine, later]
+        visiting_prep = 0 if carried[later] & (1 << machine) else prep
+        model.add(before.last <= after.first - visiting_prep).only_enforce_if(before.active, after.active)
 
     for (recipe, eligible), members in assigned_groups.items():
         machines_for_group = forced[recipe, eligible]
@@ -216,6 +230,7 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
 
     outcome.update(variableCount=len(model.proto.variables), constraintCount=len(model.proto.constraints),
                    blocks=len(blocks), routedCpOperations=routed, projectedCpOperations=projected,
+                   blockPrecedenceRows=len(route_orders),
                    modelProtoSha256=sha256(model.proto.SerializeToString(deterministic=True)).hexdigest(),
                    modelSeconds=monotonic()-started)
     if progress:
