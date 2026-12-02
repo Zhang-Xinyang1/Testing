@@ -6,13 +6,15 @@ from hashlib import sha256
 from math import ceil, floor, isfinite
 from time import monotonic
 
+from borrow_rules import nominal_window
 from changeovers import REFERENCE_MINUTES
-from exact_changeover_bound import _indices, _machine_masks, _machines, _required_work
+from exact_changeover_bound import _indices, _machine_masks, _machines, _merged, _required_work
+from exact_upper_bound import _calendar
 from exact_weighted_changeover_bound import _capacities, _carry, _components, weighted_changeover_certificate
 from exact_weighted_type_cover import pareto_type_cover
 from input_rules import resolve_wip
 from platforms import card_type_allows, dedicated_card_types, normalize_platforms
-from scheduler import DAY, MIN, input_fingerprint, parse_date
+from scheduler import DAY, HOUR, MIN, calendar_snapshot, input_fingerprint, local_day, parse_date
 
 
 METHOD = 'saturated-cp-shared-device-capacity'
@@ -39,9 +41,47 @@ class _Prepared:
     supported: dict
     mounts: tuple
     joint_masks: tuple
+    anchor_idle: tuple
 
 
-def _prepare(data, threshold, regions, card_prep, use_joint_profiles=False):
+def _anchor_idle_rows(data, start, work, machines, installed, recipes_by_machine):
+    _, _, fixed, _ = _calendar(data, start, keep_accepted_borrows=True)
+    movable = defaultdict(list)
+    for row in data.get('pm') or ():
+        if not row.get('start'):
+            early = local_day(parse_date(row['early']))
+            over = local_day(parse_date(row['over'])) + DAY
+            movable[row['eqp']].append((early, over, row['hours'] * HOUR))
+    appointments, _ = calendar_snapshot(data)
+    maximum_grace = max([0] + [2 * MIN * amount for route in data.get('flows', {}).values()
+                               for step, _, amount in route if step.startswith('CP')])
+    for appointment in appointments:
+        request = appointment['req']
+        if not request.get('executed') and appointment['status'] == 'on-time':
+            earliest, latest = nominal_window(request)
+            duration = appointment['duration']
+            end = max(latest, appointment['start']) + maximum_grace + duration
+            movable[appointment['eqp']].append((earliest, end, duration))
+    rows = []
+    for machine, active in sorted(recipes_by_machine.items()):
+        anchor = installed[machine]
+        recipe = anchor['recipe']
+        if recipe not in active or not anchor.get('card') or anchor.get('cardInferred'):
+            continue
+        first = min(job.release for job in work[recipe] if job.machines & (1 << machine))
+        if first <= 0:
+            continue
+        name = machines[machine]['id']
+        occupied = _merged((max(0, floor(a-start)), min(first, ceil(b-start))) for a, b in fixed[name])
+        possible_movable = sum(min(ceil(duration), max(0, min(first, ceil(b-start)) - max(0, floor(a-start))))
+                               for a, b, duration in movable[name])
+        unavoidable_idle = first - sum(b-a for a, b in occupied) - possible_movable
+        if unavoidable_idle > 0:
+            rows.append((machine, recipe, unavoidable_idle))
+    return tuple(rows)
+
+
+def _prepare(data, threshold, regions, card_prep, use_joint_profiles=False, use_anchor_idle=False):
     if type(threshold) is not int or threshold < 1:
         raise ValueError('The saturation threshold must be a positive integer')
     data = normalize_platforms(data)
@@ -76,7 +116,7 @@ def _prepare(data, threshold, regions, card_prep, use_joint_profiles=False):
         record.update(jointProfiles=True, jointProfileCount=len(joint_masks))
     supported = cover['supportedTypeMasks']
     if not cover['hasRelaxedCover']:
-        return _Prepared(record, (), devices, machine_types, caps, {}, supported, (), joint_masks)
+        return _Prepared(record, (), devices, machine_types, caps, {}, supported, (), joint_masks, ())
     bound = weighted_changeover_certificate(data, tuple(zip(regions, (65, 35))), through=threshold-1,
                                            card_prep=True, machine_capacity=False)
     if bound['monthlyChangeoversLowerBound'] < threshold:
@@ -138,8 +178,11 @@ def _prepare(data, threshold, regions, card_prep, use_joint_profiles=False):
                                for card in possible), default=0)
                 if minimum:
                     mounts.append((m, minimum, members))
+    idle = _anchor_idle_rows(data, start, work, machines, installed, recipes_by_machine) if use_anchor_idle else ()
+    if use_anchor_idle:
+        record.update(anchorIdle=True, anchorIdleDeviceRows=len(idle))
     return _Prepared(record, tuple(demands), devices, machine_types, caps, dict(carried), supported, tuple(mounts),
-                     joint_masks)
+                     joint_masks, idle)
 
 
 def _build(prepared, cp_model):
@@ -200,6 +243,8 @@ def _build(prepared, cp_model):
         if len(choices) > 1:
             model.add_max_equality(counted, choices)
         machine_load[machine].append(milliseconds * counted)
+    for machine, recipe, duration in prepared.anchor_idle:
+        machine_load[machine].append(duration * active[recipe, machine])
     for machine, terms in sorted(machine_load.items()):
         model.add(sum(terms) <= prepared.capacities[machine])
     return model, rows
@@ -245,6 +290,9 @@ def _check(prepared, assignment):
         kind = prepared.machine_types[machine]
         if any(machine in actives.get((recipe, kind), ()) for recipe in recipes):
             loads[machine] += duration
+    for machine, recipe, duration in prepared.anchor_idle:
+        if machine in actives.get((recipe, prepared.machine_types[machine]), ()):
+            loads[machine] += duration
     if any(load > prepared.capacities[machine] for machine, load in loads.items()):
         raise ValueError('Allocation exceeds an original device-month capacity')
     return {'introductions': introductions,
@@ -253,14 +301,15 @@ def _check(prepared, assignment):
 
 def replay_saturated_assignment(data, report):
     """Rebuild the original capacities and check the integer allocation in Python."""
-    prepared = _prepare(data, report['threshold'], report['regions'], report['cardPrep'], report.get('jointProfiles', False))
+    prepared = _prepare(data, report['threshold'], report['regions'], report['cardPrep'],
+                        report.get('jointProfiles', False), report.get('anchorIdle', False))
     if prepared.record['inputSha256'] != report['inputSha256']:
         raise ValueError('Assignment refers to a different input')
     return _check(prepared, report['relaxedAssignment'])
 
 
 def saturated_shared_capacity(data, *, threshold, regions, wall_seconds=30, card_prep=False,
-                              progress=None, build_only=False, use_joint_profiles=False):
+                              progress=None, build_only=False, use_joint_profiles=False, use_anchor_idle=False):
     """Solve a necessary condition for full delivery with one native worker.
 
     An allocation ignores chronology, BAKE and shared card availability.
@@ -272,7 +321,7 @@ def saturated_shared_capacity(data, *, threshold, regions, wall_seconds=30, card
     if not isfinite(wall_seconds) or wall_seconds <= 0:
         raise ValueError('A finite positive wall budget is required')
     started = monotonic()
-    prepared = _prepare(data, threshold, regions, card_prep, use_joint_profiles)
+    prepared = _prepare(data, threshold, regions, card_prep, use_joint_profiles, use_anchor_idle)
     record = prepared.record | dict(wallBudgetSeconds=wall_seconds)
     if not any(prepared.supported.values()):
         return record | dict(status='INFEASIBLE', proof='two-region-type-cover',

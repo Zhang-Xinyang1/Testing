@@ -21,6 +21,7 @@ def main():
     parser.add_argument('--region', action='append', help='supply twice with comma-separated CP types')
     parser.add_argument('--card-prep', action='store_true')
     parser.add_argument('--joint-profiles', action='store_true', help='enforce the replayed full type profile tuples')
+    parser.add_argument('--anchor-idle', action='store_true', help='charge unavoidable early idle on retained devices')
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--wall-seconds', type=float, default=30)
     parser.add_argument('--memory-mib', type=int, default=420)
@@ -45,7 +46,7 @@ def main():
     def save(record):
         if payload.get('inputSha256', record.get('inputSha256')) != record.get('inputSha256'):
             raise ValueError('Frozen input fingerprint differs from the reconstructed source')
-        temporary = output.with_suffix(output.suffix + '.tmp')
+        temporary = output.with_name('.' + output.stem + '.tmp' + output.suffix)
         write_json(temporary, record | metadata)
         temporary.replace(output)
 
@@ -88,7 +89,7 @@ def main():
         result = saturated_shared_capacity(data, threshold=args.threshold, wall_seconds=args.wall_seconds,
                                            regions=[text.split(',') for text in args.region],
                                            card_prep=args.card_prep, progress=progress, build_only=args.build_only,
-                                           use_joint_profiles=args.joint_profiles)
+                                           use_joint_profiles=args.joint_profiles, use_anchor_idle=args.anchor_idle)
     except MemoryError:
         if last:
             save(last | budget | dict(status='MEMORY_ERROR', peakJobCommitBytes=memory.peak_bytes()))

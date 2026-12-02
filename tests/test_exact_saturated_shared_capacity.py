@@ -76,6 +76,17 @@ class ExactSaturatedSharedCapacityTests(unittest.TestCase):
         witness = prepared.record | {'relaxedAssignment': [{'M0': 1}, {'M1': 1}]}
         self.assertEqual(replay_saturated_assignment(data, witness)['introductions'], 2)
 
+    def test_initial_card_idle_charges_only_open_time_before_its_first_possible_job(self):
+        data = data_for([('L1', 'R1', 'CP-A', 60), ('L2', 'R2', 'CP-A', 60)],
+                        fixed=[(0, 'R1', BEFORE, AFTER, False)])
+        data['lots'][0][4] = '2026-09-01T06:00:00+08:00'
+        data['pm'] = [{'eqp': 'M0', 'early': '2026-09-01', 'due': '2026-09-01', 'over': '2026-09-01',
+                       'hours': 1, 'start': '2026-09-01T01:00:00+08:00'}]
+        prepared = _prepare(data, 1, REGIONS, False, use_anchor_idle=True)
+        self.assertEqual(prepared.anchor_idle, ((0, 'R1', 295 * MIN),))
+        witness = prepared.record | {'relaxedAssignment': [{'M0': 1}, {'M0': 1}]}
+        self.assertEqual(replay_saturated_assignment(data, witness)['deviceLoadMs'], {'M0': 535 * MIN})
+
 
 if __name__ == '__main__':
     unittest.main()
