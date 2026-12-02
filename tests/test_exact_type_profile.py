@@ -6,10 +6,18 @@ import unittest
 from ortools.sat.python import cp_model
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
-from exact_type_profile import add_monthly_type_profiles
+from exact_type_profile import add_monthly_type_profiles, machines_for_type_profiles
 
 
 class ExactTypeProfileTests(unittest.TestCase):
+    def test_early_domains_preserve_all_supported_types_and_carried_devices(self):
+        machines = [{'id': str(i), 'type': 'A' if i < 2 else 'C'} for i in range(4)]
+        operations = [SimpleNamespace(lot_key='A', op_index=0, recipe='R'),
+                      SimpleNamespace(lot_key='B', op_index=0, recipe='S')]
+        expected = {('A', 0): {'0', '2', '3'}, ('B', 0): {'0', '1'}}
+        self.assertEqual(machines_for_type_profiles(operations, machines, ['A', 'C'], {'R': [1, 2], 'S': [1]},
+                                                   {'0': 'R'}), expected)
+
     def test_exact_type_budget_uses_carried_devices_and_one_new_device(self):
         model = cp_model.CpModel()
         machines = [{'id': str(i), 'type': 'A' if i < 2 else 'C'} for i in range(4)]

@@ -38,6 +38,20 @@ def replay_full_delivery_type_cover(data, machines, through, regions):
     return report, installed
 
 
+def machines_for_type_profiles(operations, machines, type_order, supported, installed):
+    bits = {kind: 1 << index for index, kind in enumerate(type_order)}
+    carried = defaultdict(set)
+    for machine in machines:
+        if installed is not None and machine['id'] in installed:
+            carried[installed[machine['id']], machine['type']].add(machine['id'])
+    by_recipe = {}
+    for recipe, profiles in supported.items():
+        allowed = {kind for kind, bit in bits.items() if any(mask & bit for mask in profiles)}
+        by_recipe[recipe] = {machine['id'] for machine in machines if machine['type'] in allowed and (
+            not carried.get((recipe, machine['type'])) or machine['id'] in carried[recipe, machine['type']])}
+    return {(op.lot_key, op.op_index): by_recipe[op.recipe] for op in operations}
+
+
 def add_monthly_type_profiles(model, cp, operations, machines, type_order, supported,
                               installed=None, introduction_cap=None):
     """Restrict the set of production types, independent of machine order."""

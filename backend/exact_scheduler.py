@@ -1088,6 +1088,23 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     case_seconds = monotonic() - started
     lazy_cp, cp_sorting = None, None
     cp_load = None
+    type_cover, cover, installed = None, None, None
+    domains = cp_machine_domains(partition_choices, (m['id'] for m in ctx['machines'])) if cp_encoding == 'lazy' else {}
+    if monthly_type_regions:
+        from exact_type_profile import add_monthly_type_profiles, machines_for_type_profiles, replay_full_delivery_type_cover
+
+        cover, installed = replay_full_delivery_type_cover(data, ctx['machines'], monthly_changeover_cap, monthly_type_regions)
+        type_cover = {'status': cover['status'], 'capacityMs': cover['regionCapacityUpperMs'],
+                      'baseIntroductions': cover['baseIntroductions']}
+        if cover['status'] == 'COMPLETE':
+            type_cover.update(cover['counts'])
+            if not cover['hasRelaxedCover']:
+                model.add(False)
+            elif cp_encoding == 'lazy':
+                eligible = machines_for_type_profiles(cp_ops, ctx['machines'], cover['typeOrder'],
+                                                     cover['supportedTypeMasks'], installed)
+                domains = {key: allowed & domains[key] if key in domains else allowed for key, allowed in eligible.items()}
+                type_cover['earlyMachineDomainRows'] = len(domains)
     if cp_encoding == 'sorted' or (all_monthly and mode == 'full' and capacity_cut_mode != 'none'):
         quantities = {lot['key']: lot['wafer'] for lot in ctx['lots']}
         cp_load = {(op.lot_key, op.op_index): grid.duration(op.minutes * MIN * quantities[op.lot_key]) for op in cp_ops}
@@ -1096,7 +1113,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
             model, cp_ops, ctx['machines'], cp_data, grid.at, grid.duration, grid.at(ctx['monthEnd']),
             hint=cp_hint, calendar_intervals=calendar_intervals, lazy_uniqueness=True,
             all_operations_monthly=all_monthly and capacity_cut_mode != 'none',
-            machine_domains=cp_machine_domains(partition_choices, (m['id'] for m in ctx['machines'])))
+            machine_domains=domains)
         lazy_cp.replay_refinements(cp_refinements)
     elif cp_encoding == 'sorted':
         cp = add_sorted_cp_resources(model, cp_ops, ctx['machines'], cp_data, grid.at, grid.duration,
@@ -1111,22 +1128,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                               calendar_intervals=calendar_intervals, movable_keys=cp_movable)
     if calendar is not None:
         calendar.bind_cp(cp)
-    type_cover = None
-    if monthly_type_regions:
-        from exact_type_profile import add_monthly_type_profiles, replay_full_delivery_type_cover
-
-        cover, installed = replay_full_delivery_type_cover(data, ctx['machines'], monthly_changeover_cap, monthly_type_regions)
-        type_cover = {'status': cover['status'], 'capacityMs': cover['regionCapacityUpperMs'],
-                      'baseIntroductions': cover['baseIntroductions']}
-        if cover['status'] == 'COMPLETE':
-            type_cover.update(cover['counts'])
-            if cover['hasRelaxedCover']:
-                type_cover.update(add_monthly_type_profiles(model, cp, cp_ops, ctx['machines'], cover['typeOrder'],
-                                                           cover['supportedTypeMasks'], installed=installed,
-                                                           introduction_cap=(monthly_changeover_cap
-                                                                             if installed is not None else None)))
-            else:
-                model.add(False)
+    if cover is not None and cover.get('hasRelaxedCover'):
+        type_cover.update(add_monthly_type_profiles(model, cp, cp_ops, ctx['machines'], cover['typeOrder'],
+                                                   cover['supportedTypeMasks'], installed=installed,
+                                                   introduction_cap=monthly_changeover_cap if installed is not None else None))
     add_partition_constraints(model, partition_choices, routes, monthly, cp, grid)
     capacity_cuts = None
     if all_monthly and mode == 'full' and capacity_cut_mode != 'none':
