@@ -7,6 +7,7 @@ from unittest.mock import patch
 from test_borrow_grace import fixture as borrow_grace_fixture
 from test_exact_scheduler import START, data_for, ortools
 
+from borrow_rules import grace_evidence
 from diagnostics import inspect_run
 from scheduler import HOUR, MIN, parse_date
 
@@ -77,6 +78,30 @@ class ExactCalendarTest(unittest.TestCase):
         wafers, schedule = self.solve(data, grace=True)
         self.assertEqual(wafers, 0)
         self.assertNotIn('grace', schedule['borrows'][0])
+
+    def test_covered_date_borrow_uses_same_interval_without_a_witness(self):
+        data = data_for({'P': [['CP1', 'R', 24]]}, [('P', 20, '2026-09-01 00:40:00')],
+                        borrow=[dict(eqp='CP-A', date='2026-09-01', hours=13)])
+        data['meta']['days'] = 1
+        _, reference = self.solve(data)
+        row = reference['borrows'][0]
+        task, = reference['cpTasks']
+        nominal = parse_date('2026-09-01 08:00:00')
+        witness = grace_evidence(row, task, nominal, nominal + 13 * HOUR, task['start'], task['end'])
+        self.assertIsNotNone(witness)
+        row.update(status='delayed', delay=row['start']-nominal, grace=witness)
+        solved = solve_exact(data, {'borrowTwoWaferGrace': True}, hint=reference, wall_seconds=10)
+        self.assertTrue(solved['optimal'], solved['stages'])
+        self.assertEqual(solved['borrowGraceModel'], {'ordinaryCovered': 1, 'witnessChoices': 0, 'optionalRestorations': 0})
+        scored, = solved['schedule']['borrows']
+        self.assertEqual(scored['start'], parse_date('2026-09-01 08:40:00'))
+        self.assertEqual((scored['status'], scored['delay']), ('on-time', 0))
+        self.assertNotIn('grace', scored)
+        findings, score = inspect_run(dict(input=data, result=solved['schedule']))
+        self.assertEqual(score, 20)
+        self.assertFalse([row for row in findings if row['code'].startswith('R')], findings)
+        _, pinned = self.solve_scoped(data, AppointmentScope(reference=reference), grace=True)
+        self.assertEqual(pinned['borrows'][0]['grace'], witness)
 
     def test_flexible_borrow_retains_full_duration_and_starts_in_window(self):
         data = data_for({'P': [['CP1', 'R', 24]]}, [('P', 20, '2026-09-01 04:00:00')],

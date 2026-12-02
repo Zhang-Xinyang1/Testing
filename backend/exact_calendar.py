@@ -61,6 +61,12 @@ class FlexibleCalendars:
     bake_intervals: dict
     maintenance: list
     borrows: list
+    ordinary_grace_covered: int = 0
+
+    def borrow_grace_state(self):
+        return dict(ordinaryCovered=self.ordinary_grace_covered,
+                    witnessChoices=sum(row.choice_index is not None for row in self.borrows),
+                    optionalRestorations=sum(row.restore is not None for row in self.borrows))
 
     def bind_cp(self, cp):
         """Bind each grace witness to the same machine as the reservation."""
@@ -215,11 +221,13 @@ def _operations_by_machine(ctx, routes, grid, fixed_cp_machines):
     return result
 
 
-def _grace_candidates(operations, nominal, latest):
+def _grace_candidates(operations, nominal, latest, ordinary_end=None):
     candidates = []
     for window in operations:
         last = min(window.latest_end, latest, nominal + window.grace_end_ticks)
         first = max(window.earliest_end, nominal + 1)
+        if ordinary_end is not None:
+            first = max(first, ordinary_end + 1)
         if first <= last and window.earliest_start < nominal:
             candidates.append((window.operation, first, last))
     return candidates
@@ -250,7 +258,7 @@ def _add_restored_borrow(calendar, record, fixed_wip, hint):
         return
 
 
-def _add_grace_choice(model, grid, start, ordinary, nominal, candidates, hint, name):
+def _add_grace_choice(model, grid, start, ordinary, nominal, candidates, hint, name, ordinary_end):
     choice = model.new_int_var(0, len(candidates), name + '_witness')
     normal = model.new_bool_var(name + '_ordinary')
     model.add(choice == 0).only_enforce_if(normal)
@@ -269,6 +277,8 @@ def _add_grace_choice(model, grid, start, ordinary, nominal, candidates, hint, n
     model.add_element(choice, limits, limit)
     model.add(witness_end <= limit)
     model.add(start == witness_end).only_enforce_if(~normal)
+    if ordinary_end is not None:
+        model.add(start > ordinary_end).only_enforce_if(~normal)
     if any(op.present is not None for op, _, _ in candidates):
         model.add_element(choice, [1, *(op.present if op.present is not None else 1
                                        for op, _, _ in candidates)], 1)
@@ -286,7 +296,16 @@ def _add_grace_choice(model, grid, start, ordinary, nominal, candidates, hint, n
     return choice, keys
 
 
-def _add_borrow(calendar, record, operations, hint, horizon):
+def _ordinary_grace_is_covered(record, maximum_delay):
+    request = record['req']
+    if record['status'] != 'on-time' or request.get('executed') or request.get('start') or not request.get('date'):
+        return False
+    first, last = nominal_window(request)
+    nominal = record['start']
+    return first <= nominal and nominal + maximum_delay <= last
+
+
+def _add_borrow(calendar, record, operations, hint, horizon, *, pinned_witness=False):
     model, grid = calendar.model, calendar.grid
     request = record['req']
     if request.get('executed'):
@@ -299,7 +318,14 @@ def _add_borrow(calendar, record, operations, hint, horizon):
     else:
         day = local_day(parse_date(request['date']))
         ordinary = (grid.at(day + 8 * HOUR), grid.at(day + 15 * HOUR))
-    candidates = _grace_candidates(operations, nominal, horizon - duration)
+    # An in-window two-wafer finish is the same occupied interval as an
+    # accepted ordinary appointment. Only pinned reference witnesses retain it.
+    ordinary_end = (ordinary[1] if not pinned_witness and not request.get('start')
+                    and ordinary[0] <= nominal <= ordinary[1] else None)
+    hint_start = grid.at(hint['start']) if hint and hint.get('status') != 'cancel' else None
+    if ordinary_end is not None and hint_start is not None and ordinary[0] <= hint_start <= ordinary_end:
+        hint = dict(hint, grace=None)
+    candidates = _grace_candidates(operations, nominal, horizon - duration, ordinary_end)
     if not candidates and ordinary[0] == ordinary[1]:
         return
     windows = [ordinary, *((first, last) for _, first, last in candidates)]
@@ -308,15 +334,15 @@ def _add_borrow(calendar, record, operations, hint, horizon):
     choice, keys = None, ()
     if candidates:
         choice, keys = _add_grace_choice(model, grid, start, ordinary, nominal,
-                                         candidates, hint, record['id'])
+                                         candidates, hint, record['id'], ordinary_end)
     interval = model.new_fixed_size_interval_var(start, duration, record['id'])
     calendar.cp_intervals[record['eqp']].append(interval)
     calendar.borrows.append(_Borrow(record, start, nominal_start, nominal_end, choice, keys))
     machine = calendar.ctx['machineMap'][record['eqp']]
     machine['reserved'].remove([nominal_start, nominal_end])
     machine['borrowMs'] -= record['duration']
-    if hint and hint.get('status') != 'cancel':
-        model.add_hint(start, grid.at(hint['start']))
+    if hint_start is not None and any(first <= hint_start <= last for first, last in windows):
+        model.add_hint(start, hint_start)
 
 
 def _appointment_references(ctx, scope):
@@ -374,7 +400,7 @@ def _pin_grace_borrow(calendar, record, reference, operations, fixed_wip, horizo
             raise ValueError('固定借机参考缺少原排产工序见证：' + record['id'])
         witnesses = [window for window in operations
                      if (window.operation.lot_key, window.operation.op_index) == key]
-        _add_borrow(calendar, record, witnesses, reference, horizon)
+        _add_borrow(calendar, record, witnesses, reference, horizon, pinned_witness=True)
     if len(calendar.borrows) == original_count:
         calendar.model.add(False)
         return
@@ -406,10 +432,19 @@ def add_flexible_calendars(ctx, model, routes, grid, horizon, hint=None, *, fixe
     if pinned_grace and not grace:
         raise ValueError('固定借机参考含两片顺延，须启用生产两片规则以保留原见证')
     _add_maintenance(calendar, pm_hint, active_pm, pinned_pm)
+    grace_requests = [row for row in ctx['borrows'] if active_grace
+                      and (active_borrows is None or row['id'] in active_borrows)
+                      and row['eqp'] in ctx['machineMap'] and not row['req'].get('executed')]
+    maximum_delay = max((2 * (amount * MIN) for route in ctx['data']['flows'].values()
+                         for step, _, amount in route if step.startswith('CP')), default=0) if grace_requests else 0
+    covered = {row['id'] for row in grace_requests if _ordinary_grace_is_covered(row, maximum_delay)}
+    calendar.ordinary_grace_covered = len(covered)
+    need_scheduled_grace = pinned_grace or any(row['status'] != 'cancel' and row['id'] not in covered
+                                               for row in grace_requests)
     operations = (_operations_by_machine(ctx, routes, grid, fixed_cp_machines)
-                  if active_grace or pinned_grace else defaultdict(list))
+                  if need_scheduled_grace else defaultdict(list))
     fixed_wip = defaultdict(list)
-    if active_grace or pinned_grace:
+    if pinned_grace or any(row['status'] == 'cancel' and row['req'].get('start') for row in grace_requests):
         data = ctx['data']
         source_lots = observed_lots(data)
         for wip in ctx['wip']:
@@ -430,7 +465,7 @@ def add_flexible_calendars(ctx, model, routes, grid, horizon, hint=None, *, fixe
             if active_grace and record['eqp'] in ctx['machineMap']:
                 _add_restored_borrow(calendar, record, fixed_wip, hinted)
         else:
-            witnesses = operations[record['eqp']] if active_grace else ()
+            witnesses = operations[record['eqp']] if active_grace and record['id'] not in covered else ()
             # A narrowed neighborhood may exclude an optional exceptional
             # start from the ordinary domain. A previous grace should then
             # cease to hint this appointment, rather than install a bad hint.

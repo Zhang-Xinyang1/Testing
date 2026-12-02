@@ -180,6 +180,7 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
                  cpOperations=len(cp_operations), bakeOperations=len(bake_operations),
                  modelSeconds=monotonic() - started - model.hint_seconds, hintSeconds=model.hint_seconds,
                  monthlyWindows=tightening, bakeEncoding=bake_encoding, bakePools=bake.pool_sizes,
+                 borrowGraceModel=calendar.borrow_grace_state(),
                  lotMonthBranchCount=len(monthly_branches), monthlyWaferCardinalityCuts=cardinality_cuts,
                  lotSymmetryGroups=len(lot_classes), lotMonthOrderingRows=ordering_rows,
                  releaseOrderGroups=len(release_classes), releaseOrderRows=release_order_rows)

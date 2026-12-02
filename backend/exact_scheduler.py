@@ -1268,13 +1268,14 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     hint_vars = sum(var_index in hinted for var_index, var in enumerate(model.proto.variables)
                     if var.domain[0] != var.domain[-1])
     active_vars = sum(var.domain[0] != var.domain[-1] for var in model.proto.variables)
+    borrow_grace = calendar.borrow_grace_state() if calendar is not None else None
     if progress is not None:
         progress(dict(event='model', modelSeconds=modeling_seconds, hintSeconds=hint_seconds,
                       variableCount=len(model.proto.variables),
                       constraintCount=len(model.proto.constraints),
                       activeVariables=active_vars, hintedVariables=hint_vars,
                       modelTimeQuantumUs=grid.quantum, sourceTimeQuantumUs=grid.constant_quantum,
-                      timeAnchorQuantumUs=anchor_quantum,
+                      timeAnchorQuantumUs=anchor_quantum, borrowGraceModel=borrow_grace,
                       monthlyChangeoverCap=monthly_changeover_cap,
                       monthlyTypeCover=type_cover,
                       bakeOccupiedEndCandidates=len(bake_end_candidates),
@@ -1357,6 +1358,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 engine='OR-Tools CP-SAT ' + ortools_version, modelTimeQuantumUs=grid.quantum,
                 sourceTimeQuantumUs=grid.constant_quantum, timeAnchorQuantumUs=anchor_quantum,
                 horizonTicks=horizon, wallBudget=wall_seconds, workers=workers, inputSha256=fingerprint,
+                borrowGraceModel=borrow_grace,
                 variableCount=len(model.proto.variables), constraintCount=len(model.proto.constraints),
                 caseSeconds=case_seconds, cpModelSeconds=cp_seconds, bakeModelSeconds=bake_seconds,
                 modelSeconds=modeling_seconds, hintSeconds=hint_seconds,
