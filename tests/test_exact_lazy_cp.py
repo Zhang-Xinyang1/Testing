@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from functools import partial
+from itertools import permutations, product
 from pathlib import Path
 import sys
 import unittest
@@ -45,7 +46,7 @@ def _machine(key, recipe, card, periods=()):
                 _blocks=[(_instant(left), _instant(right)) for left, right, _ in periods])
 
 
-def _build(builder, machines, operations, cutoff, horizon, borrow=False):
+def _build(builder, machines, operations, cutoff, horizon, borrow=False, optional=()):
     model = cp_model.CpModel()
     data = {'meta': {'start': '2026-09-01'}, 'eqp': machines,
             'recipes': [{'recipe': 'R', 'cards': ['C']}, {'recipe': 'S', 'cards': ['F']}],
@@ -56,7 +57,8 @@ def _build(builder, machines, operations, cutoff, horizon, borrow=False):
         start = model.new_int_var(0, horizon-duration, key + '_start')
         end = model.new_int_var(duration, horizon, key + '_end')
         model.add(end == start + duration)
-        modeled.append(_Operation(key, 0, ['A'], recipe, block, start, end))
+        present = model.new_bool_var(key + '_present') if key in optional else None
+        modeled.append(_Operation(key, 0, ['A'], recipe, block, start, end, present))
     calendars = {}
     if borrow:
         starts = model.new_int_var(18, 22, 'actual_borrow_start')
@@ -98,7 +100,108 @@ def _objective(model, cp, ops, cutoff):
     return score
 
 
+def _prefix_optimum():
+    # Independent enumeration. Fixed WIP at [-2,2) and [14,18) occupies M2 and
+    # sets the card state. The only movable reservation is a four-minute borrow.
+    offers = {'W': ('R', 4, 2), 'U': ('R', 5, 3), 'V': ('S', 8, 5), 'X': ('S', 12, 3)}
+    candidates = []
+    for u, v, x in product((0, 1), repeat=3):
+        if v and not u:
+            continue
+        chosen = [key for key, present in zip('WUVX', (1, u, v, x)) if present]
+        for attempt in permutations([*chosen, 'fixed']):
+            for borrow in range(18, 23):
+                free, state, changes = 2, 'R', 0
+                for task in attempt:
+                    if task == 'fixed':
+                        if free > 14:
+                            break
+                        free, recipe = 18, 'S'
+                    else:
+                        recipe, processing, _ = offers[task]
+                        setup = 0 if state == recipe else 120 + (3 if recipe == 'R' else 4)
+                        span = setup + processing
+                        if free < borrow + 4 and free + span > borrow:
+                            free = borrow + 4
+                        free += span
+                        if free >= 37:
+                            break
+                    changes += int(state != recipe)
+                    state = recipe
+                else:
+                    packed = 100 * sum(offers[key][2] for key in chosen) - 11 * changes
+                    candidates.append((packed, tuple(chosen)))
+    return max(candidates)
+
+
 class ExactLazyCpTest(unittest.TestCase):
+    def test_optional_monthly_prefix_matches_explicit_and_independent_enumeration(self):
+        before = {'start': '2026-08-31T23:58:00+08:00', 'end': '2026-09-01T00:02:00+08:00',
+                  'recipe': 'R', 'card': 'C'}
+        later = {'start': '2026-09-01T00:14:00+08:00', 'end': '2026-09-01T00:18:00+08:00',
+                 'recipe': 'S', 'card': 'F'}
+        machines = [_machine('M2', 'R', 'C', [(-2, 2, before), (14, 18, later)])]
+        routes = [('W', 'R', 4), ('U', 'R', 5), ('V', 'S', 8), ('X', 'S', 12)]
+        expected, chosen_keys = _prefix_optimum()
+        self.assertEqual((expected, chosen_keys), (989, ('W', 'U', 'V')))
+
+        for encoding, builder in [('explicit', add_cp_resources), ('lazy', add_lazy_cp_resources),
+                                  ('sparse', partial(add_lazy_cp_resources, lazy_uniqueness=True))]:
+            with self.subTest(encoding=encoding):
+                model, cp, ops = _build(builder, machines, routes, 37, 50, True, optional='UVX')
+                select = {'W': 1, **{op.lot_key: op.present for op in ops[1:]}}
+                model.add_implication(select['V'], select['U'])
+                for op in ops:
+                    model.add(op.end < 37).only_enforce_if(select[op.lot_key])
+                score = 100 * sum(weight * select[key] for key, weight in zip('WUVX', (2, 3, 5, 3)))
+                score -= 10 * cp.monthly_changes + cp.whole_changes
+                model.maximize(score)
+                if encoding == 'explicit':
+                    solver = _solver()
+                    status = solver.solve(model)
+                else:
+                    status, solver, _ = _close(model, cp)
+                    self.assertEqual(cp.refine_physical_order(solver)[0], 0)
+                self.assertEqual(status, cp_model.OPTIMAL)
+                self.assertEqual(solver.value(score), expected)
+                self.assertEqual(tuple(op.lot_key for op in ops if cp.selected(solver, op.lot_key, 0)), chosen_keys)
+                self.assertEqual((solver.value(cp.monthly_changes), solver.value(cp.whole_changes)), (1, 1))
+
+    def test_absent_operation_with_a_machine_choice_occupies_no_calendar(self):
+        machines = [_machine('M1', 'R', 'C'), _machine('M2', 'R', 'C')]
+        builder = partial(add_lazy_cp_resources, lazy_uniqueness=True)
+        model, cp, ops = _build(builder, machines, [('U', 'S', 8), ('V', 'R', 6)], 40, 45, True, optional='U')
+        absent, present = ops
+        model.add(absent.present == 0)
+        model.add(cp.machine_assignment('U', 0) == 1)
+        model.add(cp.machine_assignment('V', 0) == 1)
+        # These arbitrary coordinates would collide with every start of the
+        # flexible borrow if the absent work occupied a machine interval.
+        model.add(absent.block_start == 17)
+        model.add(absent.start == 20)
+        model.add(present.block_start == 10)
+        model.add(present.start == 10)
+        status, solver, _ = _close(model, cp)
+        self.assertEqual(status, cp_model.OPTIMAL)
+        self.assertIsNone(cp.selected(solver, 'U', 0))
+        self.assertEqual(cp.selected(solver, 'V', 0).machine, 'M2')
+        index = cp._cp._operations['U', 0]
+        variable = cp._cp._nodes[index].predecessor
+        self.assertEqual(solver.value(variable), index)
+        self.assertNotIn(variable.index, cp.refine_physical_order(solver)[1])
+
+    def test_linked_dummy_cannot_choose_an_absent_predecessor(self):
+        builder = partial(add_lazy_cp_resources, lazy_uniqueness=True)
+        model, cp, (operation,) = _build(builder, [_machine('M1', 'R', 'C')],
+                                          [('U', 'R', 4)], 40, 45, optional='U')
+        model.add(operation.present == 0)
+        nodes = cp._cp._nodes
+        model.add(nodes[0].predecessor == 1)
+        # Link the dummy arc alone. This check does not depend on whether the
+        # absent node's own, still-unmaterialized self arc claims its index.
+        cp.replay_refinements([(0, 1)])
+        self.assertEqual(_solver().solve(model), cp_model.INFEASIBLE)
+
     def test_physical_links_next_to_fixed_wip_use_the_old_response_safely(self):
         before = {'start': '2026-08-31T23:58:00+08:00', 'end': '2026-09-01T00:03:00+08:00',
                   'recipe': 'R', 'card': 'C'}
