@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / 'backend'))
 
 from diagnostics import inspect_run
 from exact_hint import generate_production_hint
-from exact_scheduler import MODES, solve_exact
+from exact_scheduler import MODES, OBJECTIVES, solve_exact
 from input_rules import resolve_wip
 from optimizer import POLICIES
 from platforms import normalize_platforms
@@ -50,6 +50,15 @@ def main():
     parser.add_argument('--mode', choices=MODES, default='full')
     parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--wall-seconds', type=float, required=True)
+    parser.add_argument('--time-quantum-us', type=int,
+                        help='refine the time grid by a common divisor, 1 enables whole microseconds')
+    parser.add_argument('--neighborhood-size', type=int, default=6)
+    parser.add_argument('--neighborhood-offset', type=int, default=0)
+    parser.add_argument('--neighborhood-window-hours', type=int)
+    parser.add_argument('--strict-improve', choices=OBJECTIVES,
+                        help='test a strict improvement at one ranking tier, holding earlier tiers equal')
+    parser.add_argument('--require-monthly-lot', action='append', default=[],
+                        help='require this source Lot row key to finish before the month boundary')
     startup = parser.add_mutually_exclusive_group()
     startup.add_argument('--hint', type=Path, help='production schedule or a previous exact result')
     startup.add_argument('--generate-hint', action='store_true', help='run one production decode')
@@ -58,7 +67,7 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.wall_seconds) or args.wall_seconds <= 0 or args.workers < 1:
         parser.error('wall-seconds and workers must be positive')
-    if args.mode in ('fixed-order', 'fixed-assignments') and not (
+    if (args.mode in ('fixed-order', 'fixed-assignments', 'neighborhood') or args.strict_improve) and not (
             args.hint or args.generate_hint or args.generate_ga_hint):
         parser.error('the selected restriction mode requires an incumbent source')
     if args.out.exists():
@@ -87,7 +96,12 @@ def main():
     remaining = args.wall_seconds - (prepared - started)
     if remaining > 0:
         response = solve_exact(data, options, wall_seconds=remaining, workers=args.workers,
-                               hint=hint, mode=args.mode)
+                               hint=hint, mode=args.mode, neighborhood_size=args.neighborhood_size,
+                               neighborhood_offset=args.neighborhood_offset,
+                               neighborhood_window_hours=args.neighborhood_window_hours,
+                               strict_improve=args.strict_improve,
+                               required_monthly_lots=args.require_monthly_lot,
+                               time_quantum_us=args.time_quantum_us)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')

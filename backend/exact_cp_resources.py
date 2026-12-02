@@ -519,8 +519,33 @@ def _prep_and_changes(model, node, index, candidates, nodes, previous_card, prev
     return monthly_change, change
 
 
+def _neighborhood_order(model, nodes, keys, known, movable_keys, machine_count):
+    fixed = set()
+    timelines = defaultdict(list)
+    for index, key in keys.items():
+        if key in movable_keys:
+            continue
+        fixed.add(index)
+        task = known[index]
+        timelines[task['machine_index']].append((task['start'], index))
+
+    anchors = {}
+    for machine, timeline in timelines.items():
+        previous = machine
+        for _, index in sorted(timeline):
+            anchors[index] = previous
+            if previous != machine:
+                model.add(nodes[index].block_start >= nodes[previous].end)
+            previous = index
+        anchors[machine] = previous
+    # Movable operations and fixed-clock WIP can sit between two consecutive
+    # retained operations. Another retained operation cannot be interposed.
+    insertable = set(range(machine_count, len(nodes))) - fixed
+    return anchors, insertable
+
+
 def _variable_order(model, operations, machines, data, to_ticks, duration_ticks,
-                    month_end, hint_tasks, lock_assignments, calendar_intervals):
+                    month_end, hint_tasks, lock_assignments, calendar_intervals, movable_keys):
     plan_start, nodes, fixed = _base_nodes(machines, data, to_ticks)
     machine_ids = {machine['id']: index for index, machine in enumerate(machines)}
     restrictions = dedicated_card_types(data)
@@ -550,9 +575,12 @@ def _variable_order(model, operations, machines, data, to_ticks, duration_ticks,
             known[index] = task
         else:
             task = None
-        if lock_assignments:
+        retain_assignment = lock_assignments or (movable_keys is not None and key not in movable_keys)
+        if retain_assignment:
             if task is None:
                 raise ValueError(f'Fixed CP assignment requires an eligible incumbent assignment for {key}')
+            if movable_keys is not None and operation.present is not None:
+                raise ValueError('A CP operation retained in the neighborhood must be mandatory')
             choices = [(task['machine_index'], task['card'])]
         if not choices:
             raise ValueError(f'CP operation has no eligible machine/card assignment: {key}')
@@ -581,14 +609,24 @@ def _variable_order(model, operations, machines, data, to_ticks, duration_ticks,
     packed_state = _PackedState(*end_bounds, len(cards), len(machines))
     # A single Element retrieves all predecessor state in large flexible cases.
     # The mixed radix keeps the machine, card and finish uniquely decodable.
-    pack = len(nodes) > 256 and not lock_assignments and packed_state.maximum < 10**15
+    pack = (len(nodes) > 256 and not lock_assignments and movable_keys is None
+            and packed_state.maximum < 10**15)
     packed = _pack_values(model, nodes, packed_state, state_hints) if pack else None
     eligible_by_mask = {mask: [index for index, other in enumerate(masks) if mask & other]
                         for mask in set(masks)}
+    anchors, insertable = ({}, set()) if movable_keys is None else _neighborhood_order(
+        model, nodes, keys, known, movable_keys, len(machines),
+    )
     monthly, whole = [], []
     for index, node in enumerate(nodes):
+        eligible = eligible_by_mask[masks[index]]
+        if index in anchors:
+            anchor = anchors[index]
+            eligible = [other for other in eligible if other == anchor or (
+                other in insertable and (index < len(machines) or anchor < len(machines)
+                                         or _bounds(nodes[other].end)[1] > ends_min[anchor]))]
         expression, candidates, entries, position = _build_predecessor(
-            model, index, nodes, eligible_by_mask[masks[index]], ends_min, keys,
+            model, index, nodes, eligible, ends_min, keys,
         )
         previous = predecessor_hint.get(index)
         if previous in candidates:
@@ -628,16 +666,42 @@ def _variable_order(model, operations, machines, data, to_ticks, duration_ticks,
 
 def add_cp_resources(model, operations, machines, data, to_ticks, duration_ticks,
                      month_end, hint=None, lock_incumbent_assignments=False,
-                     lock_incumbent_order=False, *, calendar_intervals=None):
+                     lock_incumbent_order=False, *, calendar_intervals=None,
+                     movable_keys=None, frozen_time_keys=None):
     """Constrain CP routes to legal machines, card models and setup sequences.
 
     ``machines`` holds production resource records with fixed reservations in
     ``_blocks``. Extra variable calendar intervals can be supplied by machine ID.
+    In a neighborhood, only ``movable_keys`` can change assignment or reorder
+    freely. ``frozen_time_keys`` locks individual incumbent operation times.
     """
+    operations = list(operations)
     hint_tasks = {(task['lotKey'], task['opIndex']): task for task in (hint or {}).get('cpTasks', ())}
     calendar_intervals = calendar_intervals or {}
+    if movable_keys is not None or frozen_time_keys:
+        keys = {(op.lot_key, op.op_index) for op in operations}
+        for selection in (movable_keys, frozen_time_keys):
+            if selection is not None and set(selection) - keys:
+                raise ValueError('CP neighborhood contains an unknown operation key')
+    if movable_keys is not None:
+        if lock_incumbent_order or lock_incumbent_assignments:
+            raise ValueError('CP neighborhood cannot also lock all incumbent assignments or order')
+        movable_keys = set(movable_keys)
+    if frozen_time_keys:
+        for op in operations:
+            key = op.lot_key, op.op_index
+            if key not in frozen_time_keys:
+                continue
+            task = hint_tasks.get(key)
+            if task is None:
+                raise ValueError(f'Fixed CP timing requires an incumbent task for {key}')
+            model.add(op.block_start == to_ticks(task['blockStart']))
+            model.add(op.start == to_ticks(task['start']))
+            model.add(op.end == to_ticks(task['end']))
+            if op.present is not None:
+                model.add(op.present == 1)
     if lock_incumbent_order:
         return _locked_order(model, operations, machines, data, to_ticks, duration_ticks,
                              month_end, hint_tasks, calendar_intervals)
     return _variable_order(model, operations, machines, data, to_ticks, duration_ticks,
-                           month_end, hint_tasks, lock_incumbent_assignments, calendar_intervals)
+                           month_end, hint_tasks, lock_incumbent_assignments, calendar_intervals, movable_keys)

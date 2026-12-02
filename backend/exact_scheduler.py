@@ -14,6 +14,7 @@ from changeovers import REFERENCE_MINUTES, temperature_code
 from exact_bake_resources import add_bake_resources
 from exact_calendar import add_flexible_calendars
 from exact_cp_resources import add_cp_resources
+from exact_neighborhood import neighborhood_operations
 from input_rules import flow_product, resolve_wip, row_key
 from optimizer import overall_objective
 from platforms import card_type_allows, dedicated_card_types, normalize_platforms
@@ -24,7 +25,7 @@ from scheduler import (DAY, HOUR, MIN, _parse_route, groups, initialize_resource
 
 OBJECTIVES = ('completedWafers', 'monthlyChangeovers', 'wholeChangeovers',
               'lastLot', 'occupiedThrough')
-MODES = ('full', 'nominal-calendar', 'fixed-order', 'fixed-assignments')
+MODES = ('full', 'nominal-calendar', 'fixed-order', 'fixed-assignments', 'neighborhood')
 
 
 def _micros(milliseconds):
@@ -175,7 +176,7 @@ def _operation_duration(lot, step, amount):
     raise ValueError('无效工序：' + step)
 
 
-def _time_domain(ctx):
+def _time_domain(ctx, time_quantum_us=None):
     data = ctx['data']
     instants = [ctx['start'], ctx['monthEnd']]
     instants.extend(lot['ready'] for lot in ctx['lots'])
@@ -200,6 +201,10 @@ def _time_domain(ctx):
     grid = TimeGrid(ctx['start'], instants, durations + [
         _operation_duration(lot, step, amount)
         for lot in ctx['lots'] for step, _, amount in lot['ops']])
+    if time_quantum_us is not None:
+        if type(time_quantum_us) is not int or time_quantum_us <= 0:
+            raise ValueError('指定时间刻度须为正整数微秒')
+        grid.quantum = gcd(grid.quantum, time_quantum_us)
     # Any tasks beyond the final calendar obligation can be right-compacted in
     # a serial topological order. One maximal setup per CP and one full oven
     # occupancy per BAKE bound that tail while retaining the month boundary.
@@ -312,9 +317,10 @@ def _monthly_indicator(model, reference, month_end, name, allow_negative=False):
     return inside
 
 
-def _route_operations(model, ctx, grid, horizon):
+def _route_operations(model, ctx, grid, horizon, timing_windows=None):
     routes, monthly = {}, {}
     month_end = grid.at(ctx['monthEnd'])
+    timing_windows = timing_windows or {}
     for lot in ctx['lots']:
         if lot.get('unscheduledReason'):
             continue
@@ -329,11 +335,17 @@ def _route_operations(model, ctx, grid, horizon):
             tail -= duration
             if step != 'QTIME1':
                 earliest = max(0, earliest)
-            start = model.new_int_var(earliest, horizon - tail - duration, name + '_start')
-            end = model.new_int_var(earliest + duration, horizon - tail, name + '_end')
+            window = timing_windows.get((key, index), ())
+            latest_start = horizon - tail - duration
+            start_low, start_high = ((max(earliest, window[2]), min(latest_start, window[3]))
+                                     if window else (earliest, latest_start))
+            start = model.new_int_var(start_low, start_high, name + '_start')
+            end = model.new_int_var(start_low + duration, start_high + duration, name + '_end')
             model.add(end == start + duration)
             if step.startswith('CP'):
-                block = model.new_int_var(earliest, horizon - tail - duration, name + '_prep')
+                block_low, block_high = ((max(earliest, window[0]), min(start_high, window[1]))
+                                         if window else (earliest, start_high))
+                block = model.new_int_var(block_low, block_high, name + '_prep')
                 model.add(block <= start)
                 model.add(block >= previous)
             else:
@@ -349,6 +361,25 @@ def _route_operations(model, ctx, grid, horizon):
         monthly[key] = _monthly_indicator(model, previous, month_end, key + '_in_month',
                                           allow_negative=earliest < 0)
     return routes, monthly
+
+
+def _timing_windows(hint, movable, grid, hours):
+    if hours is None:
+        return None
+    if isinstance(hours, bool) or not isfinite(hours) or hours <= 0 or hours != int(hours):
+        raise ValueError('邻域时间窗须为正整数小时')
+    radius = grid.duration(hours * HOUR)
+    limits = {}
+    for lot in hint['lots']:
+        for task in lot['routeTasks']:
+            if task['step'] == 'QTIME1':
+                continue
+            key = lot['key'], task['opIndex']
+            start = grid.at(task['start'])
+            block = grid.at(task.get('blockStart', task['start']))
+            slack = radius if key in movable else 0
+            limits[key] = (block-slack, block+slack, start-slack, start+slack)
+    return limits
 
 
 def _hint_timings(model, routes, monthly, grid, month_end, hint):
@@ -497,9 +528,10 @@ class _ScheduleModel(cp_model.CpModel):
 
 
 def _solution_stages(model, objectives, deadline, workers, seed, progress, scope,
-                     primary_upper, lightly_preprocess):
-    stages, best, proven_prefix = [], None, True
-    if lightly_preprocess:
+                     primary_upper, lightly_preprocess, challenge):
+    first_index = OBJECTIVES.index(challenge) if challenge else 0
+    stages, best, proven_prefix = [], None, first_index == 0
+    if lightly_preprocess and not challenge:
         model.maximize(objectives[0])
         available = deadline - monotonic()
         if available > 3:
@@ -522,7 +554,8 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             if progress is not None:
                 progress(dict(record, event='stage'))
     fractions = (0.52, 0.20, 0.12, 0.09, 0.07)
-    for index, (name, expression) in enumerate(zip(OBJECTIVES, objectives)):
+    for index in range(first_index, len(OBJECTIVES)):
+        name, expression = OBJECTIVES[index], objectives[index]
         available = deadline - monotonic()
         if available <= 0:
             break
@@ -575,19 +608,18 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
         if progress is not None:
             progress(dict(row, event='stage'))
         if (status not in (cp_model.OPTIMAL, cp_model.FEASIBLE, cp_model.UNKNOWN) or best is None
-                or (lightly_preprocess and index == 0 and status == cp_model.UNKNOWN)):
+                or (lightly_preprocess and index == 0 and status != cp_model.OPTIMAL)):
             break
     return best, stages
 
 
-def _incumbent_floor(model, objectives, score, grid, hint_is_valid):
-    if not hint_is_valid:
-        return
-    limits = (*(int(value) for value in score[:3]), grid.at(-score[3]), grid.at(-score[4]))
+def _rank_targets(score, grid):
+    return int(score[0]), -int(score[1]), -int(score[2]), grid.at(-score[3]), grid.at(-score[4])
+
+
+def _incumbent_floor(model, objectives, limits):
     tied = []
     for index, (expression, target) in enumerate(zip(objectives, limits)):
-        if index in (1, 2):
-            target = -target
         floor = model.add(expression >= target if index == 0 else expression <= target)
         if tied:
             floor.only_enforce_if(tied)
@@ -601,13 +633,20 @@ def _incumbent_floor(model, objectives, score, grid, hint_is_valid):
 
 
 def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode='full',
-                progress=None):
+                progress=None, neighborhood_size=6, neighborhood_offset=0,
+                neighborhood_window_hours=None, strict_improve=None, required_monthly_lots=(),
+                time_quantum_us=None):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
-    restricted = mode in ('fixed-order', 'fixed-assignments')
+    fixed = mode in ('fixed-order', 'fixed-assignments')
+    restricted = fixed or mode == 'neighborhood'
     if mode not in MODES or (restricted and hint is None):
         raise ValueError('无效求解模式，限制模式需要同一冻结输入的已验收排程')
+    if strict_improve is not None and (strict_improve not in OBJECTIVES or hint is None):
+        raise ValueError('严格改进检验需要已有排程及有效的目标层级')
+    if neighborhood_window_hours is not None and mode != 'neighborhood':
+        raise ValueError('工序时间窗只适用于精确邻域')
     if not isfinite(wall_seconds) or wall_seconds <= 0 or workers < 1:
         raise ValueError('求解预算与工作线程数必须为正')
     options = dict(options or {}, strategy='attainment', optimizationObjective='overall-mps')
@@ -620,9 +659,18 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if options.get('borrowTwoWaferGrace', data.get('borrowTwoWaferGrace', False)):
         options['borrowTwoWaferGrace'] = True
     _load_lots(ctx)
-    grid, horizon = _time_domain(ctx)
+    grid, horizon = _time_domain(ctx, time_quantum_us)
     model = _ScheduleModel()
-    routes, monthly = _route_operations(model, ctx, grid, horizon)
+    cp_movable, bake_movable, windows = None, None, None
+    if mode == 'neighborhood':
+        cp_movable, bake_movable = neighborhood_operations(
+            hint, neighborhood_size, neighborhood_offset, required_monthly_lots)
+        windows = _timing_windows(hint, cp_movable | bake_movable, grid, neighborhood_window_hours)
+    routes, monthly = _route_operations(model, ctx, grid, horizon, windows)
+    for key in dict.fromkeys(required_monthly_lots):
+        if key not in monthly:
+            raise ValueError('指定 Lot 缺少可排的完整路线：' + key)
+        model.add(monthly[key] == 1)
     cp_ops, bake_ops = [], []
     for route in routes.values():
         cp_ops.extend(op for op in route if op.step.startswith('CP'))
@@ -638,16 +686,16 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     case_seconds = monotonic() - started
     cp = add_cp_resources(model, cp_ops, ctx['machines'], data, grid.at, grid.duration,
                           grid.at(ctx['monthEnd']), hint=hint,
-                          lock_incumbent_assignments=restricted,
+                          lock_incumbent_assignments=fixed,
                           lock_incumbent_order=mode == 'fixed-order',
-                          calendar_intervals=calendar_intervals)
+                          calendar_intervals=calendar_intervals, movable_keys=cp_movable)
     if calendar is not None:
         calendar.bind_cp(cp)
     cp_seconds = monotonic() - started - case_seconds
     bake = add_bake_resources(model, bake_ops, ctx['chambers'], grid.at, grid.duration,
-                              horizon, hint=hint, lock_incumbent_batches=restricted,
+                              horizon, hint=hint, lock_incumbent_batches=fixed,
                               lock_incumbent_order=mode == 'fixed-order',
-                              calendar_intervals=bake_intervals)
+                              calendar_intervals=bake_intervals, movable_keys=bake_movable)
     bake_seconds = monotonic() - started - case_seconds - cp_seconds
     finish = model.new_int_var(0, horizon, 'last_lot')
     occupied = model.new_int_var(0, horizon, 'occupied_through')
@@ -659,13 +707,22 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     objectives = (wafers, cp.monthly_changes, cp.whole_changes, finish, occupied)
     encoding_seconds = model.hint_seconds
     modeling_seconds = monotonic() - started - encoding_seconds
+    assumed_prefix, strict_target = None, None
     if hint is not None:
         _hint_timings(model, routes, monthly, grid, ctx['monthEnd'], hint)
         score = overall_objective(hint)
         model.add_hint(finish, grid.at(-score[3]))
         model.add_hint(occupied, grid.at(-score[4]))
-        _incumbent_floor(model, objectives, score, grid,
-                         mode != 'nominal-calendar' or not any(row.get('grace') for row in hint['borrows']))
+        limits = _rank_targets(score, grid)
+        if strict_improve:
+            tier = OBJECTIVES.index(strict_improve)
+            assumed_prefix = dict(zip(OBJECTIVES, limits[:tier]))
+            for index, value in enumerate(limits[:tier]):
+                model.add(objectives[index] == value)
+            strict_target = limits[tier] + (1 if tier == 0 else -1)
+            model.add(objectives[tier] >= strict_target if tier == 0 else objectives[tier] <= strict_target)
+        elif mode != 'nominal-calendar' or not any(row.get('grace') for row in hint['borrows']):
+            _incumbent_floor(model, objectives, limits)
     solve_started = monotonic()
     hint_seconds = solve_started - started - modeling_seconds
     hinted = set(model.proto.solution_hint.vars)
@@ -680,10 +737,17 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     scope = {'full': 'all-production-decisions-with-preplaced-cancellation-status',
              'nominal-calendar': 'fixed-production-calendar',
              'fixed-order': 'fixed-assignments-batches-and-orders',
-             'fixed-assignments': 'fixed-assignments-and-batches'}[mode]
+             'fixed-assignments': 'fixed-assignments-and-batches',
+             'neighborhood': ('selected-operations-and-time-windows' if windows is not None
+                              else 'selected-cp-and-bake-operations')}[mode]
+    if required_monthly_lots:
+        scope += '-with-required-lots'
+    if grid.quantum > 1:
+        scope += '-on-%dus-grid' % grid.quantum
     solver, stages = _solution_stages(model, objectives, deadline, workers,
                                      int(options.get('seed', 0)), progress, scope, primary_upper,
-                                     hint is not None and not restricted and len(cp_ops) >= 256)
+                                     hint is not None and not restricted and len(cp_ops) >= 256,
+                                     strict_improve)
     schedule, rank = None, None
     render_started = monotonic()
     if solver is not None:
@@ -704,6 +768,15 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 modelSeconds=modeling_seconds, hintSeconds=hint_seconds,
                 solveSeconds=render_started-solve_started, activeVariables=active_vars,
                 hintedVariables=hint_vars, calendarFreeWaferUpperBound=primary_upper,
+                neighborhood=({'size': neighborhood_size, 'offset': neighborhood_offset,
+                               'movableCp': len(cp_movable), 'movableBake': len(bake_movable),
+                               'windowHours': neighborhood_window_hours}
+                              if mode == 'neighborhood' else None),
+                strictImprovement=({'objective': strict_improve, 'assumedPrefix': assumed_prefix,
+                                    'target': strict_target,
+                                    'status': stages[0]['status'] if stages else 'NOT_RUN'}
+                                   if strict_improve else None),
+                requiredMonthlyLots=list(required_monthly_lots),
                 renderSeconds=monotonic()-render_started, totalSeconds=monotonic()-started,
                 calendarPolicy=('flexible-windows' if calendar is not None else
                                 'production-nominal-plus-incumbent-grace' if grace else 'production-nominal'),

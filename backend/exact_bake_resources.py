@@ -103,16 +103,21 @@ def _witness_batches(hint, operation_by_key, order):
 
 def add_bake_resources(model, operations, chambers, to_ticks, duration_ticks, horizon,
                        hint=None, lock_incumbent_batches=False, lock_incumbent_order=False,
-                       *, calendar_intervals=None):
+                       *, calendar_intervals=None, movable_keys=None):
     """Schedule every present BAKE operation in one same-recipe batch.
 
     The earliest input operation in each batch represents that batch on its
     chamber. Other members start at the representative's start. The route
     model releases lots after heating and processing, while the chamber also
-    remains occupied during cooldown.
+    remains occupied during cooldown. When a movable set is supplied, only
+    those operations can regroup or change chamber. Each touched incumbent
+    batch must be entirely movable.
     """
-    if lock_incumbent_order and not lock_incumbent_batches:
+    restricted = lock_incumbent_batches or movable_keys is not None
+    if lock_incumbent_order and not restricted:
         raise ValueError('Locking BAKE chamber order requires locked batches')
+    movable = set(movable_keys or ())
+    keep_order = lock_incumbent_order or movable_keys is not None
     operations = list(operations)
     warmup = duration_ticks(WARMUP)
     release = duration_ticks(WARMUP + PROCESSING)
@@ -132,8 +137,13 @@ def add_bake_resources(model, operations, chambers, to_ticks, duration_ticks, ho
     if len(order) != len(keys):
         raise ValueError('Duplicate BAKE operation key')
     witness_leaders, witness_batches = _witness_batches(hint, dict(zip(keys, operations)), order)
-    if lock_incumbent_batches and any(key not in witness_leaders for key in keys):
+    if restricted and any(key not in witness_leaders for key in keys):
         raise ValueError('The incumbent lacks a batch for a modeled BAKE operation')
+    if movable - order.keys():
+        raise ValueError('Unknown BAKE operation in the movable set')
+    if movable and any((key in movable) != (leader in movable)
+                       for key, leader in witness_leaders.items()):
+        raise ValueError('The BAKE movable set must include each touched batch in full')
 
     by_recipe = defaultdict(list)
     chamber_order = defaultdict(list)
@@ -145,12 +155,12 @@ def add_bake_resources(model, operations, chambers, to_ticks, duration_ticks, ho
         witness_leader = witness_leaders.get(key)
         known = witness_leader is not None
         will_lead = witness_leader == key
+        frozen = restricted and key not in movable
+        group = (operation.recipe, witness_leader if frozen else None)
         alternatives = []
-        for leader_index, leader, lower, upper in by_recipe[operation.recipe]:
+        for leader_index, leader, lower, upper in by_recipe[group]:
             leader_key = _operation_key(leader.operation)
             if leader_key[0] == key[0] or earliest > upper or latest < lower:
-                continue
-            if lock_incumbent_batches and witness_leader != leader_key:
                 continue
             selected = model.new_bool_var(f'bake_member_{index}_{leader_index}')
             model.add(operation.start == leader.operation.start).only_enforce_if(selected)
@@ -163,7 +173,7 @@ def add_bake_resources(model, operations, chambers, to_ticks, duration_ticks, ho
                               if chamber_by_id[chamber]['available']
                               and _has_slot(blocks, earliest, latest, occupied)]
         witness_batch = witness_batches.get(key)
-        if lock_incumbent_batches:
+        if frozen:
             candidate_chambers = ([witness_batch['chamber']]
                                   if will_lead and witness_batch['chamber'] in candidate_chambers
                                   else [])
@@ -178,7 +188,7 @@ def add_bake_resources(model, operations, chambers, to_ticks, duration_ticks, ho
         model.add(resource_end == 0).only_enforce_if(selected.negated())
         batch = _Batch(operation, selected, resource_end)
         batches.append(batch)
-        by_recipe[operation.recipe].append((index, batch, earliest, latest))
+        by_recipe[group].append((index, batch, earliest, latest))
 
         if known:
             model.add_hint(selected, int(will_lead))
@@ -191,7 +201,7 @@ def add_bake_resources(model, operations, chambers, to_ticks, duration_ticks, ho
                 operation.start, occupied, choice, f'bake_run_{index}_{chamber}'))
             if known and choice is not selected:
                 model.add_hint(choice, int(will_lead and witness_batch['chamber'] == chamber))
-            if lock_incumbent_order:
+            if frozen and keep_order:
                 chamber_order[chamber].append((witness_batch['start'], batch))
         if len(candidate_chambers) > 1:
             model.add(sum(batch.chambers.values()) == selected)

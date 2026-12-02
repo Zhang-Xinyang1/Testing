@@ -10,6 +10,7 @@ from diagnostics import inspect_run
 from scheduler import HOUR, MIN, parse_date
 
 if ortools is not None:
+    from exact_hint import generate_production_hint
     from exact_scheduler import solve_exact
 
 
@@ -42,6 +43,30 @@ class ExactCalendarTest(unittest.TestCase):
         record = schedule['borrows'][0]
         self.assertEqual(record['start'], parse_date(executed['borrow'][0]['start']))
         self.assertNotIn('grace', record)
+
+    def test_scheduled_grace_hint_assigns_every_model_variable(self):
+        data = borrow_grace_fixture()
+        options = dict(borrowTwoWaferGrace=True, algorithm='greedy')
+        hint = generate_production_hint(data, options)
+        warm = solve_exact(data, options, wall_seconds=10, hint=hint)
+        cold = solve_exact(data, options, wall_seconds=10)
+        self.assertTrue(warm['optimal'], warm['stages'])
+        self.assertTrue(cold['optimal'], cold['stages'])
+        self.assertEqual(warm['rank'], cold['rank'])
+        self.assertEqual(warm['rank'][0], 22)
+        self.assertEqual(warm['activeVariables'], warm['hintedVariables'])
+        self.assertEqual(warm['schedule']['borrows'][0]['grace']['remainingWafers'], 2)
+
+    def test_grace_rejects_pure_processing_starting_exactly_at_nominal(self):
+        data = data_for({'P': [['CP1', 'R', 60]]}, [('P', 1, '2026-09-01 14:00:00')],
+                        downtime=[dict(eqp='CP-A', start='2026-09-01 13:00:00',
+                                       end='2026-09-01 15:00:00')],
+                        borrow=[dict(eqp='CP-A', date='2026-09-01', hours=9,
+                                     start='2026-09-01 15:00:00')])
+        data['meta']['days'] = 1
+        wafers, schedule = self.solve(data, grace=True)
+        self.assertEqual(wafers, 0)
+        self.assertNotIn('grace', schedule['borrows'][0])
 
     def test_flexible_borrow_retains_full_duration_and_starts_in_window(self):
         data = data_for({'P': [['CP1', 'R', 24]]}, [('P', 20, '2026-09-01 04:00:00')],

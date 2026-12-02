@@ -111,6 +111,22 @@ class ExactSchedulerTest(unittest.TestCase):
         self.assertEqual(tuple(solved['rank']), max(scores))
         self.assertEqual(sorted(len(batch['lots']) for batch in solved['schedule']['batches']), [1, 2])
 
+    def test_strict_challenge_returns_infeasible_at_proven_optimum(self):
+        data = data_for({'A': [['CP1', 'R', 15]]}, [('A', 2, START)])
+        incumbent = self.run_case(data)['schedule']
+        response = solve_exact(data, wall_seconds=15, hint=incumbent, strict_improve='completedWafers')
+        self.assertIsNone(response['schedule'])
+        self.assertEqual(response['strictImprovement']['target'], 3)
+        self.assertEqual(response['strictImprovement']['status'], 'INFEASIBLE')
+
+    def test_offline_marks_lots_without_eligible_equipment_unscheduled(self):
+        data = data_for({'A': [['CP1', 'R', 15]]}, [('A', 2, START)])
+        data['eqp'][0]['status'] = 'DOWN'
+        result = solve_exact(data, wall_seconds=15)
+        self.assertTrue(result['optimal'])
+        self.assertEqual(result['rank'][0], 0)
+        self.assertEqual(result['schedule']['metrics']['unscheduledLots'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

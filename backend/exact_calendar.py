@@ -17,18 +17,12 @@ class _Maintenance:
 
 
 @dataclass
-class _GraceChoice:
-    selected: object
-    key: tuple
-
-
-@dataclass
 class _ProcessingWindow:
     operation: object
     earliest_start: int
     earliest_end: int
     latest_end: int
-    two_wafer_ticks: int
+    grace_end_ticks: int
 
 
 @dataclass
@@ -37,7 +31,8 @@ class _Borrow:
     start: object
     nominal: object
     nominal_end: object
-    choices: list
+    choice_index: object = None
+    choice_keys: tuple = ()
     restore: object = None
     observed: dict = None
 
@@ -56,14 +51,13 @@ class FlexibleCalendars:
         """Bind each grace witness to the same machine as the reservation."""
         indices = cp.machine_indices
         for borrow in self.borrows:
+            if borrow.choice_index is None:
+                continue
             machine = indices[borrow.record['eqp']]
-            for choice in borrow.choices:
-                assignment = cp.machine_assignment(*choice.key)
-                if isinstance(assignment, int):
-                    if assignment != machine:
-                        self.model.add(choice.selected == 0)
-                else:
-                    self.model.add(assignment == machine).only_enforce_if(choice.selected)
+            assignments = [machine, *(cp.machine_assignment(*key) for key in borrow.choice_keys)]
+            if any(not isinstance(assignment, int) or assignment != machine
+                   for assignment in assignments):
+                self.model.add_element(borrow.choice_index, assignments, machine)
 
     def render(self, solver):
         """Install the solved windows and rebuild independent grace evidence."""
@@ -94,11 +88,10 @@ class FlexibleCalendars:
             witness = borrow.observed
             if borrow.restore is not None:
                 machine['borrows'].append(record)
-            else:
-                selected = next((choice.key for choice in borrow.choices
-                                 if solver.value(choice.selected)), None)
-                if selected is not None:
-                    witness = tasks[selected]
+            elif borrow.choice_index is not None:
+                selected = solver.value(borrow.choice_index)
+                if selected:
+                    witness = tasks[borrow.choice_keys[selected - 1]]
             if witness is not None:
                 evidence = grace_evidence(record, witness, borrow.nominal, borrow.nominal_end,
                                           witness['start'], witness['end'])
@@ -157,6 +150,7 @@ def _operations_by_machine(ctx, routes, grid):
             groups[machine['type']].append(machine['id'])
     result = defaultdict(list)
     compatible = {}
+    quantities = {lot['key']: lot['wafer'] for lot in ctx['lots']}
     for route in routes.values():
         for op in route:
             if not op.step.startswith('CP') or op.minutes <= 0:
@@ -169,8 +163,12 @@ def _operations_by_machine(ctx, routes, grid):
                                        for card in cards.get(op.recipe, ()))]
             if compatible[key]:
                 end = op.end.proto.domain
+                per_wafer = grid.duration(op.minutes * MIN)
+                # A fixed processing duration makes start < nominal identical
+                # to end <= nominal + pure_duration - 1 on the integer grid.
+                grace_end = min(2 * per_wafer, quantities[op.lot_key] * per_wafer - 1)
                 window = _ProcessingWindow(op, op.start.proto.domain[0], end[0], end[-1],
-                                           grid.duration(2 * op.minutes * MIN))
+                                           grace_end)
                 for machine in compatible[key]:
                     result[machine].append(window)
     return result
@@ -179,7 +177,7 @@ def _operations_by_machine(ctx, routes, grid):
 def _grace_candidates(operations, nominal, latest):
     candidates = []
     for window in operations:
-        last = min(window.latest_end, latest, nominal + window.two_wafer_ticks)
+        last = min(window.latest_end, latest, nominal + window.grace_end_ticks)
         first = max(window.earliest_end, nominal + 1)
         if first <= last and window.earliest_start < nominal:
             candidates.append((window.operation, first, last))
@@ -204,10 +202,47 @@ def _add_restored_borrow(calendar, record, fixed_wip, hint):
             actual, calendar.grid.duration(duration), restore, record['id'],
         )
         calendar.cp_intervals[record['eqp']].append(interval)
-        calendar.borrows.append(_Borrow(record, actual, nominal, nominal_end, [], restore, task))
+        calendar.borrows.append(_Borrow(record, actual, nominal, nominal_end,
+                                        restore=restore, observed=task))
         if hint:
             calendar.model.add_hint(restore, int(hint.get('status') != 'cancel'))
         return
+
+
+def _add_grace_choice(model, grid, start, ordinary, nominal, candidates, hint, name):
+    choice = model.new_int_var(0, len(candidates), name + '_witness')
+    normal = model.new_bool_var(name + '_ordinary')
+    model.add(choice == 0).only_enforce_if(normal)
+    model.add(choice > 0).only_enforce_if(~normal)
+    model.add_linear_expression_in_domain(
+        start, cp_model.Domain.from_intervals([ordinary]),
+    ).only_enforce_if(normal)
+    # Candidate 0 keeps the normal reservation and uses a harmless witness end.
+    sentinel = nominal + 1
+    limits = [sentinel, *(last for _, _, last in candidates)]
+    latest = max(limits)
+    witness_end = model.new_int_var(sentinel, latest, name + '_witness_end')
+    limit = model.new_int_var_from_domain(cp_model.Domain.from_values(sorted(set(limits))),
+                                          name + '_witness_limit')
+    model.add_element(choice, [sentinel, *(op.end for op, _, _ in candidates)], witness_end)
+    model.add_element(choice, limits, limit)
+    model.add(witness_end <= limit)
+    model.add(start == witness_end).only_enforce_if(~normal)
+    if any(op.present is not None for op, _, _ in candidates):
+        model.add_element(choice, [1, *(op.present if op.present is not None else 1
+                                       for op, _, _ in candidates)], 1)
+    keys = tuple((op.lot_key, op.op_index) for op, _, _ in candidates)
+    if hint and hint.get('status') != 'cancel':
+        witness = hint.get('grace')
+        key = (witness['lotKey'], witness['opIndex']) if witness else None
+        if key is None or key in keys:
+            index = 0 if key is None else keys.index(key) + 1
+            end = sentinel if key is None else grid.at(witness['processingEnd'])
+            model.add_hint(choice, index)
+            model.add_hint(normal, int(index == 0))
+            model.add_hint(witness_end, end)
+            model.add_hint(limit, limits[index])
+    return choice, keys
 
 
 def _add_borrow(calendar, record, operations, hint, horizon):
@@ -229,32 +264,13 @@ def _add_borrow(calendar, record, operations, hint, horizon):
     windows = [ordinary, *((first, last) for _, first, last in candidates)]
     start = model.new_int_var_from_domain(cp_model.Domain.from_intervals(windows),
                                          record['id'] + '_start')
-    choices = []
+    choice, keys = None, ()
     if candidates:
-        normal = model.new_bool_var(record['id'] + '_ordinary')
-        model.add_linear_expression_in_domain(
-            start, cp_model.Domain.from_intervals([ordinary]),
-        ).only_enforce_if(normal)
-        witness = (hint or {}).get('grace')
-        for index, (operation, first, last) in enumerate(candidates):
-            selected = model.new_bool_var(f'{record["id"]}_grace_{index}')
-            model.add(operation.start < nominal).only_enforce_if(selected)
-            model.add(start == operation.end).only_enforce_if(selected)
-            model.add_linear_expression_in_domain(
-                start, cp_model.Domain.from_intervals([(first, last)]),
-            ).only_enforce_if(selected)
-            if operation.present is not None:
-                model.add_implication(selected, operation.present)
-            key = operation.lot_key, operation.op_index
-            choices.append(_GraceChoice(selected, key))
-            if hint and hint.get('status') != 'cancel':
-                model.add_hint(selected, int(bool(witness) and key == (witness['lotKey'], witness['opIndex'])))
-        model.add_exactly_one([normal, *(choice.selected for choice in choices)])
-        if hint and hint.get('status') != 'cancel':
-            model.add_hint(normal, int(witness is None))
+        choice, keys = _add_grace_choice(model, grid, start, ordinary, nominal,
+                                         candidates, hint, record['id'])
     interval = model.new_fixed_size_interval_var(start, duration, record['id'])
     calendar.cp_intervals[record['eqp']].append(interval)
-    calendar.borrows.append(_Borrow(record, start, nominal_start, nominal_end, choices))
+    calendar.borrows.append(_Borrow(record, start, nominal_start, nominal_end, choice, keys))
     machine = calendar.ctx['machineMap'][record['eqp']]
     machine['reserved'].remove([nominal_start, nominal_end])
     machine['borrowMs'] -= record['duration']
