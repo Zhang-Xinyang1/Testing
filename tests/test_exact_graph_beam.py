@@ -25,29 +25,33 @@ class ExactGraphBeamTest(unittest.TestCase):
         data = normalize_platforms(data)
         data['wip'] = resolve_wip(data)
         options = dict(algorithm='greedy', bakeWindowHours=0)
-        hint = run(data, options)
-        lot_key = hint['lots'][0]['key']
+        seed = run(data, options)
+        lot_key = seed['lots'][0]['key']
+        focus_batch = seed['lots'][0]['routeTasks'][1]['batchId']
+        other = next(batch for batch in seed['batches'] if batch['id'] != focus_batch)
+        delayed = dict(seed, batches=[
+            dict(batch, chamber=other['chamber'], eqp=other['eqp'], start=other['end'])
+            if batch['id'] == focus_batch else batch for batch in seed['batches']
+        ])
+        original = solve_exact(data, options, mode='fixed-order-calendar', wall_seconds=5,
+                               hint=seed, resource_order_template=delayed)
+        hint = original['schedule']
+        self.assertEqual(hint['metrics']['completedWafers'], 1)
         probe = Probe(data, hint, 5, focus_lot=lot_key)
-        initial_witness = probe.graph.calculate()
-        original = probe.capture(initial_witness, probe.evaluate(initial_witness), ())
+        original, moved, _, _ = probe.search(width=3, cap=10, rounds=3)
         self.assertEqual(len(probe.target_ops(original)), 2)
         bake_op, = probe.focus_bake
-        original_chamber = original.assigned[bake_op]
-        for chamber, _, _, witness in probe.placements(original, bake_op, 10):
-            if chamber != original_chamber and witness is not None:
-                moved = probe.capture(witness, probe.evaluate(witness), ())
-                break
-        else:
-            self.fail('Expected a valid move to the other chamber')
         self.assertNotEqual(original.signature, moved.signature)
         resource_order = probe.resource_template(moved, hint)
-        chamber_id = probe.graph.resources[chamber]['id']
+        chamber_id = probe.graph.resources[moved.assigned[bake_op]]['id']
         self.assertEqual(resource_order['lots'][0]['routeTasks'][1]['chamber'], chamber_id)
         self.assertNotEqual(hint['lots'][0]['routeTasks'][1]['chamber'], chamber_id)
         solved = solve_exact(data, options, mode='fixed-order-calendar', wall_seconds=5,
-                             hint=hint, resource_order_template=resource_order)
+                             hint=hint, resource_order_template=resource_order, required_monthly_lots=(lot_key,),
+                             strict_improve='completedWafers', primary_only=True)
         audit, _ = _inspect_standard_input(data, input_fingerprint(data), solved['schedule'])
         self.assertFalse(audit['hardViolations'])
+        self.assertEqual(audit['score'][0], 2)
         self.assertEqual(solved['schedule']['lots'][0]['routeTasks'][1]['chamber'], chamber_id)
 
     def test_full_delivery_search_keeps_wafer_optimum_and_merges_state_runs(self):

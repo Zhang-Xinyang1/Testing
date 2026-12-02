@@ -598,6 +598,7 @@ def main():
     run = args.out / case_name
     case_out = run / 'warm'
     case_out.mkdir(parents=True)
+    probe_sha = file_sha256(Path(__file__))
     version = current_version()
     data, options, reference, hint, hint_audit, hint_sha, audit_schedule = _source(args)
     probe = Probe(data, hint, args.seconds, args.spread_late, args.prefer_upstream,
@@ -605,7 +606,7 @@ def main():
     control, best, due, beam = probe.search(args.width, args.placements, args.rounds)
     summary = dict(version=version, inputSha256=reference['inputSha256'],
                    sourceScheduleSha256=hint_sha, sourceScore=hint_audit['score'],
-                   probeSha256=file_sha256(Path(__file__)), threshold=probe.target,
+                   probeSha256=probe_sha, threshold=probe.target,
                    stats=dict(probe.stats), layers=dict(probe.depth),
                    scope=('focus route with singleton BAKE moved and active calendars'
                           if args.focus_lot else 'fixed BAKE and active calendars'),
@@ -641,6 +642,7 @@ def main():
             return 2
         sleep(5)
 
+    replay_version = current_version() if args.focus_lot else None
     from exact_scheduler import solve_exact
 
     verified = None
@@ -661,7 +663,8 @@ def main():
                 template_path = run/f'focused-resource-template-{index}.json.gz'
                 write_gzip(template_path, resource_template)
                 template_hash = file_sha256(template_path)
-                log.write(json.dumps(dict(trial=index, status='started', resourceTemplateSha256=template_hash))+'\n')
+                log.write(json.dumps(dict(trial=index, status='started', resourceTemplateSha256=template_hash,
+                                          replayVersion=replay_version))+'\n')
                 try:
                     result = solve_exact(data, options, wall_seconds=seconds, hint=hint,
                                          mode='fixed-order-calendar', resource_order_template=resource_template,
@@ -718,6 +721,8 @@ def main():
                   newScheduleVersusHint=audit['businessSignature'] != hint_audit['businessSignature'],
                   audit=audit, wipAtCutoff=_wip_at_cutoff(schedule),
                   gainsVsArchive=rank(audit['score']) > rank(hint_audit['score']))
+    if replay_version is not None:
+        record['replayVersion'] = replay_version
     write_json(case_out/'metrics.json', record)
     print('verified', audit['score'], 'elapsed', record['wallSeconds'], flush=True)
     return 0
