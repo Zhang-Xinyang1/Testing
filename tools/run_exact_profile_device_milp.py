@@ -13,6 +13,9 @@ from exact_profile_device_milp import (
 from exact_proof_evidence import git_environment
 
 
+MIN_FREE_MIB = 3738  # 3.65 GiB rounded upward to whole MiB.
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', type=Path)
@@ -29,7 +32,7 @@ def main():
     parser.add_argument('--typed-card-cover', action='store_true')
     parser.add_argument('--build-only', action='store_true', help='build and hash the sparse matrix without OR-Tools')
     parser.add_argument('--memory-mib', type=int, default=420)
-    parser.add_argument('--min-free-mib', type=int, default=3968)
+    parser.add_argument('--min-free-mib', type=int, default=MIN_FREE_MIB)
     parser.add_argument('--core', type=int)
     args = parser.parse_args()
     out = args.out.resolve()
@@ -39,8 +42,8 @@ def main():
         parser.error('Provide two --region flags matching the original profile cover')
     if not args.selector and (args.region or args.window_days or args.johnson or args.typed_card_cover):
         parser.error('A replay uses the original matrix settings')
-    if not 1 <= args.memory_mib <= 420 or args.min_free_mib < 3800:
-        parser.error('Choose a hard limit up to 420 MiB and at least 3,800 MiB free physical memory')
+    if not 1 <= args.memory_mib <= 420 or args.min_free_mib < MIN_FREE_MIB:
+        parser.error(f'Choose a hard limit up to 420 MiB and at least {MIN_FREE_MIB} MiB free physical memory')
     payload = read_json(args.input)
     data = payload.get('input', payload)
     source_hash = file_sha256(args.input)
