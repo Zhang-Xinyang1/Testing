@@ -409,6 +409,8 @@ def solve_candidate(args, name, temperature, output, row, data, digest, options,
             if args.all_monthly:
                 search_options["all_monthly"] = True
                 search_options["capacity_cut_mode"] = args.capacity_cuts
+            if args.reorder_cp_machine:
+                search_options["cp_reorder_machines"] = args.reorder_cp_machine
             if args.time_quantum_us is not None:
                 search_options["time_quantum_us"] = args.time_quantum_us
             return solve_exact(
@@ -480,6 +482,8 @@ def run_candidate(args, name, temperature, case_dir, version, data, digest, opti
     if args.all_monthly:
         row["allMonthly"] = True
         row["capacityCutMode"] = args.capacity_cuts
+    if args.reorder_cp_machine:
+        row["cpReorderMachines"] = args.reorder_cp_machine
     if args.time_quantum_us is not None:
         row["requestedTimeQuantumUs"] = args.time_quantum_us
     if args.campaign_priority:
@@ -561,6 +565,8 @@ def main():
                                  "fixed-order-calendar", "neighborhood"),
                         default="full")
     parser.add_argument("--neighborhood-size", type=int)
+    parser.add_argument("--reorder-cp-machine", action="append", default=[],
+                        help="free CP order only on the named machine; repeat for additional machines")
     parser.add_argument("--neighborhood-offset", type=int)
     parser.add_argument("--neighborhood-window-hours", type=int)
     parser.add_argument("--neighborhood-flexible-calendar", action="store_true")
@@ -621,6 +627,9 @@ def main():
     if args.mode in ("fixed-order", "fixed-order-calendar", "fixed-assignments") and args.temperature not in (
             "warm", "hybrid", "campaign") and not audit_only:
         parser.error("fixed modes require a warm, hybrid or campaign start")
+    if args.reorder_cp_machine and (args.mode != "fixed-order-calendar" or not args.all_monthly
+                                    or args.temperature != "warm"):
+        parser.error("--reorder-cp-machine requires fixed-order-calendar, all-monthly and a verified warm hint")
     if args.mode == "neighborhood":
         if args.temperature not in ("warm", "campaign") and not audit_only:
             parser.error("--mode neighborhood requires a warm or campaign start")

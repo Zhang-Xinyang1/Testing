@@ -872,7 +872,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 compact_cards=False, strict_reference=None, lazy_link_seconds=None,
                 resource_order_template=None, neighborhood_selection=None, primary_only=False, lot_symmetry=False,
                 lazy_physical_arcs=False, fixed_template_operations=(), template_suffix_start_floor=None,
-                monthly_changeover_cap=None, monthly_type_regions=()):
+                monthly_changeover_cap=None, monthly_type_regions=(), cp_reorder_machines=()):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -896,6 +896,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('配方机型容量筛选需要完整全月换线门槛及两个区域')
     if cp_order_template and not fixed_order:
         raise ValueError('CP 次序候选只适用于固定顺序模式')
+    cp_reorder_machines = tuple(dict.fromkeys(cp_reorder_machines))
+    if cp_reorder_machines and (mode != 'fixed-order-calendar' or not all_monthly
+                                or cp_order_template or resource_order_template is not None):
+        raise ValueError('按机台开放 CP 次序需要全月完工、原排程及活动日历固定顺序模式')
     if resource_order_template is not None and (cp_order_template or group_neighborhood
             or not (mode == 'fixed-order-calendar' or (mode == 'neighborhood' and neighborhood_flexible_calendar))):
         raise ValueError('资源模板须使用固定顺序或定向邻域的活动日历模式')
@@ -1125,7 +1129,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                               grid.at(ctx['monthEnd']), hint=cp_hint,
                               lock_incumbent_assignments=fixed,
                               lock_incumbent_order=fixed_order,
-                              calendar_intervals=calendar_intervals, movable_keys=cp_movable)
+                              calendar_intervals=calendar_intervals, movable_keys=cp_movable,
+                              reorder_machines=cp_reorder_machines)
     if calendar is not None:
         calendar.bind_cp(cp)
     if cover is not None and cover.get('hasRelaxedCover'):
@@ -1218,7 +1223,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                       lotSymmetryGroups=len(lot_classes), lotOrderingRows=symmetry_rows,
                       capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
                       monthlyRecipeBoundMachines=lazy_cp.monthly_recipe_rows if lazy_cp is not None else 0,
-                      bakePools=bake_stats, cardDominance=card_stats, cpSorting=cp_sorting))
+                      bakePools=bake_stats, cardDominance=card_stats, cpSorting=cp_sorting,
+                      cpReorders=cp.reorder_stats if cp_reorder_machines else None))
     scope = {'full': 'all-production-decisions-with-preplaced-cancellation-status',
              'nominal-calendar': 'fixed-production-calendar',
              'fixed-order': 'fixed-assignments-batches-and-orders',
@@ -1242,6 +1248,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         scope += '-with-monthly-changeover-cap'
     if cp_order_template:
         scope += '-with-selected-cp-order'
+    if cp_reorder_machines:
+        scope += '-with-order-free-on-selected-cp-machines'
     if resource_order_template is not None:
         scope += '-with-resource-order-template'
     if retained:
@@ -1318,6 +1326,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 lotOrderingRows=symmetry_rows,
                 cpEncoding=cp_encoding,
                 cpSorting=cp_sorting,
+                cpReorders=cp.reorder_stats if cp_reorder_machines else None,
                 bakeEncoding=bake_encoding,
                 bakePools=bake_stats,
                 bakeOccupiedEndCandidates=len(bake_end_candidates),

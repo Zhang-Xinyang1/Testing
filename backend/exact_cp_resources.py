@@ -64,6 +64,7 @@ class CpResources:
     _operations: dict
     _card_minutes: dict
     _duration_ticks: object
+    reorder_stats: dict | None = None
 
     @property
     def machine_indices(self):
@@ -180,9 +181,11 @@ def _base_nodes(machines, data, to_ticks):
 
 
 def _locked_order(model, operations, machines, data, to_ticks, duration_ticks,
-                  month_end, hint_tasks, calendar_intervals):
+                  month_end, hint_tasks, calendar_intervals, reorder_machines):
     plan_start, nodes, timelines = _base_nodes(machines, data, to_ticks)
     machine_ids = {machine['id']: i for i, machine in enumerate(machines)}
+    if reorder_machines - machine_ids.keys():
+        raise ValueError('CP reorder selection contains an unknown machine')
     card_minutes = data.get('cardSetupMinutes') or {}
     recipe_cards = {row['recipe']: row['cards'] for row in data.get('recipes', ())}
     restrictions = dedicated_card_types(data)
@@ -209,10 +212,21 @@ def _locked_order(model, operations, machines, data, to_ticks, duration_ticks,
 
     whole = 0
     monthly = []
+    reorders = {}
     for machine_index, machine in enumerate(machines):
         previous_index = machine_index
         intervals = _fixed_intervals(model, machine, to_ticks, calendar_intervals)
-        for instant, index in sorted(timelines[machine_index]):
+        timeline = sorted(timelines[machine_index])
+        if machine['id'] in reorder_machines:
+            month_terms, all_terms, stats = _reordered_machine(
+                model, nodes, previous_index, timeline, hinted_tasks, intervals, card_minutes,
+                to_ticks, duration_ticks, plan_start, month_end,
+            )
+            monthly.extend(month_terms)
+            whole += sum(all_terms)
+            reorders[machine['id']] = stats
+            continue
+        for instant, index in timeline:
             previous = nodes[previous_index]
             node = nodes[index]
             node.predecessor = previous_index
@@ -244,7 +258,97 @@ def _locked_order(model, operations, machines, data, to_ticks, duration_ticks,
     card_ids = {card: index for index, card in enumerate(cards)}
     for node in nodes:
         node.card = card_ids[node.card]
-    return CpResources(sum(monthly), whole, machines, cards, nodes, lookup, card_minutes, duration_ticks)
+    return CpResources(sum(monthly), whole, machines, cards, nodes, lookup, card_minutes, duration_ticks,
+                       reorders or None)
+
+
+def _reordered_machine(model, nodes, machine_index, timeline, tasks, intervals, card_minutes,
+                       to_ticks, duration_ticks, plan_start, month_end):
+    """Use a path circuit on one machine with constant recipe and card states."""
+    head, timed_nodes = machine_index, []
+    for instant, index in timeline:
+        node = nodes[index]
+        if index in tasks:
+            task = tasks[index]
+            model.add(node.block_start >= plan_start)
+            intervals.append(_interval(model, node.block_start, node.end,
+                                       hinted_size=to_ticks(task['end']) - to_ticks(task['blockStart'])))
+        if index not in tasks and instant < plan_start:
+            node.predecessor = head
+            if not nodes[head].initial:
+                model.add(node.block_start >= nodes[head].end)
+            head = index
+        else:
+            timed_nodes.append((instant, index))
+    num_operations = sum(index in tasks for _, index in timeline)
+    if not num_operations:
+        raise ValueError('A reordered CP machine must have scheduled production')
+    if len(intervals) > 1:
+        model.add_no_overlap(intervals)
+
+    path = [head, *(index for _, index in timed_nodes)]
+    earliest_end = {index: _bounds(nodes[index].end)[0] for index in path}
+    arcs, monthly, whole = [], [], []
+    for tail in range(1, len(path)):
+        terminal = model.new_bool_var('')
+        arcs.append((tail, 0, terminal))
+        model.add_hint(terminal, int(tail == len(path)-1))
+    for current, (instant, index) in enumerate(timed_nodes, 1):
+        node = nodes[index]
+        production = index in tasks
+        first_block, last_block = _bounds(node.block_start)
+        first_start, last_start = _bounds(node.start)
+        incoming, setups, changes = [], [], []
+        for prior, previous_index in enumerate(path):
+            if prior == current:
+                continue
+            previous = nodes[previous_index]
+            if not previous.initial and earliest_end[previous_index] > last_block:
+                continue
+            category, recipe_prep, card_prep = transition(
+                previous.recipe, previous.card, node.recipe, node.card, card_minutes, previous.empty)
+            setup = 0
+            if production:
+                setup = duration_ticks(recipe_prep * MIN) + duration_ticks(card_prep * MIN)
+                if max(first_block + setup, first_start) > min(last_block + setup, last_start):
+                    continue
+            selected = model.new_bool_var('')
+            model.add_hint(selected, int(prior == current-1))
+            arcs.append((prior, current, selected))
+            incoming.append((previous_index, selected))
+            if not previous.initial:
+                model.add(node.block_start >= previous.end).only_enforce_if(selected)
+            if setup:
+                setups.append(setup * selected)
+            if category in CHANGE_TYPES and not previous.initial:
+                changes.append(selected)
+        if not incoming:
+            model.add(False)
+            continue
+        codes = [prior for prior, _ in incoming]
+        node.predecessor = _from_values(model, codes, '')
+        if len(codes) > 1:
+            model.add(node.predecessor == sum(prior * selected for prior, selected in incoming))
+            if path[current-1] in codes:
+                model.add_hint(node.predecessor, path[current-1])
+        if production:
+            model.add(node.start == node.block_start + sum(setups))
+        if changes:
+            whole.extend(changes)
+            if last_start < month_end:
+                monthly.extend(changes)
+            elif first_start < month_end:
+                changed = model.new_bool_var('')
+                model.add(changed == sum(changes))
+                previous = nodes[path[current-1]]
+                category = transition(previous.recipe, previous.card, node.recipe, node.card,
+                                      card_minutes, previous.empty)[0]
+                hinted_change = int(not previous.initial and category in CHANGE_TYPES)
+                model.add_hint(changed, hinted_change)
+                inside = _within_month(model, node.start, month_end, '', instant)
+                monthly.append(_when_all(model, [changed, inside], '', int(instant < month_end) * hinted_change))
+    model.add_circuit(arcs)
+    return monthly, whole, dict(operations=num_operations, fixedEvents=len(path)-1-num_operations, arcs=len(arcs))
 
 
 def _interval(model, begin, end, present=None, size=None, hinted_size=None):
@@ -667,17 +771,21 @@ def _variable_order(model, operations, machines, data, to_ticks, duration_ticks,
 def add_cp_resources(model, operations, machines, data, to_ticks, duration_ticks,
                      month_end, hint=None, lock_incumbent_assignments=False,
                      lock_incumbent_order=False, *, calendar_intervals=None,
-                     movable_keys=None, frozen_time_keys=None):
+                     movable_keys=None, frozen_time_keys=None, reorder_machines=()):
     """Constrain CP routes to legal machines, card models and setup sequences.
 
     ``machines`` holds production resource records with fixed reservations in
     ``_blocks``. Extra variable calendar intervals can be supplied by machine ID.
     In a neighborhood, only ``movable_keys`` can change assignment or reorder
     freely. ``frozen_time_keys`` locks individual incumbent operation times.
+    ``reorder_machines`` thaws order only on named fixed-assignment machines.
     """
     operations = list(operations)
     hint_tasks = {(task['lotKey'], task['opIndex']): task for task in (hint or {}).get('cpTasks', ())}
     calendar_intervals = calendar_intervals or {}
+    reorder_machines = set(reorder_machines)
+    if reorder_machines and not lock_incumbent_order:
+        raise ValueError('CP machine reorder requires fixed incumbent assignments and other orders')
     if movable_keys is not None or frozen_time_keys:
         keys = {(op.lot_key, op.op_index) for op in operations}
         for selection in (movable_keys, frozen_time_keys):
@@ -702,6 +810,6 @@ def add_cp_resources(model, operations, machines, data, to_ticks, duration_ticks
                 model.add(op.present == 1)
     if lock_incumbent_order:
         return _locked_order(model, operations, machines, data, to_ticks, duration_ticks,
-                             month_end, hint_tasks, calendar_intervals)
+                             month_end, hint_tasks, calendar_intervals, reorder_machines)
     return _variable_order(model, operations, machines, data, to_ticks, duration_ticks,
                            month_end, hint_tasks, lock_incumbent_assignments, calendar_intervals, movable_keys)

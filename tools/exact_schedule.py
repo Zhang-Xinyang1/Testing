@@ -80,6 +80,8 @@ def main():
     parser.add_argument('--solver-presolve', choices=('auto', 'on', 'off', 'light'), default='auto')
     parser.add_argument('--cp-order-template', type=Path,
                         help='optional JSON rows of lotKey, opIndex and proposed machine, card or order marker')
+    parser.add_argument('--reorder-cp-machine', action='append', default=[],
+                        help='free the order on one named CP machine, keeping all machine and card assignments')
     parser.add_argument('--resource-order-template', type=Path,
                         help='optional donor schedule for CP order, BAKE batches and chamber order')
     parser.add_argument('--fixed-template-operations', type=Path,
@@ -240,7 +242,8 @@ def main():
                                primary_only=args.primary_only, lot_symmetry=args.lot_symmetry,
                                lazy_physical_arcs=args.lazy_physical_arcs, fixed_template_operations=fixed_template,
                                monthly_changeover_cap=args.monthly_changeover_cap,
-                               monthly_type_regions=[item.split(',') for item in args.monthly_type_region])
+                               monthly_type_regions=[item.split(',') for item in args.monthly_type_region],
+                               cp_reorder_machines=args.reorder_cp_machine)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')
