@@ -87,3 +87,10 @@ class TestProofQueue(unittest.TestCase):
                                 strict_improve='monthlyChangeovers', cp_encoding='lazy')
         self.assertEqual(challenge['stages'][0]['status'], 'INFEASIBLE')
         self.assertIsNone(challenge['schedule'])
+        lot = dict(kind='lot-in-month', lotKey='LOT-000001')
+        for positive, windows in ((True, 3), (False, 0)):
+            challenge = solve_exact(fixture, wall_seconds=8, hint=refined['schedule'],
+                                    strict_improve='monthlyChangeovers', cp_encoding='lazy',
+                                    partition=[dict(decision=lot, positive=positive)])
+            self.assertEqual(challenge['routeWindowOperations'], windows)
+            self.assertEqual(challenge['stages'][0]['status'], 'INFEASIBLE')

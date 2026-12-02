@@ -153,8 +153,8 @@ def main():
                 parser.error('duplicate operation in the CP order template')
             template[key] = row
     partition = _read(args.proof_partition) if args.proof_partition else []
-    refinements = (_read(args.cp_refinements)['arcs']
-                   if args.cp_refinements and args.cp_refinements.is_file() else ())
+    refinements = ([tuple(pair) for pair in _read(args.cp_refinements)['arcs']]
+                   if args.cp_refinements and args.cp_refinements.is_file() else [])
     prepared = monotonic()
     remaining = args.wall_seconds - (prepared - started)
 
@@ -167,7 +167,7 @@ def main():
         staged = args.cp_refinements.with_name(args.cp_refinements.name + '.tmp')
         writer = gzip.open if args.cp_refinements.suffix == '.gz' else open
         with writer(staged, 'wt', encoding='utf-8') as stream:
-            json.dump({'arcs': arcs}, stream)
+            json.dump({'arcs': list(dict.fromkeys([*refinements, *arcs]))}, stream)
         staged.replace(args.cp_refinements)
 
     if remaining > 0:

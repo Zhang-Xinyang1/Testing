@@ -86,14 +86,15 @@ def _backward(stages, deadline, fixed):
     return records
 
 
-def derive_monthly_route_bounds(ctx, grid):
+def derive_monthly_route_bounds(ctx, grid, required_lots=None):
     """Compute windows in solver ticks for individually mandatory lot routes.
 
     The relaxation uses fixed WIP, downtime, fixed PM, and executed borrowing.
     Each pass may choose any eligible machine and card or any RUN chamber.
     Ignore setup time, other production and movable calendar commitments.
     A missing route or one infeasible in this relaxation is enough to rule
-    out full monthly completion on the supplied grid. Resource windows are
+    out mandatory monthly completion on the supplied grid. ``required_lots``
+    restricts the calculation to selected routes. Resource windows are
     envelopes and can contain interior gaps blocked by immutable intervals.
     """
     data, origin = ctx['data'], ctx['start']
@@ -106,6 +107,8 @@ def derive_monthly_route_bounds(ctx, grid):
     windows, latest_release, resource_windows, infeasible = {}, {}, {}, []
     for lot in ctx['lots']:
         key = lot['key']
+        if required_lots is not None and key not in required_lots:
+            continue
         if not lot['ops'] or lot.get('unscheduledReason'):
             infeasible.append(key)
             continue

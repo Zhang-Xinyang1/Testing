@@ -5,6 +5,8 @@ from numbers import Real
 
 
 def validate_decision(decision):
+    if not isinstance(decision, dict):
+        raise ValueError('Invalid proof partition predicate')
     common = {'kind', 'lotKey'}
     kind = decision.get('kind')
     if kind == 'lot-in-month':
@@ -26,12 +28,17 @@ def validate_decision(decision):
         raise ValueError('A CP machine predicate requires a resource ID')
 
 
+def parse_branch(branch):
+    if (not isinstance(branch, dict) or set(branch) != {'decision', 'positive'}
+            or type(branch['positive']) is not bool):
+        raise ValueError('Invalid proof partition branch')
+    decision, positive = branch['decision'], branch['positive']
+    validate_decision(decision)
+    return decision, positive
+
+
 def add_partition_constraints(model, prefix, routes, monthly, cp, grid):
-    for branch in prefix:
-        if set(branch) != {'decision', 'positive'} or type(branch['positive']) is not bool:
-            raise ValueError('Invalid proof partition branch')
-        decision, positive = branch['decision'], branch['positive']
-        validate_decision(decision)
+    for decision, positive in prefix:
         key, kind = decision['lotKey'], decision['kind']
         if key not in monthly:
             raise ValueError('A proof partition predicate refers to an unknown scoreable Lot')

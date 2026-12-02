@@ -20,7 +20,7 @@ from exact_cp_resources import add_cp_resources
 from exact_group_neighborhood import directional_group_neighborhood
 from exact_lazy_cp import add_lazy_cp_resources
 from exact_neighborhood import group_retiming_operations, neighborhood_operations
-from exact_partition import add_partition_constraints
+from exact_partition import add_partition_constraints, parse_branch
 from exact_route_bounds import derive_monthly_route_bounds
 from input_rules import flow_product, resolve_wip, row_key
 from optimizer import overall_objective
@@ -794,6 +794,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('CP 次序候选只适用于固定顺序模式')
     if partition and (mode != 'full' or not (all_monthly or strict_improve)):
         raise ValueError('证明分支只适用于全量完工或严格改进的完整模型')
+    partition_choices = [parse_branch(branch) for branch in partition]
     if capacity_cut_mode not in ('none', 'processing', 'setup'):
         raise ValueError('无效的机群工作量约束选项')
     if cp_encoding not in ('explicit', 'lazy') or (cp_encoding == 'lazy' and (
@@ -860,7 +861,11 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         windows = _timing_windows(hint, cp_movable | bake_movable, grid, neighborhood_window_hours,
                                   retimable)
     has_neighborhood_windows = windows is not None
-    route_bounds = derive_monthly_route_bounds(ctx, grid) if all_monthly else None
+    mandatory_monthly = set(required_monthly_lots)
+    mandatory_monthly.update(decision['lotKey'] for decision, positive in partition_choices
+                             if positive and decision['kind'] == 'lot-in-month')
+    route_bounds = (derive_monthly_route_bounds(ctx, grid, None if all_monthly else mandatory_monthly)
+                    if all_monthly or mandatory_monthly else None)
     if route_bounds is not None:
         windows = _intersect_timing_windows(windows, route_bounds.timing_windows)
         if route_bounds.infeasible_lots:
@@ -900,7 +905,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                               calendar_intervals=calendar_intervals, movable_keys=cp_movable)
     if calendar is not None:
         calendar.bind_cp(cp)
-    add_partition_constraints(model, partition, routes, monthly, cp, grid)
+    add_partition_constraints(model, partition_choices, routes, monthly, cp, grid)
     capacity_cuts = None
     if all_monthly and mode == 'full' and capacity_cut_mode != 'none':
         cutoff = grid.at(ctx['monthEnd'])

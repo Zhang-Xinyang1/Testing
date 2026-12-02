@@ -61,9 +61,8 @@ class LazyCpResources:
                 raise ValueError('Invalid CP predecessor arc in refinement snapshot')
             value = nodes[index].predecessor
             domain = (value, value) if isinstance(value, int) else value.proto.domain
-            if not any(left <= previous <= right for left, right in zip(domain[::2], domain[1::2])):
-                raise ValueError('CP predecessor arc is outside the current exact predecessor domain')
-            self._link(index, previous)
+            if any(left <= previous <= right for left, right in zip(domain[::2], domain[1::2])):
+                self._link(index, previous)
 
     def machine_assignment(self, lot_key, op_index):
         return self._cp.machine_assignment(lot_key, op_index)
