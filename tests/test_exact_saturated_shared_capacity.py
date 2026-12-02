@@ -3,7 +3,7 @@
 import unittest
 
 from test_exact_changeover_bound import AFTER, BEFORE, data_for
-from exact_saturated_shared_capacity import replay_saturated_assignment, saturated_shared_capacity
+from exact_saturated_shared_capacity import _prepare, replay_saturated_assignment, saturated_shared_capacity
 from scheduler import MIN
 
 
@@ -67,6 +67,14 @@ class ExactSaturatedSharedCapacityTests(unittest.TestCase):
         self.assertEqual(result['status'], 'INFEASIBLE')
         self.assertEqual(result['proof'], 'two-region-type-cover')
         self.assertNotIn('modelSha256', result)
+
+    def test_joint_masks_are_replayed_with_the_assignment(self):
+        data = fixture(2)
+        prepared = _prepare(data, 2, REGIONS, False, use_joint_profiles=True)
+        self.assertEqual(prepared.record['jointProfileCount'], 1)
+        self.assertEqual(prepared.joint_masks, ((1, 1),))
+        witness = prepared.record | {'relaxedAssignment': [{'M0': 1}, {'M1': 1}]}
+        self.assertEqual(replay_saturated_assignment(data, witness)['introductions'], 2)
 
 
 if __name__ == '__main__':

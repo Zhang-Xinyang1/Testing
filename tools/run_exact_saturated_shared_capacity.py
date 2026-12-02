@@ -20,6 +20,7 @@ def main():
     choice.add_argument('--replay-assignment', type=Path)
     parser.add_argument('--region', action='append', help='supply twice with comma-separated CP types')
     parser.add_argument('--card-prep', action='store_true')
+    parser.add_argument('--joint-profiles', action='store_true', help='enforce the replayed full type profile tuples')
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--wall-seconds', type=float, default=30)
     parser.add_argument('--memory-mib', type=int, default=420)
@@ -86,7 +87,8 @@ def main():
     try:
         result = saturated_shared_capacity(data, threshold=args.threshold, wall_seconds=args.wall_seconds,
                                            regions=[text.split(',') for text in args.region],
-                                           card_prep=args.card_prep, progress=progress, build_only=args.build_only)
+                                           card_prep=args.card_prep, progress=progress, build_only=args.build_only,
+                                           use_joint_profiles=args.joint_profiles)
     except MemoryError:
         if last:
             save(last | budget | dict(status='MEMORY_ERROR', peakJobCommitBytes=memory.peak_bytes()))

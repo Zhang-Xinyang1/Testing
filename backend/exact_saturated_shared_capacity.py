@@ -38,9 +38,10 @@ class _Prepared:
     carried: dict
     supported: dict
     mounts: tuple
+    joint_masks: tuple
 
 
-def _prepare(data, threshold, regions, card_prep):
+def _prepare(data, threshold, regions, card_prep, use_joint_profiles=False):
     if type(threshold) is not int or threshold < 1:
         raise ValueError('The saturation threshold must be a positive integer')
     data = normalize_platforms(data)
@@ -58,16 +59,24 @@ def _prepare(data, threshold, regions, card_prep):
     type_caps, device_caps = _capacities(data, start, stop, conservative=False)
     caps = tuple(device_caps.get(name, 0) for name in devices)
     cover = pareto_type_cover(data, regions, through=threshold,
-                             type_capacity_upper_ms={name: type_caps.get(name, 0) for name in names})
+                             type_capacity_upper_ms={name: type_caps.get(name, 0) for name in names},
+                             joint_limit=1024 if use_joint_profiles else None,
+                             exact_type_introductions=threshold if use_joint_profiles else None)
     if cover['status'] != 'COMPLETE':
         raise ValueError('A complete type-mask replay is required before imposing saturation')
     regions = cover['regions']
     record = dict(method=METHOD, scope=SCOPE, inputSha256=input_fingerprint(data), threshold=threshold,
                   requiredMonthlyWafers=wafers, typeOrder=list(names), regions=regions, cardPrep=card_prep,
                   typeCapacityUpperMs=cover['typeCapacityUpperMs'], typeMaskReplay=cover['counts'])
+    joint_masks = ()
+    if use_joint_profiles:
+        if cover['jointStatus'] != 'COMPLETE':
+            raise ValueError('The requested joint type profiles did not complete with a proved saturation count')
+        joint_masks = tuple(tuple(profile) for profile in cover['jointTypeMasks'])
+        record.update(jointProfiles=True, jointProfileCount=len(joint_masks))
     supported = cover['supportedTypeMasks']
     if not cover['hasRelaxedCover']:
-        return _Prepared(record, (), devices, machine_types, caps, {}, supported, ())
+        return _Prepared(record, (), devices, machine_types, caps, {}, supported, (), joint_masks)
     bound = weighted_changeover_certificate(data, tuple(zip(regions, (65, 35))), through=threshold-1,
                                            card_prep=True, machine_capacity=False)
     if bound['monthlyChangeoversLowerBound'] < threshold:
@@ -129,7 +138,8 @@ def _prepare(data, threshold, regions, card_prep):
                                for card in possible), default=0)
                 if minimum:
                     mounts.append((m, minimum, members))
-    return _Prepared(record, tuple(demands), devices, machine_types, caps, dict(carried), supported, tuple(mounts))
+    return _Prepared(record, tuple(demands), devices, machine_types, caps, dict(carried), supported, tuple(mounts),
+                     joint_masks)
 
 
 def _build(prepared, cp_model):
@@ -159,6 +169,7 @@ def _build(prepared, cp_model):
         if not prepared.carried[recipe] & (1 << machine):
             machine_load[machine].append(RECIPE_PREP * is_active)
     introductions = []
+    profiles = []
     for number, (recipe, masks) in enumerate(sorted(prepared.supported.items())):
         bits = []
         for kind in range(len(prepared.record['typeOrder'])):
@@ -179,6 +190,9 @@ def _build(prepared, cp_model):
             bits.append((1 << kind) * observed)
         profile = model.new_int_var_from_domain(cp_model.Domain.from_values(masks), f'profile_{number}')
         model.add(profile == sum(bits))
+        profiles.append(profile)
+    if prepared.record.get('jointProfiles'):
+        model.add_allowed_assignments(profiles, prepared.joint_masks)
     model.add(sum(introductions) == prepared.record['threshold'])
     for i, (machine, milliseconds, members) in enumerate(prepared.mounts):
         choices = [active[recipe, machine] for recipe in members]
@@ -223,6 +237,10 @@ def _check(prepared, assignment):
     if introductions != prepared.record['threshold'] or any(
             masks[recipe] not in masks_for_recipe for recipe, masks_for_recipe in prepared.supported.items()):
         raise ValueError('Allocation violates the saturated type budget or a recipe type mask')
+    if prepared.record.get('jointProfiles'):
+        chosen = tuple(masks[recipe] for recipe in sorted(prepared.supported))
+        if chosen not in prepared.joint_masks:
+            raise ValueError('Allocation violates the joint type profile')
     for machine, duration, recipes in prepared.mounts:
         kind = prepared.machine_types[machine]
         if any(machine in actives.get((recipe, kind), ()) for recipe in recipes):
@@ -235,14 +253,14 @@ def _check(prepared, assignment):
 
 def replay_saturated_assignment(data, report):
     """Rebuild the original capacities and check the integer allocation in Python."""
-    prepared = _prepare(data, report['threshold'], report['regions'], report['cardPrep'])
+    prepared = _prepare(data, report['threshold'], report['regions'], report['cardPrep'], report.get('jointProfiles', False))
     if prepared.record['inputSha256'] != report['inputSha256']:
         raise ValueError('Assignment refers to a different input')
     return _check(prepared, report['relaxedAssignment'])
 
 
 def saturated_shared_capacity(data, *, threshold, regions, wall_seconds=30, card_prep=False,
-                              progress=None, build_only=False):
+                              progress=None, build_only=False, use_joint_profiles=False):
     """Solve a necessary condition for full delivery with one native worker.
 
     An allocation ignores chronology, BAKE and shared card availability.
@@ -254,7 +272,7 @@ def saturated_shared_capacity(data, *, threshold, regions, wall_seconds=30, card
     if not isfinite(wall_seconds) or wall_seconds <= 0:
         raise ValueError('A finite positive wall budget is required')
     started = monotonic()
-    prepared = _prepare(data, threshold, regions, card_prep)
+    prepared = _prepare(data, threshold, regions, card_prep, use_joint_profiles)
     record = prepared.record | dict(wallBudgetSeconds=wall_seconds)
     if not any(prepared.supported.values()):
         return record | dict(status='INFEASIBLE', proof='two-region-type-cover',
