@@ -12,8 +12,8 @@ import sqlite3
 import subprocess
 
 from exact_incumbents import audit_snapshot, read_incumbent
-from exact_proof_evidence import (COMPLETE_SCOPE, TIME_UNIT, is_commit, read_manifests,
-                                  receipt_label, review_receipt, strict_target)
+from exact_proof_evidence import (COMPLETE_SCOPE, TIME_UNIT, git_environment, is_commit,
+                                  read_manifests, receipt_label, review_receipt, strict_target)
 from run_exact_experiment import (
     DAY, OBJECTIVES, ROOT, SCENARIOS, file_sha256, parse_date, rank, read_json,
     require, resolve_wip, row_key, sha256_json, work_root,
@@ -196,7 +196,7 @@ def recalculate_changeover_bound(data, evidence):
                     "bound implementation digest differs from the code available to replay")
             require(isinstance(commit, str) and is_commit(commit), "unknown bound implementation commit")
             source = subprocess.run(["git", "cat-file", "blob", f"{commit}:{CHANGEOVER_SOURCE}"],
-                                    cwd=ROOT, capture_output=True, check=False)
+                                    cwd=ROOT, capture_output=True, check=False, env=git_environment())
             require(source.returncode == 0
                     and source.stdout.replace(b"\r\n", b"\n") == code.replace(b"\r\n", b"\n"),
                     "implementation source does not match the claimed Git commit")
@@ -403,7 +403,7 @@ def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), chan
         "unmatchedFullDeliveryChangeoverEvidence": unmatched_changeover,
         "referenceProofPlanCommit": PROOF_PLAN,
         "generatorRevision": subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, env=git_environment()
         ).strip(),
         "generatorSha256": file_sha256(Path(__file__)),
         "uniqueInputCount": len(cases),

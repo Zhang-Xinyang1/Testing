@@ -1,15 +1,17 @@
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from exact_proof_evidence import TIME_UNIT, read_manifests, strict_target
+from exact_proof_evidence import TIME_UNIT, git_environment, is_commit, read_manifests, strict_target
 from exact_proof_ledger import (COMPLETE_SCOPE, GLOBAL_RELAXATION, OBJECTIVES, ROOT,
                                 lexicographic_levels, primary_bounds)
 
@@ -103,7 +105,9 @@ class ReviewedProofTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.directory = Path(temp.name)
-        self.commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        self.commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, env=git_environment()
+        ).strip()
 
     def blob(self, name, value):
         path = self.directory / name
@@ -164,6 +168,17 @@ class ReviewedProofTests(unittest.TestCase):
         return lexicographic_levels(score or self.score, facts(),
                                     {"upperBound": 100, "boundSource": "rawDemand"},
                                     domain=self.domain, receipts=receipts)
+
+    def test_incomplete_git_config_environment_does_not_block_proof_lookup(self):
+        with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "test.value"}):
+            os.environ.pop("GIT_CONFIG_VALUE_0", None)
+            is_commit.cache_clear()
+            self.assertTrue(is_commit(self.commit))
+            self.assertEqual(
+                subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True,
+                                        env=git_environment()).strip(),
+                self.commit,
+            )
 
     def test_independently_replayed_proofs_close_only_matching_levels_in_order(self):
         original_clock = {"kind": "original-business-clock", "unit": TIME_UNIT, "quantumUs": None}

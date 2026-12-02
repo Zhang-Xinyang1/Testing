@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -59,12 +60,21 @@ def artifact(path, reference):
     return resolved, digest
 
 
+def git_environment():
+    """Remove process-scoped Git configuration from local evidence lookup."""
+    return {
+        key: value for key, value in os.environ.items()
+        if key.upper() not in {"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
+        and not key.upper().startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
+
+
 @lru_cache(maxsize=64)
 def is_commit(commit):
     if not isinstance(commit, str) or not GIT_COMMIT.fullmatch(commit):
         return False
     git = subprocess.run(["git", "cat-file", "-t", commit], cwd=ROOT,
-                         capture_output=True, text=True, check=False)
+                         capture_output=True, text=True, check=False, env=git_environment())
     return git.returncode == 0 and git.stdout.strip() == "commit"
 
 
