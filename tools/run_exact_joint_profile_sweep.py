@@ -41,6 +41,31 @@ def _infeasible_candidate(result, profile):
             and result.get('fixedJointProfile') == profile)
 
 
+def review_capacity_certificate(path, frozen, cover, profiles):
+    from exact_profile_anchor_certificate import EXCLUDED, replay_joint_profile_anchor_certificate
+
+    payload = read_json(frozen)
+    document = read_json(path)
+    if document['sourceFileSha256'] != digest(frozen):
+        raise ValueError('The capacity evidence uses a different frozen input file')
+    replay = replay_joint_profile_anchor_certificate(payload.get('input', payload), document['certificate'])
+    if (replay['regions'] != cover['regions'] or replay['threshold'] != cover['through']
+            or replay['inputSha256'] != cover['inputSha256']):
+        raise ValueError('The capacity evidence uses different regions, a different input or a different threshold')
+    index = {row['profileSha256']: row for row in replay['profiles']}
+    if len(index) != len(profiles) or set(index) != {row['profileSha256'] for row in profiles.values()}:
+        raise ValueError('Capacity evidence does not cover the same complete joint table')
+    closed = {}
+    for node, profile in profiles.items():
+        row = index[profile['profileSha256']]
+        if row['fixedJointProfile'] != profile:
+            raise ValueError('The capacity evidence changed the mapping of one joint profile')
+        if row['outcome'] == EXCLUDED:
+            closed[node] = dict(profileSha256=profile['profileSha256'], evidenceSha256=row['evidenceSha256'],
+                                regions=row['regions'])
+    return closed
+
+
 def run(args):
     manifest = read_json(args.queue / 'joint-profile-manifest.json')
     cover = read_json(args.queue / 'joint-profile-replay.json')
@@ -55,17 +80,23 @@ def run(args):
     capacity = read_json(args.priority) if args.priority else None
     if capacity and (capacity['inputSha256'] != cover['inputSha256'] or capacity['strictScoreBudget'] != cover['through']):
         raise ValueError('Priority data does not describe this input and threshold')
-    order = profile_order(profiles, capacity)
+    closed = review_capacity_certificate(args.anchor_certificate, frozen, cover, profiles) if args.anchor_certificate else {}
+    order = [node for node in profile_order(profiles, capacity) if node not in closed]
     args.out.mkdir(parents=True, exist_ok=True)
     ledger_path = args.out / 'sweep.json'
     settings = dict(manifestSha256=digest(args.queue / 'joint-profile-manifest.json'), threshold=cover['through'],
                     inputSha256=cover['inputSha256'], seconds=args.seconds, regions=cover['regions'],
                     sweepVersionSha256=digest(Path(__file__)),
                     modelSourceSha256=digest(ROOT / 'backend/exact_saturated_shared_capacity.py'),
+                    anchorCertificateSha256=digest(args.anchor_certificate) if args.anchor_certificate else None,
                     prioritySha256=digest(args.priority) if args.priority else None)
-    ledger = read_json(ledger_path) if ledger_path.is_file() else dict(settings=settings, order=order, attempts={})
+    ledger = read_json(ledger_path) if ledger_path.is_file() else dict(settings=settings, order=order, attempts={},
+                                                                      closedByCapacityCertificate=closed)
     if ledger['settings'] != settings or ledger['order'] != order:
         raise ValueError('Use a new sweep directory for a different source, profile order or budget')
+    atomic_json(ledger_path, ledger)
+    if args.review_only:
+        return dict(profileCount=len(profiles), closedByCapacityCertificate=len(closed), pending=len(order))
 
     count = 0
     for node in order:
@@ -97,7 +128,7 @@ def run(args):
         atomic_json(ledger_path, ledger)
         count += 1
         print(node, result.get('status'), status, flush=True)
-    return dict(profileCount=len(order), attempted=len(ledger['attempts']),
+    return dict(profileCount=len(profiles), closedByCapacityCertificate=len(closed), attempted=len(ledger['attempts']),
                 pending=len(order) - len(ledger['attempts']))
 
 
@@ -106,6 +137,8 @@ def main():
     parser.add_argument('--queue', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--priority', type=Path, help='optional local regional-load estimates used only to order search')
+    parser.add_argument('--anchor-certificate', type=Path, help='solver-free original-capacity evidence to replay first')
+    parser.add_argument('--review-only', action='store_true', help='write the complete capacity review without native search')
     parser.add_argument('--seconds', type=float, default=12)
     parser.add_argument('--limit', type=int, default=0)
     parser.add_argument('--memory-mib', type=int, default=420)
