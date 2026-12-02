@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 from diagnostics import inspect_run, record_run, history
+from changeovers import CHANGE_TYPES
 
 
 class DiagnosticsTests(unittest.TestCase):
@@ -21,6 +22,17 @@ class DiagnosticsTests(unittest.TestCase):
         body['result']['cpTasks'] = [task, dict(task, lotId='B')]
         codes = {f['code'] for f in inspect_run(body)[0]}
         self.assertTrue({'R01', 'R06', 'P01'} <= codes)
+
+    def test_legacy_wip_without_row_keys_can_recount_changeovers(self):
+        body = self.fixture()
+        body['input']['eqp'] = [{'id':'M','type':'A','status':'RUN'}]
+        body['input']['wip'] = [{'lotId':'L','eqp':'M','start':'2026-09-01T00:00:00+08:00',
+                                 'end':'2026-09-01T02:00:00+08:00','recipe':'R','card':'C'}]
+        counts = dict.fromkeys(CHANGE_TYPES, 0)
+        body['result']['machines'] = [{'id':'M','changeoverCounts':counts,'changeoverCount':0}]
+        body['result']['changeovers'] = {'events':[],'categories':counts,'total':0}
+        codes = {finding['code'] for finding in inspect_run(body)[0]}
+        self.assertFalse({code for code in codes if code.startswith('R')}, codes)
 
     def test_history_and_determinism(self):
         with tempfile.TemporaryDirectory() as root:

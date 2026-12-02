@@ -268,20 +268,23 @@ def inspect_run(body):
     month_end = ms(data['meta']['start']) + data['meta']['days'] * 86400000
     report = result.get('changeovers')
     if report:
+        def event_lot_key(item):
+            return item.get('lotKey') or item.get('lotId') or item.get('id')
+
         by_equipment = defaultdict(list)
         start = ms(data['meta']['start'])
         for task in tasks:
             by_equipment[task['machine']].append(
-                (task['start'], task['recipe'], task['card'], task['lotKey']))
+                (task['start'], task['recipe'], task['card'], event_lot_key(task)))
         for w in wip:
             if not w.get('chamber') and w.get('eqp') and ms(w['end']) >= start:
                 card = w.get('card') if not w.get('cardInferred') else None
-                by_equipment[w['eqp']].append((ms(w['start']), w.get('recipe'), card, w['lotKey']))
+                by_equipment[w['eqp']].append((ms(w['start']), w.get('recipe'), card, event_lot_key(w)))
         counted_events = defaultdict(list)
         for event in report.get('events', []):
             if event['counted']:
                 counted_events[event['machine']].append(
-                    (event['start'], event['category'], event['after']['lotKey']))
+                    (event['start'], event['category'], event_lot_key(event['after'])))
         total = dict.fromkeys(CHANGE_TYPES, 0)
         reported_machines = {machine['id']: machine for machine in result.get('machines', [])}
         for eqp, equipment in eqps.items():
