@@ -140,6 +140,16 @@ class PrefixCompletionTest(unittest.TestCase):
         solved = self.replay(data, template)
         self.assertEqual(solved['cpTasks'][0]['fromRecipe'], 'S')
 
+    def test_wip_without_a_resource_does_not_require_an_end_time(self):
+        data = data_for({'A': [['CP1', 'R', 5]], 'B': [['CP1', 'R', 5]]},
+                        [('A', 1, '2026-09-03 00:00:00'), ('B', 1, START)],
+                        wip=[dict(lotId='B')])
+        actual = solve_prefix(data, wall_seconds=10)
+        template, report = build_prefix_completion_template(data, actual)
+        self.assertEqual([task['lotId'] for task in template['cpTasks']], ['A'])
+        self.assertEqual(actual['stage']['completedWafers'], 0)
+        self.assertEqual(self.replay(data, template)['metrics']['completedWafers'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

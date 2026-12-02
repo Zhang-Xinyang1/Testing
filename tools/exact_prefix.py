@@ -23,9 +23,11 @@ def _schedule(path):
 
 def _write(path, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _open(path, 'wt') as stream:
+    pending = path.with_name('.part-' + path.name)
+    with _open(pending, 'wt') as stream:
         json.dump(payload, stream, ensure_ascii=False, allow_nan=False)
         stream.write('\n')
+    pending.replace(path)
 
 
 def _complete(data, options, hint, prefix_result, path, seconds):
@@ -68,6 +70,7 @@ def main():
     parser.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='lazy')
     parser.add_argument('--lazy-physical-arcs', action='store_true')
     parser.add_argument('--lazy-link-seconds', type=float)
+    parser.add_argument('--monthly-windows', action='store_true')
     parser.add_argument('--progress-jsonl', type=Path)
     parser.add_argument('--complete-out', type=Path, help='optionally reconstruct and verify the entire route')
     parser.add_argument('--completion-seconds', type=float, default=60)
@@ -96,10 +99,11 @@ def main():
                               objective=args.objective, hint=hint, reference=reference, cp_encoding=args.cp_encoding,
                               time_quantum_us=args.time_quantum_us, progress=progress if args.progress_jsonl else None,
                               lazy_physical_arcs=args.lazy_physical_arcs, minimum_wafers=args.minimum_wafers,
-                              lazy_link_seconds=args.lazy_link_seconds)
+                              lazy_link_seconds=args.lazy_link_seconds, monthly_windows=args.monthly_windows)
     else:
         output = dict(prefix=None, stage=dict(status='NOT_RUN', objective=args.objective), timing={})
     output['timing']['wallSeconds'] = monotonic() - started
+    _write(args.out, output)
     if args.complete_out and output.get('prefix') is not None:
         try:
             output['completion'] = _complete(payload.get('input', payload), options, hint, output,
@@ -107,7 +111,7 @@ def main():
         except ValueError as issue:
             output['completion'] = dict(status='no-complete-schedule', reason=str(issue))
         output['timing']['wallWithCompletionSeconds'] = monotonic() - started
-    _write(args.out, output)
+        _write(args.out, output)
     if output.get('completion', {}).get('status', 'verified') != 'verified':
         return 2
     return 0 if output['stage']['status'] in ('FEASIBLE', 'OPTIMAL', 'INFEASIBLE') else 2

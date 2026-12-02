@@ -1,9 +1,12 @@
 """Finite route and calendar domains for the complete monthly objectives."""
 
 from dataclasses import dataclass
+from bisect import bisect_right
+from itertools import accumulate
 from math import isfinite
 
 from changeovers import REFERENCE_MINUTES
+from exact_route_bounds import derive_monthly_route_bounds
 from scheduler import DAY, HOUR, MIN, local_day, parse_date
 
 
@@ -104,3 +107,30 @@ def add_prefix_routes(model, ctx, grid, domain, operation_type, operation_durati
         routes[key] = route
         monthly[key] = _on_time(model, previous_end, previous_presence, grid.at(ctx['monthEnd']), key)
     return routes, monthly
+
+
+def tighten_monthly_prefix(model, ctx, routes, monthly, grid, minimum_wafers=None):
+    """Apply immutable-calendar windows only to Lots completed in the month."""
+    windows = derive_monthly_route_bounds(ctx, grid)
+    for key in windows.infeasible_lots:
+        model.add(monthly[key] == 0)
+    for (key, index), (block_low, _, start_low, start_high) in windows.timing_windows.items():
+        op = routes[key][index]
+        when = monthly[key]
+        model.add_linear_constraint(op.start, start_low, start_high).only_enforce_if(when)
+        if op.step.startswith('CP'):
+            model.add(op.block_start >= block_low).only_enforce_if(when)
+    stats = dict(windowOperations=len(windows.timing_windows), individuallyLateLots=len(windows.infeasible_lots))
+    if minimum_wafers is not None:
+        quantities = {lot['key']: lot['wafer'] for lot in ctx['lots']}
+        missed_wafers = sum(quantities.values()) - minimum_wafers
+        if missed_wafers < 0:
+            model.add(False)
+        max_missed = bisect_right(list(accumulate(sorted(quantities.values()))), missed_wafers)
+        required_count = len(quantities) - max_missed
+        model.add(sum(monthly.values()) >= required_count)
+        individually_required = [key for key, quantity in quantities.items() if quantity > missed_wafers]
+        for key in individually_required:
+            model.add(monthly[key] == 1)
+        stats.update(requiredMonthlyLots=required_count, individuallyRequiredLots=len(individually_required))
+    return stats

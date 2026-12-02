@@ -11,7 +11,7 @@ from exact_bake_pools import add_pooled_bake_resources
 from exact_calendar import add_flexible_calendars
 from exact_cp_resources import add_cp_resources
 from exact_lazy_cp import add_lazy_cp_resources
-from exact_prefix_domain import add_prefix_routes, prefix_domain
+from exact_prefix_domain import add_prefix_routes, prefix_domain, tighten_monthly_prefix
 from exact_scheduler import (Operation, _ScheduleModel, _add_cp_task, _hint_timings, _load_lots,
                              _operation_duration, _production_calendar, _solve_lazy_stage, _time_domain)
 from input_rules import resolve_wip
@@ -78,7 +78,7 @@ def _extract_prefix(ctx, routes, cp, bake, calendar, solver, grid):
 
 def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers', hint=None, reference=None,
                  time_quantum_us=None, cp_encoding='explicit', progress=None, lazy_physical_arcs=False,
-                 minimum_wafers=None, lazy_link_seconds=None):
+                 minimum_wafers=None, lazy_link_seconds=None, monthly_windows=False):
     """Solve a primary maximum or strict production-rank challenge on an extendible prefix."""
     started = monotonic()
     if not isfinite(wall_seconds) or wall_seconds <= 0 or objective not in OBJECTIVES:
@@ -124,6 +124,7 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
                                      domain.horizon, hint=resource_hint, calendar_intervals=calendar.bake_intervals)
     wafers = sum(lot['wafer'] * monthly[lot['key']] for lot in ctx['lots'])
     prefix, target = {}, None
+    required_wafers = minimum_wafers
     if objective == 'completedWafers':
         expression = wafers
         if minimum_wafers is not None:
@@ -131,18 +132,23 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
         if reference is not None:
             target = int(overall_objective(reference)[0]) + 1
             model.add(wafers >= target)
+            required_wafers = target
         model.maximize(expression)
     else:
         score = overall_objective(reference)
         prefix = {'completedWafers': int(score[0])}
         model.add(wafers == prefix['completedWafers'])
+        required_wafers = prefix['completedWafers']
         expression = cp.monthly_changes
         target = int(-score[1]) - 1
         model.add(expression <= target)
         model.minimize(expression)
+    tightening = (tighten_monthly_prefix(model, ctx, routes, monthly, grid, required_wafers)
+                  if monthly_windows else None)
     stats = dict(variableCount=len(model.proto.variables), constraintCount=len(model.proto.constraints),
                  cpOperations=len(cp_operations), bakeOperations=len(bake_operations),
-                 modelSeconds=monotonic() - started - model.hint_seconds, hintSeconds=model.hint_seconds)
+                 modelSeconds=monotonic() - started - model.hint_seconds, hintSeconds=model.hint_seconds,
+                 monthlyWindows=tightening)
     if progress is not None:
         progress(dict(stats, event='model', domain=asdict(domain), modelTimeQuantumUs=grid.quantum))
     remaining = wall_seconds - (monotonic() - started)

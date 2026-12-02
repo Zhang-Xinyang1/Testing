@@ -209,7 +209,8 @@ def build_prefix_completion_template(data, prefix, *, options=None, reference=No
     for task in retained_cp.values():
         cp_by_machine[task['machine']].append(task)
     occupied_ends = [task['end'] for task in retained_cp.values()] + [batch['end'] for batch in retained_bake.values()]
-    fixed_ends = [parse_date(row['end']) for name in ('wip', 'downtime') for row in data.get(name, ()) or ()]
+    fixed_ends = [end for resource in (*ctx['machines'], *ctx['chambers'])
+                  for _, end in resource['_blocks']]
     route_ends = [task['end'] for lot in retained_lots.values() for task in lot.get('routeTasks', ())]
     frontier = cursor = max([start, *boundaries, *occupied_ends,
                              *fixed_ends, *_appointment_ends(prefix, ctx), *route_ends])
