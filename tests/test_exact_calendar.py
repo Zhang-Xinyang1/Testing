@@ -2,6 +2,7 @@
 
 import copy
 import unittest
+from unittest.mock import patch
 
 from test_borrow_grace import fixture as borrow_grace_fixture
 from test_exact_scheduler import START, data_for, ortools
@@ -10,6 +11,7 @@ from diagnostics import inspect_run
 from scheduler import HOUR, MIN, parse_date
 
 if ortools is not None:
+    from exact_calendar import AppointmentScope, add_flexible_calendars
     from exact_hint import generate_production_hint
     from exact_scheduler import solve_exact
 
@@ -25,6 +27,14 @@ class ExactCalendarTest(unittest.TestCase):
         self.assertFalse([row for row in findings if row['code'].startswith('R')], findings)
         self.assertEqual(wafers, solved['rank'][0])
         return solved['rank'][0], schedule
+
+    def solve_scoped(self, data, scope, grace=False):
+        def add_scoped(*args, **kwargs):
+            kwargs['appointment_scope'] = scope
+            return add_flexible_calendars(*args, **kwargs)
+
+        with patch('exact_scheduler.add_flexible_calendars', side_effect=add_scoped):
+            return self.solve(data, grace)
 
     def test_executed_fixed_borrow_cannot_use_scheduled_two_wafer_grace(self):
         planned = borrow_grace_fixture()
@@ -97,6 +107,66 @@ class ExactCalendarTest(unittest.TestCase):
         self.assertEqual({batch['chamber'] for batch in schedule['batches']}, {'O-C1', 'O-C2'})
         self.assertTrue(all(batch['end'] == parse_date(START) + 28 * HOUR
                             for batch in schedule['batches']))
+
+    def test_scope_retains_the_reference_ordinary_borrow_time(self):
+        data = data_for({'P': [['CP1', 'R', 24]]}, [('P', 20, '2026-09-01 04:00:00')],
+                        borrow=[dict(eqp='CP-A', date='2026-09-01', hours=13),
+                                dict(eqp='CP-B', date='2026-09-01', hours=3)])
+        data['meta']['days'] = 1
+        data['eqp'].append(dict(id='CP-B', type='B', status='RUN'))
+        _, reference = self.solve(data)
+        scope = AppointmentScope(movable_borrows=frozenset({'BR-02'}), reference=reference)
+        wafers, pinned = self.solve_scoped(data, scope)
+        self.assertEqual(wafers, 20)
+        self.assertEqual(pinned['borrows'][0], reference['borrows'][0])
+        self.assertGreaterEqual(pinned['borrows'][0]['start'], parse_date('2026-09-01 12:00:00'))
+
+        wafers, nominal = self.solve_scoped(data, AppointmentScope())
+        self.assertEqual(wafers, 0)
+        self.assertEqual(nominal['borrows'][0]['start'], parse_date('2026-09-01 08:00:00'))
+
+    def test_scope_keeps_reference_oven_pm_on_each_chamber(self):
+        data = data_for({'P': [['BAKE', '210C24H', 24]], 'Q': [['BAKE', '250C24H', 24]]},
+                        [('P', 4, START), ('Q', 2, START)],
+                        pm=[dict(eqp='O', early='2026-09-01', due='2026-09-01',
+                                 over='2026-09-02', hours=3)])
+        data['bakeResources']['chambers'] = 2
+        _, reference = self.solve(data)
+        wafers, result = self.solve_scoped(data, AppointmentScope(reference=reference))
+        self.assertEqual(wafers, 6)
+        self.assertEqual(result['pmRecords'], reference['pmRecords'])
+        self.assertEqual(set(result['pmRecords'][0]['resources']), {'O-C1', 'O-C2'})
+
+        active = AppointmentScope(movable_pm=frozenset({'PM-01'}))
+        wafers, moved = self.solve_scoped(data, active)
+        self.assertEqual(wafers, 6)
+        self.assertGreaterEqual(moved['pmRecords'][0]['start'], parse_date('2026-09-02 08:00:00'))
+
+    def test_scope_can_keep_a_grace_witness_without_allowing_new_grace(self):
+        data = borrow_grace_fixture()
+        _, reference = self.solve(data, grace=True)
+        pinned_scope = AppointmentScope(reference=reference, allow_grace=False)
+        wafers, pinned = self.solve_scoped(data, pinned_scope, grace=True)
+        self.assertEqual(wafers, 22)
+        self.assertEqual(pinned['borrows'][0]['grace'], reference['borrows'][0]['grace'])
+
+        active_scope = AppointmentScope(movable_borrows=frozenset({'BR-01'}),
+                                        reference=reference, allow_grace=False)
+        wafers, ordinary = self.solve_scoped(data, active_scope, grace=True)
+        self.assertEqual(wafers, 18)
+        self.assertNotIn('grace', ordinary['borrows'][0])
+
+    def test_scope_can_keep_a_restored_fixed_wip_grace(self):
+        data = borrow_grace_fixture()
+        start, end = '2026-09-30T14:01:00+08:00', '2026-09-30T15:37:00+08:00'
+        data['wip'] = [dict(lotId='P1-L', eqp='M', step='CP1', recipe='R', card='T',
+                            start=start, end=end, pureStart=start, pureEnd=end, timePerWafer=24)]
+        reference = generate_production_hint(data, dict(algorithm='greedy', borrowTwoWaferGrace=True))
+        witness = reference['borrows'][0]['grace']
+        self.assertEqual(witness['evidenceSource'], 'fixed-wip')
+        _, pinned = self.solve_scoped(data, AppointmentScope(reference=reference, allow_grace=False),
+                                     grace=True)
+        self.assertEqual(pinned['borrows'][0]['grace'], witness)
 
     def test_local_calendar_can_open_a_nominal_borrow_window(self):
         data = data_for({'P': [['CP1', 'R', 24]]}, [('P', 20, '2026-09-01 04:00:00')],

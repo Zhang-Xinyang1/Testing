@@ -5,9 +5,24 @@ from dataclasses import dataclass
 
 from ortools.sat.python import cp_model
 
-from borrow_rules import grace_evidence, observed_cp_task, observed_lots
+from borrow_rules import grace_evidence, nominal_window, observed_cp_task, observed_lots
 from platforms import card_type_allows, dedicated_card_types
-from scheduler import DAY, HOUR, MIN, local_day, parse_date
+from scheduler import DAY, HOUR, MIN, input_fingerprint, local_day, parse_date
+
+
+@dataclass(frozen=True)
+class AppointmentScope:
+    """Allow only selected appointments to move in a calendar neighborhood.
+
+    Other appointments retain their verified reference times, or their
+    production nominal records when there is no reference. Disabling grace
+    disallows new exceptions while retaining any pinned reference witness.
+    """
+
+    movable_pm: frozenset[str] = frozenset()
+    movable_borrows: frozenset[str] = frozenset()
+    reference: dict | None = None
+    allow_grace: bool = True
 
 
 @dataclass
@@ -115,10 +130,32 @@ def _pm_windows(record, grid):
     return windows
 
 
-def _add_maintenance(calendar, pm_hint):
+def _pin_pm(record, reference, resources, grid):
+    start, end = reference['start'], reference['end']
+    start_tick = grid.at(start)
+    fixed = record['fixed']
+    if (record['eqp'] != reference['eqp'] or fixed != reference['fixed']
+            or set(record['resources']) != set(reference['resources'])
+            or end != start + record['hours'] * HOUR):
+        raise ValueError('固定 PM 参考记录不匹配：' + record['id'])
+    if (fixed and start != record['start']) or (not fixed and not any(
+            first <= start_tick <= last for first, last in _pm_windows(record, grid))):
+        raise ValueError('固定 PM 参考时段不符合原计划：' + record['id'])
+    for key in record['resources']:
+        resource = resources[key]
+        resource['pm'].remove([record['start'], record['end']])
+        resource['pm'].append([start, end])
+    record.update(start=start, end=end)
+
+
+def _add_maintenance(calendar, pm_hint, active=None, pinned=None):
     resources = calendar.ctx['machineMap'] | {chamber['id']: chamber
                                                for chamber in calendar.ctx['chambers']}
     for record in calendar.ctx['pmRecords']:
+        if active is not None and record['id'] not in active:
+            if record['id'] in pinned:
+                _pin_pm(record, pinned[record['id']], resources, calendar.grid)
+            continue
         if record['fixed']:
             continue
         duration = record['hours'] * HOUR
@@ -282,17 +319,97 @@ def _add_borrow(calendar, record, operations, hint, horizon):
         model.add_hint(start, grid.at(hint['start']))
 
 
-def add_flexible_calendars(ctx, model, routes, grid, horizon, hint=None, *, fixed_cp_machines=None):
-    """Replace movable nominal blocks with shared production-window intervals."""
+def _appointment_references(ctx, scope):
+    pm_ids = {row['id'] for row in ctx['pmRecords']}
+    borrow_ids = {row['id'] for row in ctx['borrows']}
+    if set(scope.movable_pm) - pm_ids or set(scope.movable_borrows) - borrow_ids:
+        raise ValueError('预约邻域含未知 PM 或借机编号')
+    if scope.reference is None:
+        return {}, {}
+    if scope.reference.get('changeovers', {}).get('inputSha256') != input_fingerprint(ctx['data']):
+        raise ValueError('预约邻域参考排程的输入指纹不符')
+    pm = {row['id']: row for row in scope.reference['pmRecords']}
+    borrows = {row['id']: row for row in scope.reference['borrows']}
+    if (pm_ids != pm.keys() or borrow_ids != borrows.keys()
+            or len(pm) != len(scope.reference['pmRecords'])
+            or len(borrows) != len(scope.reference['borrows'])):
+        raise ValueError('预约邻域参考记录与原预约不一致')
+    return pm, borrows
+
+
+def _pin_ordinary_borrow(calendar, record, reference):
+    if record['status'] != reference['status'] or record['eqp'] != reference['eqp']:
+        raise ValueError('固定借机参考状态或设备不匹配：' + record['id'])
+    if record['status'] == 'cancel':
+        return
+    start, end = reference['start'], reference['end']
+    first, last = nominal_window(record['req'])
+    if not first <= start <= last or end != start + record['duration']:
+        raise ValueError('固定借机参考时段不符合原计划：' + record['id'])
+    # Grid alignment is part of the reference contract even for a pinned interval.
+    calendar.grid.at(start)
+    calendar.grid.at(end)
+    machine = calendar.ctx['machineMap'][record['eqp']]
+    machine['reserved'].remove([record['start'], record['end']])
+    machine['reserved'].append([start, end])
+    record.update(start=start, end=end)
+
+
+def _pin_grace_borrow(calendar, record, reference, operations, fixed_wip, horizon):
+    evidence = reference['grace']
+    key = evidence['lotKey'], evidence['opIndex']
+    request = record['req']
+    if (reference['status'] != 'delayed' or reference['eqp'] != record['eqp']
+            or request.get('executed') or reference['end'] != reference['start'] + record['duration']):
+        raise ValueError('固定借机顺延参考记录不匹配：' + record['id'])
+    original_count = len(calendar.borrows)
+    if record['status'] == 'cancel':
+        if evidence.get('evidenceSource') != 'fixed-wip' or not request.get('start'):
+            raise ValueError('固定借机参考缺少原取消预约的在制见证：' + record['id'])
+        matching_wip = {record['eqp']: [row for row in fixed_wip[record['eqp']]
+                                       if (row['lotKey'], row['opIndex']) == key]}
+        _add_restored_borrow(calendar, record, matching_wip, reference)
+    else:
+        if evidence.get('evidenceSource') != 'scheduled-cp':
+            raise ValueError('固定借机参考缺少原排产工序见证：' + record['id'])
+        witnesses = [window for window in operations
+                     if (window.operation.lot_key, window.operation.op_index) == key]
+        _add_borrow(calendar, record, witnesses, reference, horizon)
+    if len(calendar.borrows) == original_count:
+        calendar.model.add(False)
+        return
+    borrow = calendar.borrows[-1]
+    calendar.model.add(borrow.start == calendar.grid.at(reference['start']))
+    if borrow.restore is not None:
+        calendar.model.add(borrow.restore == 1)
+    elif borrow.choice_index is not None and key in borrow.choice_keys:
+        calendar.model.add(borrow.choice_index == borrow.choice_keys.index(key) + 1)
+    else:
+        calendar.model.add(False)
+
+
+def add_flexible_calendars(ctx, model, routes, grid, horizon, hint=None, *, fixed_cp_machines=None,
+                           appointment_scope=None):
+    """Model production windows, optionally retaining non-active appointments."""
     calendar = FlexibleCalendars(model, ctx, grid, defaultdict(list), defaultdict(list), [], [])
     pm_hint = {record['id']: record for record in (hint or {}).get('pmRecords', ())}
     borrow_hint = {record['id']: record for record in (hint or {}).get('borrows', ())}
-    _add_maintenance(calendar, pm_hint)
     grace = ctx['options'].get('borrowTwoWaferGrace', False)
+    active_pm, active_borrows = None, None
+    pinned_pm, pinned_borrows = {}, {}
+    if appointment_scope is not None:
+        pinned_pm, pinned_borrows = _appointment_references(ctx, appointment_scope)
+        active_pm, active_borrows = appointment_scope.movable_pm, appointment_scope.movable_borrows
+    active_grace = grace and (appointment_scope is None or appointment_scope.allow_grace)
+    pinned_grace = any(record.get('grace') and key not in active_borrows
+                       for key, record in pinned_borrows.items())
+    if pinned_grace and not grace:
+        raise ValueError('固定借机参考含两片顺延，须启用生产两片规则以保留原见证')
+    _add_maintenance(calendar, pm_hint, active_pm, pinned_pm)
     operations = (_operations_by_machine(ctx, routes, grid, fixed_cp_machines)
-                  if grace else defaultdict(list))
+                  if active_grace or pinned_grace else defaultdict(list))
     fixed_wip = defaultdict(list)
-    if grace:
+    if active_grace or pinned_grace:
         data = ctx['data']
         source_lots = observed_lots(data)
         for wip in ctx['wip']:
@@ -301,11 +418,25 @@ def add_flexible_calendars(ctx, model, routes, grid, horizon, hint=None, *, fixe
                 fixed_wip[task['machine']].append(task)
     for record in ctx['borrows']:
         hinted = borrow_hint.get(record['id'])
+        if active_borrows is not None and record['id'] not in active_borrows:
+            pinned = pinned_borrows.get(record['id'])
+            if pinned is not None:
+                if pinned.get('grace'):
+                    _pin_grace_borrow(calendar, record, pinned, operations[record['eqp']], fixed_wip, horizon)
+                else:
+                    _pin_ordinary_borrow(calendar, record, pinned)
+            continue
         if record['status'] == 'cancel':
-            if grace and record['eqp'] in ctx['machineMap']:
+            if active_grace and record['eqp'] in ctx['machineMap']:
                 _add_restored_borrow(calendar, record, fixed_wip, hinted)
         else:
-            _add_borrow(calendar, record, operations[record['eqp']], hinted, horizon)
+            witnesses = operations[record['eqp']] if active_grace else ()
+            # A narrowed neighborhood may exclude an optional exceptional
+            # start from the ordinary domain. A previous grace should then
+            # cease to hint this appointment, rather than install a bad hint.
+            if appointment_scope is not None and not active_grace and (hinted or {}).get('grace'):
+                hinted = None
+            _add_borrow(calendar, record, witnesses, hinted, horizon)
     for resource in [*ctx['machines'], *ctx['chambers']]:
         resource['_blocks'] = sorted(resource['reserved'] + resource['pm'])
     return calendar
