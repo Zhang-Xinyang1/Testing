@@ -44,7 +44,7 @@ class State:
 
 class Probe:
     def __init__(self, data, hint, window, spread_late=False, prefer_upstream=False,
-                 reduce_changeovers=False, protect_closing_slack=False):
+                 reduce_changeovers=False, protect_closing_slack=False, focus_lot=None):
         context = dict(hint, data=data)
         frozen, anchors, wip = _wip_protection(context)
         if wip['unsupported']:
@@ -63,6 +63,16 @@ class Probe:
             for i, op in enumerate(route):
                 if self.graph.operations[op].kind == 'cp':
                     self.decision[op] = (key, i)
+        self.focus_lot = focus_lot
+        self.focus_bake = {}
+        if focus_lot is not None:
+            if focus_lot not in self.routes:
+                raise ValueError('Focus Lot has no complete route in the verified archive')
+            use = Counter(op for route in self.routes.values() for op in route)
+            self.focus_bake = {op: i for i, op in enumerate(self.routes[focus_lot])
+                               if self.graph.operations[op].kind == 'bake' and use[op] == 1}
+        self.source_monthly_lots = {lot['key'] for lot in self.lots.values() if lot['complete'] < self.graph.cutoff}
+        self.source_wafers = hint['metrics']['completedWafers']
         self.window = window
         self.spread_late = spread_late
         self.prefer_upstream = prefer_upstream
@@ -87,12 +97,16 @@ class Probe:
             score = (self.target - misses, -witness.monthly, -witness.whole, -witness.span)
             priority = (score[0], -len(late), -late[0][1],
                         -sum(tardiness for _, tardiness in late), *score[1:])
+        if self.focus_lot is not None:
+            focus_delay = max(0, witness.end[self.routes[self.focus_lot][-1]] - self.graph.cutoff + 1)
+            priority = (focus_delay == 0, -focus_delay, *priority)
         return late, priority, score
 
     def capture(self, witness, appraisal, lineage):
         graph = self.graph
         late, priority, score = appraisal
-        changed_chains = tuple((i, tuple(chain)) for i, chain in enumerate(graph.chains[:len(graph.machines)])
+        resources = graph.chains if self.focus_lot is not None else graph.chains[:len(graph.machines)]
+        changed_chains = tuple((i, tuple(chain)) for i, chain in enumerate(resources)
                                if chain != self.base_chains[i])
         changed_cards = tuple((i, graph.operations[i].state[1]) for i in self.decision
                               if graph.operations[i].state != self.base_cards[i])
@@ -106,6 +120,19 @@ class Probe:
         self.graph.operations = state.operations.copy()
 
     def target_ops(self, state):
+        if self.focus_lot is not None:
+            route = self.routes[self.focus_lot]
+            candidates = [op for op in route if op in self.focus_bake or
+                          (op in self.decision and state.assigned[op] not in self.graph.locked_cp)]
+            # Make room in the beam to recover incumbents pushed past cutoff by a focused insertion.
+            displaced = [(key, delay) for key, delay in state.lateness if key in self.source_monthly_lots
+                         and key != self.focus_lot]
+            for key, _ in sorted(displaced, key=lambda item: item[1] / self.lots[item[0]]['wafer'])[:2]:
+                last = next((op for op in reversed(self.routes[key]) if op in self.decision
+                             and state.assigned[op] not in self.graph.locked_cp), None)
+                if last is not None:
+                    candidates.append(last)
+            return candidates
         if self.reduce_changeovers and not state.lateness:
             return self.changeover_ops(state)
         witness = state.witness
@@ -179,6 +206,12 @@ class Probe:
                                    *best_per_machine.values(), *(op for _, _, op in nominated)]))
 
     def next_beam(self, heads, extras, width):
+        if self.focus_lot is not None and len(heads) > width:
+            focused = heads[:max(1, width // 2)]
+            protection = sorted([*heads, *extras], key=lambda row: (row.score[0], row.priority), reverse=True)
+            signatures = {row.signature for row in focused}
+            focused.extend(row for row in protection if row.signature not in signatures)
+            return focused[:width]
         if not self.spread_late or len(heads) <= width:
             return [*heads, *extras][:width]
         major = width * 2 // 3
@@ -196,6 +229,9 @@ class Probe:
         return beam[:width]
 
     def placements(self, state, operation, cap):
+        if operation in self.focus_bake:
+            yield from self.bake_placements(state, operation, cap)
+            return
         graph = self.graph
         self.install(state)
         old_machine = graph.assigned[operation]
@@ -283,6 +319,47 @@ class Probe:
             yield index, pos, card, witness
             chain.pop(pos)
 
+    def bake_placements(self, state, operation, cap):
+        graph = self.graph
+        self.install(state)
+        old_resource = graph.assigned[operation]
+        old_position = graph.chains[old_resource].index(operation)
+        graph.chains[old_resource].pop(old_position)
+        route = self.routes[self.focus_lot]
+        route_position = self.focus_bake[operation]
+        ready = state.witness.end[route[route_position - 1]] if route_position else graph.release[operation]
+        bake = graph.operations[operation]
+        duration = bake.processing + bake.cooldown
+        candidates = []
+        for resource in range(len(graph.machines), len(graph.resources)):
+            chamber = graph.resources[resource]
+            if not chamber['available']:
+                continue
+            chain = graph.chains[resource]
+            for position in range(len(chain) + 1):
+                if (resource, position) == (old_resource, old_position):
+                    continue
+                blocked_until = graph.start
+                if position:
+                    previous = chain[position - 1]
+                    blocked_until = state.witness.end[previous] + graph.operations[previous].cooldown
+                start = gap(chamber['_blocks'], max(ready, blocked_until), duration, True)
+                delay = max(0, start + duration - state.witness.begin[chain[position]]) if position < len(chain) else 0
+                candidates.append((start + delay * 2, delay, resource, position))
+        candidates.sort()
+        per_chamber = {}
+        for entry in candidates:
+            per_chamber.setdefault(entry[2], entry)
+        ranked = dict.fromkeys([*candidates[:max(1, cap // 2)], *per_chamber.values(), *candidates])
+        for _, _, resource, position in islice(ranked, cap):
+            if monotonic() >= self.deadline:
+                break
+            chain = graph.chains[resource]
+            graph.assigned[operation] = resource
+            chain.insert(position, operation)
+            yield resource, position, None, graph.calculate()
+            chain.pop(position)
+
     def search(self, width, cap, rounds):
         control = self.graph.calculate()
         if control is None:
@@ -298,11 +375,11 @@ class Probe:
                 nominated = self.target_ops(state)
                 if monotonic() >= self.deadline:
                     break
-                op_limit = 8 if self.spread_late or self.reduce_changeovers else (5 if depth <= 2 else 4)
+                op_limit = 8 if self.focus_lot or self.spread_late or self.reduce_changeovers else (5 if depth <= 2 else 4)
                 for op_index, operation in enumerate(nominated[:op_limit]):
                     if monotonic() >= self.deadline:
                         break
-                    choices = None if depth == 1 and op_index == 0 else cap
+                    choices = None if self.focus_lot is None and depth == 1 and op_index == 0 else cap
                     for machine, pos, card, witness in self.placements(state, operation, choices):
                         self.stats['evaluated'] += 1
                         self.depth[f'depth{depth}Evaluated'] += 1
@@ -343,6 +420,9 @@ class Probe:
                             self.stats['allMonthGraph'] += 1
                             if not self.reduce_changeovers:
                                 return start, candidate, candidate, [candidate]
+                        if (self.focus_lot is not None and priority[0] and score[0] > self.source_wafers):
+                            self.stats['focusedMonthlyGraphGain'] += 1
+                            return start, best, best_due, [candidate]
             heads = sorted((bucket[0] for bucket in incoming.values() if bucket),
                            key=lambda row: row.priority, reverse=True)
             extras = sorted((row for bucket in incoming.values() for row in bucket[1:]),
@@ -352,6 +432,8 @@ class Probe:
             print('layer', depth, 'tested', self.depth[f'depth{depth}Evaluated'],
                   'signatures', len(heads), 'best', best.score, 'latenessMinutes',
                   [round(delay / MIN, 3) for _, delay in best_due.lateness],
+                  *(['focusedLateMinutes', round(max(0, -best_due.priority[1]) / MIN, 3)]
+                    if self.focus_lot is not None else []),
                   'elapsed', round(monotonic()-self.started, 2), flush=True)
             if not beam:
                 break
@@ -367,6 +449,40 @@ class Probe:
                                    start=state.witness.begin[i] + (prep[2]+prep[3] if prep else 0),
                                    card=op.state[1])
         return result
+
+    def resource_template(self, state, hint):
+        """Render the graph times as a solver order template for CP and BAKE."""
+        cp_tasks, batches, lots = [], [], []
+        tasks = {}
+        for index, op in enumerate(state.operations):
+            begin, end = state.witness.begin[index], state.witness.end[index]
+            if op.kind == 'cp':
+                machine = self.graph.machines[state.assigned[index]]['id']
+                prep = state.witness.prep[index]
+                start = begin + (prep[2] + prep[3] if prep else op.task['start'] - op.task['blockStart'])
+                task = dict(op.task, machine=machine, eqp=machine, blockStart=begin, start=start, end=end,
+                            card=op.state[1])
+                cp_tasks.append(task)
+            elif op.kind == 'bake':
+                chamber = self.graph.resources[state.assigned[index]]['id']
+                warmup = op.task['processStart'] - op.task['start']
+                task = dict(op.task, chamber=chamber, eqp=chamber, start=begin, processStart=begin + warmup,
+                            processEnd=end, release=end, end=end + op.cooldown)
+                batches.append(task)
+            else:
+                task = dict(op.task, start=begin, end=end)
+            tasks[index] = task
+        for lot, route in self.graph.lot_routes:
+            route_tasks = []
+            for previous, op in zip(lot['routeTasks'], route):
+                task = tasks[op]
+                if state.operations[op].kind == 'bake':
+                    task = dict(previous, chamber=task['chamber'], start=task['start'],
+                                processStart=task['processStart'], end=task['release'], resourceEnd=task['end'])
+                route_tasks.append(task)
+            lots.append(dict(lot, routeTasks=route_tasks, complete=state.witness.end[route[-1]]))
+        return dict(hint, cpTasks=cp_tasks, batches=batches, lots=lots,
+                    metrics=dict(hint['metrics'], completedWafers=state.score[0], changeovers=-state.score[1]))
 
 
 def _inspect_standard_input(data, digest, schedule):
@@ -459,6 +575,7 @@ def main():
                         help='search production state boundaries after achieving full monthly delivery')
     parser.add_argument('--protect-closing-slack', action='store_true',
                         help='rank insertions by the target deadline and successor delivery slack')
+    parser.add_argument('--focus-lot', help='try the complete route of this Lot, including its singleton BAKE batches')
     parser.add_argument('--minimum-replay-mib', type=float, default=700)
     parser.add_argument('--memory-wait-seconds', type=float, default=90)
     args = parser.parse_args()
@@ -469,6 +586,8 @@ def main():
     if any(not isfinite(value) or value < 0
            for value in (args.minimum_replay_mib, args.memory_wait_seconds)):
         parser.error('memory limit and wait seconds must be finite and nonnegative')
+    if args.focus_lot and args.reduce_changeovers:
+        parser.error('--focus-lot targets delivery and cannot combine with --reduce-changeovers')
     args.out = args.out.resolve()
     if args.out == REPO or REPO in args.out.parents:
         parser.error('--out must be outside this worktree')
@@ -482,20 +601,27 @@ def main():
     version = current_version()
     data, options, reference, hint, hint_audit, hint_sha, audit_schedule = _source(args)
     probe = Probe(data, hint, args.seconds, args.spread_late, args.prefer_upstream,
-                  args.reduce_changeovers, args.protect_closing_slack)
+                  args.reduce_changeovers, args.protect_closing_slack, args.focus_lot)
     control, best, due, beam = probe.search(args.width, args.placements, args.rounds)
     summary = dict(version=version, inputSha256=reference['inputSha256'],
                    sourceScheduleSha256=hint_sha, sourceScore=hint_audit['score'],
                    probeSha256=file_sha256(Path(__file__)), threshold=probe.target,
-                   stats=dict(probe.stats), layers=dict(probe.depth), scope='fixed BAKE and active calendars',
+                   stats=dict(probe.stats), layers=dict(probe.depth),
+                   scope=('focus route with singleton BAKE moved and active calendars'
+                          if args.focus_lot else 'fixed BAKE and active calendars'),
                    parameters=dict(core=args.core, seconds=args.seconds, rounds=args.rounds,
                                    width=args.width, placements=args.placements, spreadLate=args.spread_late,
                                    preferUpstream=args.prefer_upstream, reduceChangeovers=args.reduce_changeovers,
-                                   protectClosingSlack=args.protect_closing_slack),
+                                   protectClosingSlack=args.protect_closing_slack, focusLot=args.focus_lot),
                    originalGraphScore=control.score, archiveSignature=hint_audit['businessSignature'],
                    bestGraphScore=best.score, bestLatenessGraphScore=due.score,
                    latestGraphLatenessMinutes=[delay/MIN for _, delay in due.lateness],
                    wireSeconds=monotonic()-probe.started)
+    if args.focus_lot:
+        focus_end = probe.routes[args.focus_lot][-1]
+        summary['focusLotFinishMs'] = {name: state.witness.end[focus_end]
+                                       for name, state in (('original', control), ('best', best), ('bestFocused', due))}
+        summary['focusLotMovableSingletonBakes'] = len(probe.focus_bake)
     write_json(run/'graph-summary.json', summary)
 
     candidates = []
@@ -519,14 +645,36 @@ def main():
 
     verified = None
     with (run/'calendar-replays.jsonl').open('w', encoding='utf-8', buffering=1) as log:
-        replays = [(state, True, 22) for state in candidates]
-        if best.score > control.score:
-            replays.append((best, False, 24))
+        if args.focus_lot:
+            replays = [(state, False, 28) for state in candidates if state.signature != control.signature][:2]
+        else:
+            replays = [(state, True, 22) for state in candidates]
+            if best.score > control.score:
+                replays.append((best, False, 24))
         for index, (state, require_all, seconds) in enumerate(replays, 1):
             template = probe.template(state)
-            result = solve_exact(data, options, wall_seconds=seconds, hint=hint,
-                                 mode='fixed-order-calendar', all_monthly=require_all,
-                                 cp_order_template=template)
+            if args.focus_lot:
+                if psutil.virtual_memory().available / (1024**2) < args.minimum_replay_mib:
+                    log.write(json.dumps(dict(trial=index, status='host-memory-guard'))+'\n')
+                    break
+                resource_template = probe.resource_template(state, hint)
+                template_path = run/f'focused-resource-template-{index}.json.gz'
+                write_gzip(template_path, resource_template)
+                template_hash = file_sha256(template_path)
+                log.write(json.dumps(dict(trial=index, status='started', resourceTemplateSha256=template_hash))+'\n')
+                try:
+                    result = solve_exact(data, options, wall_seconds=seconds, hint=hint,
+                                         mode='fixed-order-calendar', resource_order_template=resource_template,
+                                         required_monthly_lots=(args.focus_lot,), strict_improve='completedWafers',
+                                         primary_only=True)
+                except MemoryError:
+                    log.write(json.dumps(dict(trial=index, status='memory-error'))+'\n')
+                    break
+                result['focusedResourceTemplateSha256'] = template_hash
+            else:
+                result = solve_exact(data, options, wall_seconds=seconds, hint=hint,
+                                     mode='fixed-order-calendar', all_monthly=require_all,
+                                     cp_order_template=template)
             schedule = result.pop('schedule')
             log.write(json.dumps(dict(trial=index, graphScore=state.score, allMonthly=require_all,
                                       solver=result))+'\n')
@@ -535,9 +683,16 @@ def main():
             audit, trajectories = audit_schedule(schedule)
             if audit['hardViolations']:
                 raise ValueError('Candidate failed independent verification')
+            if args.focus_lot and (audit['score'][0] <= hint_audit['score'][0] or not any(
+                    lot['key'] == args.focus_lot and lot['complete'] < schedule['monthEnd']
+                    for lot in schedule['lots'])):
+                raise ValueError('Focused replay did not independently confirm the strict delivery improvement')
+            if args.focus_lot and (Counter(lot['key'] for lot in schedule['lots'])
+                                   != Counter(lot['key'] for lot in hint['lots'])):
+                raise ValueError('Focused replay changed the complete Lot membership')
             if verified is None or rank(audit['score']) > rank(verified[0]['score']):
                 verified = audit, trajectories, schedule, result, template
-            if audit['score'][0] == probe.target:
+            if args.focus_lot or audit['score'][0] == probe.target:
                 break
     if verified is None:
         print('no schedule from replay', summary, flush=True)
@@ -556,6 +711,7 @@ def main():
                   withinBudget=wall <= budget, reference=reference, version=version,
                   solver=result, solverReturnedFeasible=True, meetsFullEvaluator=matched,
                   achievedAllMonthly=audit['score'][0] == probe.target,
+                  focusLot=args.focus_lot, auditedLotCount=len(schedule['lots']),
                   probeSha256=summary['probeSha256'], scheduleSha256=file_sha256(case_out/'schedule.json.gz'),
                   trajectoriesSha256=file_sha256(case_out/'trajectories.json.gz'),
                   sourceScheduleSha256=hint_sha, passed=matched and wall <= budget,
