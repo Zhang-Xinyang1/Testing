@@ -89,10 +89,7 @@
   function draft() {
     var src = Object.assign({}, A.state.config.dataSource, JSON.parse(A.$('#cfg-source').value)), scheduling = Object.assign({}, A.state.config.scheduling || {});
     var grace = A.$('#cfg-borrow-grace');
-    if (grace) {
-      if (grace.checked) scheduling.borrowTwoWaferGrace = true;
-      else delete scheduling.borrowTwoWaferGrace;
-    }
+    if (grace) scheduling.borrowTwoWaferGrace = grace.checked;
     if (A.state.data.importRequired) {
       var month = A.$('#cfg-month').value;
       if (!pendingUpload) throw new Error('请先选择 Excel 工作簿');
@@ -199,7 +196,7 @@
       else if (id === 'cfg-excel') {
         var borrowGrace = cfg.scheduling.borrowTwoWaferGrace;
         cfg.scheduling = {cardSetupMinutes: cfg.scheduling.cardSetupMinutes || {}};
-        if (borrowGrace) cfg.scheduling.borrowTwoWaferGrace = true;
+        if (typeof borrowGrace === 'boolean') cfg.scheduling.borrowTwoWaferGrace = borrowGrace;
         await save(cfg);
       }
       else if (id === 'cfg-save') await save(cfg);

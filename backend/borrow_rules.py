@@ -89,6 +89,19 @@ def observed_lots(data):
     return {row_key(i): lot for i, lot in enumerate(data.get("lots", ()))}
 
 
+def scheduled_cp_matches_source(task, source, flows):
+    if not source or task.get("lotId") != source[0] or task.get("wafer") != source[3]:
+        return False
+    route = flows.get(flow_product(source[0], source[1], flows), ())
+    index = task.get("opIndex")
+    return (
+        type(index) is int
+        and 0 <= index < len(route)
+        and list(route[index])
+        == [task.get("step"), task.get("recipe"), task.get("timePerWafer")]
+    )
+
+
 def grace_evidence(record, task, nominal, nominal_end, start, finish):
     request = record["req"]
     if request.get("executed") or task.get("machine") != record["eqp"]:

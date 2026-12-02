@@ -7,14 +7,14 @@ import re
 import tempfile
 import threading
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone, timedelta
 from server_core import merge_mps
-from scheduler import DAY, is_plan_time, local_day
+from scheduler import DAY, calendar_snapshot, is_plan_time, local_day
 from platforms import card_type_allows, dedicated_card_types, normalize_platforms, split_platforms
 from input_rules import parse_datetime, resolve_wip, row_key
 from changeovers import CHANGE_TYPES, transition
-from borrow_rules import HOUR, grace_evidence, observed_cp_task, observed_lots
+from borrow_rules import HOUR, grace_evidence, observed_cp_task, observed_lots, scheduled_cp_matches_source
 
 VERSION = 'diag-6-pdf-ga'
 LOCK = threading.Lock()
@@ -196,7 +196,23 @@ def inspect_run(body):
     cp_by_key = {(task.get('lotKey'), task.get('opIndex')): task for task in tasks}
     source_lots = observed_lots(data)
     wip_by_key = {task['lotKey']: task for task in wip}
-    for b in result.get('borrows', []):
+    borrow_rows = result.get('borrows', [])
+    observed_ids = Counter(row['id'] for row in borrow_rows)
+    for key, source in borrow_inputs.items():
+        if source.get('executed') and not observed_ids.get(key):
+            add('R05', key + '：缺少已执行借机')
+    for key, count in observed_ids.items():
+        if count > 1:
+            add('R05', key + '：借机编号重复')
+    nominal_records = {}
+    if any(row.get('grace') is not None for row in borrow_rows):
+        try:
+            nominal_rows, issues = calendar_snapshot(dict(data, wip=wip))
+            if not issues:
+                nominal_records = {row['id']: row for row in nominal_rows}
+        except (ValueError, TypeError, KeyError, OverflowError):
+            pass
+    for b in borrow_rows:
         source = borrow_inputs.get(b['id'], {})
         if b['status'] == 'cancel':
             add('C04', b['id'] + '：' + b.get('reason', '未执行'))
@@ -213,8 +229,17 @@ def inspect_run(body):
                         task = observed_cp_task(wip_by_key[key], source_lots.get(key), data.get('flows', {}))
                     else:
                         task = cp_by_key.get((key, witness.get('opIndex')))
+                        if task and not scheduled_cp_matches_source(task, source_lots.get(key), data.get('flows', {})):
+                            task = None
                     nominal, nominal_end = witness.get('nominalStart'), witness.get('nominalEnd')
-                    if task and all(type(value) in (int, float) and math.isfinite(value) for value in (nominal, nominal_end)):
+                    original = nominal_records.get(b['id'], {})
+                    original_window = (original.get('start'), original.get('end'))
+                    if (original.get('status') == 'cancel' and source.get('start') and
+                            witness.get('evidenceSource') == 'fixed-wip'):
+                        start = ms(source['start'])
+                        original_window = (start, start + source['hours'] * HOUR)
+                    if (task and original_window == (nominal, nominal_end) and
+                            all(type(value) in (int, float) and math.isfinite(value) for value in (nominal, nominal_end))):
                         expected = grace_evidence(b, task, nominal, nominal_end, task['start'], task['end'])
                 if (expected is None or witness != expected or not result.get('options', {}).get('borrowTwoWaferGrace') or
                         b['status'] != 'delayed' or b['start'] != expected['actualStart'] or b['end'] != expected['actualEnd'] or

@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from borrow_rules import two_wafer_balance
+from borrow_rules import grace_evidence, two_wafer_balance
 from diagnostics import inspect_run
 from scheduler import HOUR, MIN, parse_date, run
 
@@ -77,6 +77,33 @@ def hard(data, result):
 
 
 class BorrowGraceTests(unittest.TestCase):
+    def test_audit_reconstructs_flexible_nominal_appointment_and_keeps_actual_rows(
+        self,
+    ):
+        data = fixture()
+        result = solve(data)
+        record = result["borrows"][0]
+        task = next(
+            t for t in result["cpTasks"] if t["lotKey"] == record["grace"]["lotKey"]
+        )
+        nominal = record["grace"]["nominalStart"]
+        del data["borrow"][0][
+            "start"
+        ]  # The reconstructed flexible appointment starts at 08:00.
+        record["req"] = data["borrow"][0]
+        record["grace"] = grace_evidence(
+            record, task, nominal, nominal + 9 * HOUR, task["start"], task["end"]
+        )
+        self.assertTrue(record["grace"])
+        self.assertIn("R05", hard(data, result))
+
+        data = fixture()
+        data["borrow"][0]["executed"] = True
+        result = solve(data)
+        self.assertFalse(hard(data, result))
+        result["borrows"] = []
+        self.assertIn("R05", hard(data, result))
+
     def test_pure_processing_and_exact_ceil_without_rounding_up_the_limit(self):
         task = {"kind": "cp", "timePerWafer": 24, "wafer": 4, "duration": 96 * MIN}
         nominal = parse_date("2026-09-30T15:00:00+08:00")

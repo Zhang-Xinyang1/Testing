@@ -480,12 +480,17 @@ def place_plans(ctx):
     return issues
 
 
-def calendar_issues(data):
+def calendar_snapshot(data):
     ctx = {'data': data, 'start': parse_date(data['meta']['start']),
            'machineMap': {}, 'machines': [], 'eqpByType': {}, 'chambers': [],
            'wip': data.get('wip') or [], 'pmRecords': [], 'borrows': []}
     initialize_resources(ctx)
-    return place_plans(ctx)
+    issues = place_plans(ctx)
+    return ctx['borrows'], issues
+
+
+def calendar_issues(data):
+    return calendar_snapshot(data)[1]
 
 
 def simulate(data, options, policy=None):

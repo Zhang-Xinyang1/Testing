@@ -247,8 +247,13 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
                 raise ValueError('请明确配置数据表：' + '、'.join(found))
             if found:
                 smap[key] = found[0]
-        if smap.get(key) and not any(norm_key(smap[key]) == norm_key(name) for name in fm):
-            fm[smap[key]] = fields
+        if smap.get(key):
+            mapped = next((name for name in fm if norm_key(smap[key]) == norm_key(name)), None)
+            if mapped is None:
+                fm[smap[key]] = fields
+            elif key in ('borrow', 'wip'):
+                evidence_fields = ('executed',) if key == 'borrow' else ('pureStart', 'pureEnd', 'timePerWafer')
+                fm[mapped] = {**{name: fields[name] for name in evidence_fields}, **fm[mapped]}
 
     sheet_headers = {}
 

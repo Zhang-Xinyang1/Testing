@@ -55,7 +55,7 @@ def build(ref, destination):
             'dataSource': {'type': 'excel', 'path': '', 'month': '', 'headerRow': input_settings['headerRow'],
                            'sheetMap': {k: input_settings['sheetMap'][k] for k in ('mps', 'eqp', 'cards', 'flow')}},
             'fieldMap': config['fieldMap'],
-            'server': {'host': '127.0.0.1', 'port': 8080}, 'scheduling': {},
+            'server': {'host': '127.0.0.1', 'port': 8080}, 'scheduling': {'borrowTwoWaferGrace': True},
         }
         release.writestr(ZipInfo('Testing/config/production-defaults.json', source.getinfo('config/config.json').date_time),
                          json.dumps(initial, ensure_ascii=False, indent=2) + '\n', compress_type=ZIP_DEFLATED)
