@@ -804,6 +804,20 @@ def _donor_release_impacts(ctx, template):
     return [key for _, key in sorted(impacted)]
 
 
+def _lock_template_times(model, routes, retained, grid):
+    for (key, index), task in retained.items():
+        route = routes.get(key, ())
+        if not 0 <= index < len(route):
+            raise ValueError('目标前缀引用未知工序')
+        op = route[index]
+        if (op.step, op.recipe) != (task['step'], task['recipe']):
+            raise ValueError('目标前缀工艺与冻结路线不符')
+        model.add(op.start == grid.at(task['start']))
+        model.add(op.end == grid.at(task['end']))
+        if op.step.startswith('CP'):
+            model.add(op.block_start == grid.at(task['blockStart']))
+
+
 def _require_group_moves(model, cp, machines, group, minimum):
     if not minimum:
         return
@@ -856,7 +870,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 cp_refinements=(), save_refinements=None, solver_presolve=None, bake_encoding='explicit',
                 compact_cards=False, strict_reference=None, lazy_link_seconds=None,
                 resource_order_template=None, neighborhood_selection=None, primary_only=False, lot_symmetry=False,
-                lazy_physical_arcs=False):
+                lazy_physical_arcs=False, fixed_template_operations=()):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -876,6 +890,9 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if resource_order_template is not None and (cp_order_template or group_neighborhood
             or not (mode == 'fixed-order-calendar' or (mode == 'neighborhood' and neighborhood_flexible_calendar))):
         raise ValueError('资源模板须使用固定顺序或定向邻域的活动日历模式')
+    retained_keys = set(fixed_template_operations)
+    if retained_keys and resource_order_template is None:
+        raise ValueError('固定模板前缀时刻需要完整的资源顺序模板')
     if partition and (mode != 'full' or not (all_monthly or strict_improve)):
         raise ValueError('证明分支只适用于全量完工或严格改进的完整模型')
     if lot_symmetry and (mode != 'full' or partition or required_monthly_lots or resource_order_template is not None):
@@ -962,6 +979,14 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         card_stats = dict(candidateModels=len({card for cards in reduction.cards_by_recipe.values() for card in cards}),
                           removedModels=len(reduction.removed_cards), sourceAnchors=len(reduction.anchors))
     endpoints = (-challenge_rank[3], -challenge_rank[4]) if challenge_rank is not None else ()
+    retained = {}
+    if retained_keys:
+        retained = {(lot['key'], task['opIndex']): task for lot in hint['lots'] for task in lot['routeTasks']
+                    if (lot['key'], task['opIndex']) in retained_keys}
+        if set(retained) != retained_keys:
+            raise ValueError('目标前缀时刻缺少已验收参考工序')
+        endpoints += tuple(task[field] for task in retained.values()
+                           for field in ('start', 'end', 'blockStart') if field in task)
     timing_hint = resource_hint if resource_order_template is not None else hint
     grid, horizon = _time_domain(ctx, time_quantum_us, timing_hint, cp_order_template, endpoints)
     model = _ScheduleModel(filter_hints=all_monthly)
@@ -1001,6 +1026,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         if route_bounds.infeasible_lots:
             model.add(False)
     routes, monthly = _route_operations(model, ctx, grid, horizon, windows, all_monthly)
+    _lock_template_times(model, routes, retained, grid)
     symmetry_rows = add_lot_ordering(model, routes, lot_classes)
     for key in dict.fromkeys(required_monthly_lots):
         if key not in monthly:
@@ -1144,6 +1170,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         scope += '-with-selected-cp-order'
     if resource_order_template is not None:
         scope += '-with-resource-order-template'
+    if retained:
+        scope += '-with-fixed-target-prefix-times'
     if partition:
         scope += '-proof-partition'
     if lot_symmetry:
@@ -1220,6 +1248,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
                 cpOrderTemplateOperations=len(cp_order_template or ()),
                 resourceOrderTemplate=resource_order_template is not None,
+                fixedTemplateOperations=len(retained),
                 resourceTemplateInputSha256=(resource_order_template.get('changeovers', {}).get('inputSha256')
                                              if resource_order_template is not None else None),
                 templateReleaseImpactLots=len(release_impacts),

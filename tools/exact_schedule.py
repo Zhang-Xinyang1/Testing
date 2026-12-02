@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / 'backend'))
 
 from diagnostics import inspect_run
 from exact_hint import generate_production_hint
+from exact_neighborhood import parse_neighborhood_selection
 from exact_scheduler import MODES, OBJECTIVES, solve_exact
 from input_rules import resolve_wip
 from optimizer import POLICIES
@@ -77,6 +78,8 @@ def main():
                         help='optional JSON rows of lotKey, opIndex and proposed machine, card or order marker')
     parser.add_argument('--resource-order-template', type=Path,
                         help='optional donor schedule for CP order, BAKE batches and chamber order')
+    parser.add_argument('--fixed-template-operations', type=Path,
+                        help='JSON Lot and operation keys whose times stay fixed to the verified target hint')
     parser.add_argument('--neighborhood-size', type=int, default=6)
     parser.add_argument('--neighborhood-offset', type=int, default=0)
     parser.add_argument('--neighborhood-window-hours', type=int)
@@ -120,6 +123,8 @@ def main():
     if args.resource_order_template and (args.cp_order_template or args.group_neighborhood or not (
             args.mode == 'fixed-order-calendar' or (args.mode == 'neighborhood' and args.neighborhood_flexible_calendar))):
         parser.error('--resource-order-template requires fixed-order-calendar or a flexible dateline neighborhood')
+    if args.fixed_template_operations and not args.resource_order_template:
+        parser.error('--fixed-template-operations requires --resource-order-template')
     if args.out.exists():
         parser.error('--out already exists')
     if args.progress_jsonl and args.progress_jsonl.exists():
@@ -188,6 +193,8 @@ def main():
             parser.error('the resource order template file contains no solution')
     partition = _read(args.proof_partition) if args.proof_partition else []
     neighborhood_selection = _read(args.neighborhood_selection) if args.neighborhood_selection else None
+    fixed_template = (parse_neighborhood_selection({'cp': _read(args.fixed_template_operations)})['cp']
+                      if args.fixed_template_operations else ())
     refinements = ([tuple(pair) for pair in _read(args.cp_refinements)['arcs']]
                    if args.cp_refinements and args.cp_refinements.is_file() else [])
     prepared = monotonic()
@@ -227,7 +234,7 @@ def main():
                                strict_reference=strict_reference, lazy_link_seconds=args.lazy_link_seconds,
                                resource_order_template=resource_template, neighborhood_selection=neighborhood_selection,
                                primary_only=args.primary_only, lot_symmetry=args.lot_symmetry,
-                               lazy_physical_arcs=args.lazy_physical_arcs)
+                               lazy_physical_arcs=args.lazy_physical_arcs, fixed_template_operations=fixed_template)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')

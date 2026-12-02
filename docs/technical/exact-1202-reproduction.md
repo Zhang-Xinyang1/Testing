@@ -34,6 +34,8 @@ CP-SAT 对大规模完整热启动先尝试在完整约束内验证固定提示�
 
 冻结转移工具 `tools/exact_transfer.py --relabel-by-release` 可以按目标释放升序与供体路线实际首次占用升序配对，仅重新标记业务同类且无身份约束的工序轨迹。记录配对前后有释放冲突的批数及冲突小时数，再由目标模型及独立验收器计算实际排程。
 
+拼接资源模板时，可用 `--fixed-template-operations` 指定必须保留目标初解真实时刻的工序。开炉时刻固定后仍保留整炉实际放行及冷却，CP 保留准备与纯加工的实际时刻。模板中的其余占用按传入相对顺序重新计时。
+
 `--neighborhood-selection` 用 JSON 指定可动的 `cp`、`bake` 工序以及 `pmIds`、`borrowIds`。工序用 `lotKey` 和 `opIndex` 标识；空数组锁定该类资源。`allowBorrowGrace` 为 `false` 时，开放的借机只可在原普通预约窗口内移动。仍要提供同一输入的已核验提示及 `--mode neighborhood --neighborhood-flexible-calendar`。`--primary-only` 可在主目标结束后立即输出完整排程，五项评分随排程回算。
 
 证明队列 `tools/exact_proof_queue.py` 将同一完整模型拆为互补子问题。可按 Lot 是否月内完成、CP 工序是否在某毫秒前开始、CP 工序是否选择指定机台或机台集合划分。机台集合使用 `cp-machine-in` 和 `machines` JSON 数组。队列在 Git 工作树外保存分支、结果、输入与代码摘要、运行日志及峰值内存。超时、资源保护中止和 `UNKNOWN` 的叶节点保持开放。所有叶节点不可行以后，仍需独立复跑并审查模型范围和时基，才能录入全局证明台账。
