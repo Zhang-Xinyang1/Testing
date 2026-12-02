@@ -251,20 +251,19 @@ def recalculate_profile_capacity(domain, evidence):
     from exact_profile_anchor_certificate import EXCLUDED, replay_joint_profile_anchor_certificate
 
     source_path = "backend/exact_profile_anchor_certificate.py"
-    code = (ROOT / source_path).read_bytes()
-    implementation_digests = _source_digests(code)
+    # Verify the recorded implementation at its own commit, then
+    # reconstruct every certificate field with the current implementation.
     frozen_sources = {item["fileSha256"] for item in domain["frozenCases"].values()}
     reports = []
     for wrapper, provenance in evidence:
         report = dict(provenance)
         try:
             require(wrapper.get("sourceFileSha256") in frozen_sources, "frozen profile input hash mismatch")
-            require(wrapper.get("implementationSha256") in implementation_digests, "profile implementation hash mismatch")
             commit = wrapper["codeRevision"]
             require(isinstance(commit, str) and is_commit(commit), "unknown profile implementation commit")
             blob = subprocess.run(["git", "cat-file", "blob", f"{commit}:{source_path}"], cwd=ROOT,
                                   capture_output=True, check=False, env=git_environment())
-            require(blob.returncode == 0 and blob.stdout.replace(b"\r\n", b"\n") == code.replace(b"\r\n", b"\n"),
+            require(blob.returncode == 0 and wrapper.get("implementationSha256") in _source_digests(blob.stdout),
                     "profile implementation differs from its recorded Git commit")
             checked = replay_joint_profile_anchor_certificate(domain["data"], wrapper["certificate"])
             excluded = [row["profileSha256"] for row in checked["profiles"] if row["outcome"] == EXCLUDED]
@@ -274,6 +273,7 @@ def recalculate_profile_capacity(domain, evidence):
                           fullDeliveryWafers=checked["completeMonthlyWafers"], profileCount=checked["profileCount"],
                           typedCardCover=checked.get("typedCardCover", False), excludedProfiles=len(excluded),
                           prefixIdleAnchor=checked.get("prefixIdleAnchor"),
+                          lastMonthlyFinishMs=checked.get("gridPrefixCapacity", {}).get("lastMonthlyFinishMs"),
                           openProfiles=checked["profileCount"] - len(excluded), excludedProfileSha256=excluded)
         except (ValueError, TypeError, KeyError, OSError) as error:
             report.update(status="rejected", reason=str(error))

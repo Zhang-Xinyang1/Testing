@@ -67,6 +67,20 @@ class ProfileAnchorCertificateTests(unittest.TestCase):
         self.assertEqual(row['outcome'], OPEN)
         self.assertEqual(row['regions'][0]['excessMs'], 0)
 
+    def test_last_strict_monthly_grid_tick_excludes_an_equality_at_month_end(self):
+        data = fixture()
+        data['flows']['WIP0'] = [['CP1', 'R1', 60]]
+        data['flows']['L2'][0][2] = 780
+        original = joint_profile_anchor_certificate(data, threshold=1, regions=REGIONS)
+        updated = joint_profile_anchor_certificate(data, threshold=1, regions=REGIONS, grid_prefix=True)
+        self.assertEqual(updated['jointTableSha256'], original['jointTableSha256'])
+        self.assertEqual((original['excludedProfileCount'], updated['excludedProfileCount']), (0, 1))
+        clock = updated['gridPrefixCapacity']['clock']
+        self.assertEqual(clock['quantumMs'], 5 * MIN)
+        self.assertEqual(updated['gridPrefixCapacity']['lastMonthlyFinishMs'], clock['monthEndMs'] - 5 * MIN)
+        self.assertEqual(updated['profiles'][0]['regions'][0]['excessMs'], 5 * MIN)
+        self.assertEqual(replay_joint_profile_anchor_certificate(data, updated), updated)
+
     def test_initial_card_does_not_make_an_entire_connected_component_free(self):
         data = fixture()
         data['flows']['L2'][0][2] = 800

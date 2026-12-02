@@ -97,7 +97,32 @@ def _capacity_rows(recipe_masks, demand, carried, anchor, components, membership
     return rows, sum(new_types.values()), blocked_recipe_count
 
 
-def joint_profile_anchor_certificate(data, *, threshold, regions, typed_card_cover=False, prefix_idle_anchor=None):
+def _grid_prefix_areas(data, areas):
+    from exact_full_delivery_time_bound import _region_calendar
+    from exact_ordinary_time_grid import ordinary_time_grid_certificate
+
+    clock = ordinary_time_grid_certificate(data)
+    data = normalize_platforms(data)
+    data['wip'] = resolve_wip(data)
+    origin = clock['originMs']
+    month_end = clock['monthEndMs']
+    cutoff = month_end - clock['quantumMs']
+    machines, _ = _machines(data, origin, month_end-origin)
+    reduced, replay = [], []
+    for region, mask, capacity in areas:
+        devices = {row['id'] for row in machines if row['available'] and row['type'] in region}
+        # All accepted grace delays are physically ordinary. Every scoring
+        # operation and its preparation ends by the last strict grid tick.
+        calendar = _region_calendar(data, {'borrowTwoWaferGrace': False}, devices, origin, cutoff)
+        bound = min(capacity, calendar['capacityUpperMs'])
+        reduced.append((region, mask, bound))
+        replay.append(dict(types=region, originalCapacityUpperMs=capacity,
+                           capacityUpperMs=bound, calendar=calendar))
+    return reduced, dict(clock=clock, lastMonthlyFinishMs=cutoff, regions=replay)
+
+
+def joint_profile_anchor_certificate(data, *, threshold, regions, typed_card_cover=False, prefix_idle_anchor=None,
+                                     grid_prefix=False):
     """Recompute every source-derived row and exclude only strict capacity excesses."""
     prepared = _prepare(data, threshold, regions, False, use_joint_profiles=True, use_anchor_idle=True)
     source = _joint_selectors(prepared)
@@ -106,6 +131,9 @@ def joint_profile_anchor_certificate(data, *, threshold, regions, typed_card_cov
     type_index = {name: i for i, name in enumerate(names)}
     areas = [(area, sum(1 << type_index[name] for name in area), sum(cap[name] for name in area))
              for area in prepared.record['regions']]
+    grid_capacity = None
+    if grid_prefix:
+        areas, grid_capacity = _grid_prefix_areas(data, areas)
     demand, carried, anchor = _typed_recipes(prepared)
     components, membership, typed = _card_components(data, names, typed_card_cover)
     anchor_provenance = [dict(recipe=recipe, machineType=names[kind], minimumIdleMs=minimum, eligibleDevices=devices)
@@ -149,6 +177,8 @@ def joint_profile_anchor_certificate(data, *, threshold, regions, typed_card_cov
         certificate['typedCardCover'] = True
     if prefix is not None:
         certificate.update(prefixIdleAnchor=[prefix['machineType'], prefix['recipe']], prefixIdleEvidence=prefix)
+    if grid_capacity is not None:
+        certificate['gridPrefixCapacity'] = grid_capacity
     if saturation := prepared.record.get('typeSaturation'):
         certificate['pureTypeSaturationEvidence'] = saturation | {'weights': list(saturation['weights'])}
     return certificate | {'certificateSha256': _digest(certificate)}
@@ -158,7 +188,8 @@ def replay_joint_profile_anchor_certificate(data, evidence):
     """Require exact source replay before any profile capacity result is reused."""
     candidate = joint_profile_anchor_certificate(data, threshold=evidence['threshold'], regions=evidence['regions'],
                                                  typed_card_cover=evidence.get('typedCardCover', False),
-                                                 prefix_idle_anchor=evidence.get('prefixIdleAnchor'))
+                                                 prefix_idle_anchor=evidence.get('prefixIdleAnchor'),
+                                                 grid_prefix='gridPrefixCapacity' in evidence)
     if candidate != evidence:
         raise ValueError('The joint profile evidence differs from the exact source replay')
     return candidate

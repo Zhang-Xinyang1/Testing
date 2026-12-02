@@ -17,6 +17,7 @@ def main():
     parser.add_argument('--typed-card-cover', action='store_true', help='bound mounting using actual card coverage within each type')
     parser.add_argument('--prefix-idle-anchor', nargs=2, metavar=('TYPE', 'RECIPE'),
                         help='replay a stronger initial-state idle bound for a carried recipe')
+    parser.add_argument('--grid-prefix', action='store_true', help='cut at the last strictly monthly source-clock tick')
     parser.add_argument('--replay', type=Path)
     parser.add_argument('--out', type=Path, help='private full evidence outside the repository')
     args = parser.parse_args()
@@ -26,7 +27,8 @@ def main():
             parser.error('Full profile data must stay outside the repository')
     if args.replay is None and (args.out is None or len(args.region or ()) != 2 or args.threshold is None):
         parser.error('Generating evidence requires --out, --threshold and two --region flags')
-    if args.replay and (args.region or args.threshold is not None or args.typed_card_cover or args.prefix_idle_anchor):
+    if args.replay and (args.region or args.threshold is not None or args.typed_card_cover or args.prefix_idle_anchor
+                        or args.grid_prefix):
         parser.error('Replay uses the recorded regions, threshold and card coverage settings')
 
     payload = read_json(args.input)
@@ -41,7 +43,8 @@ def main():
         evidence = joint_profile_anchor_certificate(data, threshold=args.threshold,
                                                     regions=[area.split(',') for area in args.region],
                                                     typed_card_cover=args.typed_card_cover,
-                                                    prefix_idle_anchor=args.prefix_idle_anchor)
+                                                    prefix_idle_anchor=args.prefix_idle_anchor,
+                                                    grid_prefix=args.grid_prefix)
     if payload.get('inputSha256', evidence['inputSha256']) != evidence['inputSha256']:
         raise ValueError('Frozen wrapper fingerprint differs from the reconstructed source')
     if args.out:

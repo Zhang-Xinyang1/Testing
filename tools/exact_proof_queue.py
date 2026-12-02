@@ -205,6 +205,8 @@ def classify(result, path, settings):
         return None
     if result.get('monthlyTypePrefixIdle') != settings.get('monthlyTypePrefixIdle'):
         return None
+    if result.get('monthlyTypeGridPrefix', False) != settings.get('monthlyTypeGridPrefix', False):
+        return None
     if result.get('profileOwnerHints', False) != bool(settings.get('profile-owner-hints')):
         return None
     challenge = result.get('strictImprovement')
@@ -259,6 +261,8 @@ def _proof_command(settings, predicates, result_path, events, wall_seconds):
             command.append('--monthly-type-card-capacity')
         if settings.get('monthlyTypePrefixIdle'):
             command.extend(('--monthly-type-prefix-idle', *settings['monthlyTypePrefixIdle']))
+        if settings.get('monthlyTypeGridPrefix'):
+            command.append('--monthly-type-grid-prefix')
         if settings.get('compactCards'):
             command.append('--compact-cards')
     if settings.get('lotSymmetry'):
@@ -357,6 +361,7 @@ def main():
     creation.add_argument('--monthly-type-region', action='append', default=[])
     creation.add_argument('--monthly-type-card-capacity', action='store_true')
     creation.add_argument('--monthly-type-prefix-idle', nargs=2, metavar=('TYPE', 'RECIPE'))
+    creation.add_argument('--monthly-type-grid-prefix', action='store_true')
     creation.add_argument('--profile-owner-hints', type=Path)
     creation.add_argument('--time-quantum-us', type=int, required=True)
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
@@ -392,7 +397,9 @@ def main():
             parser.error('a monthly changeover cap requires a complete all-monthly model and no incumbent objective')
         if args.monthly_type_region and (args.monthly_changeover_cap is None or len(args.monthly_type_region) != 2):
             parser.error('exactly two type regions can strengthen a monthly changeover cap')
-        if (args.monthly_type_card_capacity or args.monthly_type_prefix_idle) and not args.monthly_type_region:
+        typed_capacity = bool(args.monthly_type_card_capacity or args.monthly_type_prefix_idle
+                              or args.monthly_type_grid_prefix)
+        if typed_capacity and not args.monthly_type_region:
             parser.error('typed card capacity requires the full joint type-cover options')
         if args.profile_owner_hints and not args.monthly_type_region:
             parser.error('owner hints require the full joint type-cover options')
@@ -419,8 +426,9 @@ def main():
                         objective=args.objective, allMonthly=args.all_monthly, timeQuantumUs=args.time_quantum_us,
                         monthlyChangeoverCap=args.monthly_changeover_cap,
                         monthlyTypeCoverRegions=[item.split(',') for item in args.monthly_type_region],
-                        monthlyTypeCardCapacity=bool(args.monthly_type_card_capacity or args.monthly_type_prefix_idle),
+                        monthlyTypeCardCapacity=typed_capacity,
                         monthlyTypePrefixIdle=args.monthly_type_prefix_idle,
+                        monthlyTypeGridPrefix=args.monthly_type_grid_prefix,
                         modelDomain=args.model_domain, prefixMonthlyWindows=args.prefix_monthly_windows,
                         prefixCompletionSeconds=args.prefix_completion_seconds,
                         capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding,
