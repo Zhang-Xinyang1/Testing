@@ -1,0 +1,169 @@
+{
+  "metricOrder": [
+    "monthlyWafers",
+    "monthlyChangeovers",
+    "allChangeovers",
+    "lastLotFinishEpochMs",
+    "lastResourceReleaseEpochMs"
+  ],
+  "extendedSearch": true,
+  "provenStages": 1,
+  "totalStages": 30,
+  "scenarios": [
+    {
+      "case": "allcp",
+      "seed": 73129,
+      "originalInputSha256": "d2cf8e3f453f5286824dc05de26c09cef39a86b51f4eaaa4370121b3c607df04",
+      "baselineScore": [
+        9823,
+        583,
+        661,
+        1791466800000,
+        1791466800000
+      ],
+      "priorScheduleSha256": "d3db57ce6e9b74e5d1b42210edde470520bd5f1a5d32993a93cae1ffeb5ac8d3",
+      "scheduleSha256": "aba6845b8a96f0846571c3a98cac7361bed86a07ba2212008d89929b9475eee6",
+      "priorScore": [
+        10381,
+        220,
+        220,
+        1790783970000,
+        1790783970000
+      ],
+      "currentScore": [
+        10381,
+        216,
+        216,
+        1790783970000,
+        1790783970000
+      ],
+      "previousMonthlyLotsRetained": 449,
+      "monthlyLots": 449,
+      "additionalMonthlyLots": [],
+      "fullRoutes": 449,
+      "productionAuditPassed": true
+    },
+    {
+      "case": "five",
+      "seed": 73129,
+      "originalInputSha256": "28a7b9fd3e5ff95a45a5ca8c896e989583d88c58bbb2c53198b5e9e95736f5a3",
+      "baselineScore": [
+        10163,
+        471,
+        549,
+        1791434520000,
+        1791434520000
+      ],
+      "priorScheduleSha256": "991c3e7810ec928a06dcbcc1c53df713c8742dfb6d68d019a3abe57a9f02e6fa",
+      "scheduleSha256": "c03a4d923304e2a76573fa7cbd094c828aed33241cc15d9130ff0b1f73618aaf",
+      "priorScore": [
+        10744,
+        268,
+        292,
+        1791327060000,
+        1791327060000
+      ],
+      "currentScore": [
+        10761,
+        268,
+        292,
+        1791327060000,
+        1791327060000
+      ],
+      "previousMonthlyLotsRetained": 465,
+      "monthlyLots": 466,
+      "additionalMonthlyLots": [
+        {
+          "key": "LOT-000262",
+          "wafers": 17
+        }
+      ],
+      "fullRoutes": 476,
+      "productionAuditPassed": true
+    },
+    {
+      "case": "thirteen",
+      "seed": 48117,
+      "originalInputSha256": "f6f989570c21cd4f0dbd9d44c1d9962f62f647577a09b3c110789db08198fbad",
+      "baselineScore": [
+        10030,
+        359,
+        434,
+        1791562380000,
+        1791562380000
+      ],
+      "priorScheduleSha256": "e1b38345951246377e316cd986d95c5e668f8d52bacec24110db6c37e0822346",
+      "scheduleSha256": "3e99c7a43de6025812838e160b65bdeccdae80cbacb7ca97f33b0497b79a2212",
+      "priorScore": [
+        10640,
+        287,
+        325,
+        1791288900000,
+        1791288900000
+      ],
+      "currentScore": [
+        10690,
+        291,
+        331,
+        1791626760000,
+        1791626760000
+      ],
+      "previousMonthlyLotsRetained": 458,
+      "monthlyLots": 460,
+      "additionalMonthlyLots": [
+        {
+          "key": "LOT-000151",
+          "wafers": 25
+        },
+        {
+          "key": "LOT-000421",
+          "wafers": 25
+        }
+      ],
+      "fullRoutes": 476,
+      "productionAuditPassed": true
+    },
+    {
+      "case": "thirteen-seed73129",
+      "seed": 73129,
+      "originalInputSha256": "f6f989570c21cd4f0dbd9d44c1d9962f62f647577a09b3c110789db08198fbad",
+      "baselineScore": [
+        10030,
+        359,
+        434,
+        1791562380000,
+        1791562380000
+      ],
+      "priorScheduleSha256": "73920f9389b60be31141e733534503a648ac27530c6b9549d8b77571421a59ae",
+      "scheduleSha256": "2fd6570f58ac824363cb7d1a51e5114233fc1fe3b25b004a4aafb22e03097701",
+      "priorScore": [
+        10640,
+        287,
+        325,
+        1791288900000,
+        1791288900000
+      ],
+      "currentScore": [
+        10690,
+        291,
+        331,
+        1791626760000,
+        1791626760000
+      ],
+      "previousMonthlyLotsRetained": 458,
+      "monthlyLots": 460,
+      "additionalMonthlyLots": [
+        {
+          "key": "LOT-000151",
+          "wafers": 25
+        },
+        {
+          "key": "LOT-000421",
+          "wafers": 25
+        }
+      ],
+      "fullRoutes": 476,
+      "productionAuditPassed": true
+    }
+  ]
+}
