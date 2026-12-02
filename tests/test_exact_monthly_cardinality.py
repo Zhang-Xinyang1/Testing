@@ -1,11 +1,30 @@
 from itertools import product
+from pathlib import Path
+import sys
 import unittest
 
 from test_exact_scheduler import START, data_for, ortools
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+
 
 @unittest.skipIf(ortools is None, 'Install requirements-exact.txt for offline solver tests')
 class MonthlyCardinalityTests(unittest.TestCase):
+    def test_automatic_count_cover_uses_the_current_wafers_threshold(self):
+        from exact_proof_lot_count_cover import plan_count_cover
+
+        sizes = (25, 25, 25, 18, 17, 1)
+        report = plan_count_cover(sizes, sum(sizes) - 67)
+        self.assertEqual(report['selectedLotWafers'], 25)
+        self.assertEqual(report['cardinalityUpper'], 2)
+        self.assertEqual(report['maximumLateWafers'], 67)
+        for count in range(3):
+            node = 'root'
+            while node in report['partitions']:
+                threshold = report['partitions'][node]['count']
+                node += '/1' if count >= threshold else '/0'
+            self.assertEqual(report['leaves'][node], dict(minimumLateLots=count, maximumLateLots=count))
+
     def test_combined_weight_cuts_and_exact_size_branch_against_enumeration(self):
         from ortools.sat.python import cp_model
 

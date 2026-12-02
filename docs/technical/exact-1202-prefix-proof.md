@@ -29,3 +29,5 @@ CP 从准备开始计资源前缀，BAKE 从开炉计资源前缀。保留截至
 `--lot-symmetry` 在通过原路线、资源资格、片数、释放和身份绑定检查后，对可互换组只规定月内标志按行号非递增。对任一合法解，交换整个轨迹、炉批成员和可动借机见证可实现该顺序。各大小批次的月内计数保持，因此可与按片数分支联用。指定某个 Lot 的分支不能联用该对称化。
 
 使用 `tools/exact_proof_queue.py` 初始化时可选 `--model-domain prefix --prefix-monthly-windows --bake-encoding sorted --cp-encoding lazy`。队列固定原输入、选项、严格基准及共同的时基，按互补 Lot 月内状态拆叶，记录每一份模型摘要、状态和日志。`--prefix-completion-seconds` 为可行前缀单列完整续排预算，取得完整排程后仍按原冻结独立验收。队列中全部叶的模型证据还须经过原业务覆盖审核。
+
+将新档案固定为严格增产基准后，`tools/exact_proof_lot_count_cover.py --queue <证明队列>` 从当前输入的需求、实际评分基准及批次片数重建计数覆盖。缺省选择原输入的最大批量，也可显式用 `--lot-wafers` 指定量。工具保存各批量的实际批次个数、严格门槛和每个叶的计数范围。
