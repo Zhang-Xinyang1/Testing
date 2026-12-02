@@ -49,6 +49,6 @@ class JointProfileQueueTests(unittest.TestCase):
     def test_sweep_prioritizes_tighter_profiles_without_dropping_any(self):
         profiles = {f'node/{index}': joint_profile_identity(self.cover, row)
                     for index, row in enumerate(self.cover['jointTypeMasks'])}
-        capacity = dict(regionalUpperMs=[10, 20], profiles=[dict(masks=[1, 2], regionLoadMs=[5, 15]),
-                                                          dict(masks=[3, 2], regionLoadMs=[9, 17])])
+        capacity = dict(regionalUpperMs=[10, 20], profiles=[dict(masks={'S': 2, 'R': 1}, regionLoadMs=[5, 15]),
+                                                          dict(masks={'S': 2, 'R': 3}, regionLoadMs=[9, 17])])
         self.assertEqual(profile_order(profiles, capacity), ['node/1', 'node/2', 'node/0'])

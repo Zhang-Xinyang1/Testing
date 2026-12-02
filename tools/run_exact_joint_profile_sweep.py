@@ -19,7 +19,9 @@ from exact_joint_profile_identity import require_joint_profile
 def profile_order(profiles, capacity):
     if capacity is None:
         return sorted(profiles)
-    by_mask = {tuple(row['masks']): row['regionLoadMs'] for row in capacity['profiles']}
+    recipe_order = next(iter(profiles.values()))['recipeOrder']
+    by_mask = {tuple(row['masks'][recipe] for recipe in recipe_order): row['regionLoadMs']
+               for row in capacity['profiles']}
     ceilings = capacity['regionalUpperMs']
 
     def priority(node):
@@ -58,6 +60,8 @@ def run(args):
     ledger_path = args.out / 'sweep.json'
     settings = dict(manifestSha256=digest(args.queue / 'joint-profile-manifest.json'), threshold=cover['through'],
                     inputSha256=cover['inputSha256'], seconds=args.seconds, regions=cover['regions'],
+                    sweepVersionSha256=digest(Path(__file__)),
+                    modelSourceSha256=digest(ROOT / 'backend/exact_saturated_shared_capacity.py'),
                     prioritySha256=digest(args.priority) if args.priority else None)
     ledger = read_json(ledger_path) if ledger_path.is_file() else dict(settings=settings, order=order, attempts={})
     if ledger['settings'] != settings or ledger['order'] != order:
