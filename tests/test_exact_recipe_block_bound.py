@@ -1,11 +1,17 @@
 import unittest
 
 from test_exact_changeover_bound import AFTER, BEFORE, data_for
-from exact_recipe_block_bound import recipe_block_threshold
+from exact_recipe_block_bound import _cover_partitions, recipe_block_threshold
 from scheduler import MIN, parse_date, run
 
 
 class ExactRecipeBlockBoundTests(unittest.TestCase):
+    def test_only_a_complete_machine_pair_product_becomes_two_choices(self):
+        pairs = {(1 << left) | (1 << right) for left in (0, 2) for right in (1, 3, 4)}
+        self.assertEqual(_cover_partitions(pairs, 2), ((0, 2), (1, 3, 4)))
+        self.assertFalse(_cover_partitions(pairs - {1 | 2}, 2))
+        self.assertEqual(_cover_partitions([1 << i for i in (1, 4, 7)], 1), ((1, 4, 7),))
+
     def test_full_delivery_of_single_route_that_returns_to_carried_recipe(self):
         data = data_for([('T', 'R0', 'CP-A', 60), ('U', 'R1', 'CP-A', 60)],
                         fixed=[(0, 'R0', BEFORE, AFTER, False)])

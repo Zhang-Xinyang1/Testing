@@ -84,14 +84,35 @@ def _new_block(model, active, available, horizon, prep, quantum):
     return _Block(active, first, last, span), interval
 
 
+def _cover_partitions(options, lower):
+    """Factor a complete set of singleton choices or bipartite pairs."""
+    if lower not in (1, 2):
+        return ()
+    union = 0
+    for mask in options:
+        union |= mask
+    if lower == 1:
+        return (tuple(_indices(union)),)
+    anchor = union & -union
+    right = 0
+    for mask in options:
+        if mask & anchor:
+            right |= mask ^ anchor
+    left_machines = tuple(_indices(union & ~right))
+    right_machines = tuple(_indices(right))
+    expected = {(1 << a) | (1 << b) for a in left_machines for b in right_machines}
+    return (left_machines, right_machines) if expected == set(options) else ()
+
+
 def _recipe_blocks(model, covers, carried, target_counts, horizon, prep, free, quantum):
     blocks, calendars, paid = {}, defaultdict(list), defaultdict(list)
     initial_blocks, other_blocks = {}, defaultdict(list)
+    factored = 0
     for recipe, options in covers.items():
         machines = 0
         for mask in options:
             machines |= mask
-        paid_recipe = []
+        paid_recipe = {}
         for machine in _indices(machines):
             initial = bool(carried[recipe] & (1 << machine))
             if not free[machine]:
@@ -104,12 +125,16 @@ def _recipe_blocks(model, covers, carried, target_counts, horizon, prep, free, q
                 initial_blocks[machine] = block
             else:
                 paid[machine].append(active)
-                paid_recipe.append((machine, active))
+                paid_recipe[machine] = active
                 other_blocks[machine].append(block)
-        model.add(sum(active for _, active in paid_recipe) == target_counts[recipe])
-        if paid_recipe:
-            model.add_allowed_assignments([active for _, active in paid_recipe],
-                                          [tuple(int(bool(mask & (1 << machine))) for machine, _ in paid_recipe)
+        partitions = _cover_partitions([mask & ~carried[recipe] for mask in options], target_counts[recipe])
+        if partitions:
+            factored += 1
+            for partition in partitions:
+                model.add_exactly_one(paid_recipe[machine] for machine in partition)
+        elif paid_recipe:
+            model.add_allowed_assignments(list(paid_recipe.values()),
+                                          [tuple(int(bool(mask & (1 << machine))) for machine in paid_recipe)
                                            for mask in options])
     for machine, first in initial_blocks.items():
         for block in other_blocks[machine]:
@@ -120,7 +145,7 @@ def _recipe_blocks(model, covers, carried, target_counts, horizon, prep, free, q
             model.add_no_overlap(intervals)
     capacities = {machine: sum(right - left for left, right in windows) // quantum
                   for machine, windows in enumerate(free)}
-    return blocks, paid, capacities
+    return blocks, paid, capacities, factored
 
 
 def _forced_blocks(covers, work):
@@ -172,7 +197,7 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
     model = cp_model.CpModel()
     horizon = ceil(horizon_ms / quantum_ms)
     prep = int(REFERENCE_MINUTES * MIN) // quantum_ms
-    blocks, paid, capacities = _recipe_blocks(model, covers, carried, counts, horizon, prep, free, quantum_ms)
+    blocks, paid, capacities, factored = _recipe_blocks(model, covers, carried, counts, horizon, prep, free, quantum_ms)
     forced = _forced_blocks(covers, work)
     assigned_groups, machine_work = defaultdict(list), defaultdict(list)
     route_orders = set()
@@ -214,10 +239,14 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
                      for begin, duration in members if duration]
         if len(intervals) > 1:
             model.add_no_overlap(intervals)
+        first = model.new_int_var(0, horizon, 'required_group_first')
+        last = model.new_int_var(0, horizon, 'required_group_last')
+        for begin, duration in members:
+            model.add(begin >= first)
+            model.add(begin + duration <= last)
         for machine, block in zip(machines_for_group, choices):
-            for begin, duration in members:
-                model.add(begin >= block.first).only_enforce_if(block.active)
-                model.add(begin + duration <= block.last).only_enforce_if(block.active)
+            model.add(first >= block.first).only_enforce_if(block.active)
+            model.add(last <= block.last).only_enforce_if(block.active)
             machine_work[machine, recipe].append(load * block.active)
     by_machine = defaultdict(list)
     for (machine, recipe), terms in machine_work.items():
@@ -230,7 +259,7 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
 
     outcome.update(variableCount=len(model.proto.variables), constraintCount=len(model.proto.constraints),
                    blocks=len(blocks), routedCpOperations=routed, projectedCpOperations=projected,
-                   blockPrecedenceRows=len(route_orders),
+                   blockPrecedenceRows=len(route_orders), factoredRecipeCovers=factored,
                    modelProtoSha256=sha256(model.proto.SerializeToString(deterministic=True)).hexdigest(),
                    modelSeconds=monotonic()-started)
     if progress:
