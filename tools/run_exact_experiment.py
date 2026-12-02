@@ -89,6 +89,9 @@ def current_version():
         return subprocess.check_output(["git", *args], cwd=ROOT, encoding="utf-8").strip()
 
     sources = [Path(__file__), *sorted((ROOT / "backend").glob("exact_*.py"))]
+    archive_tool = ROOT / "tools" / "exact_incumbents.py"
+    if archive_tool.is_file():
+        sources.append(archive_tool)
     return {
         "revision": git("rev-parse", "HEAD"),
         "worktreeDirty": bool(git("status", "--porcelain")),
@@ -302,6 +305,22 @@ def reference_summary(fixtures, name, data, digest, frozen_sha, metrics, path):
 
 
 def load_hint(args, name, data, digest, reference, reference_path):
+    if args.incumbent_archive:
+        from exact_incumbents import load_archived_incumbent
+
+        archive_path, source_case, stored = load_archived_incumbent(args.incumbent_archive, digest, name)
+        hint = read_json(archive_path)
+        audit, _ = verify_schedule(args.fixtures, data, digest, hint)
+        require(tuple(stored["score"]) == audit["score"], "archive score differs from independent audit")
+        return hint, {
+            "source": "incumbent-archive",
+            "sourceScenario": source_case,
+            "sourceKind": stored["kind"],
+            "scheduleSha256": stored["scheduleSha256"],
+            "businessSignature": audit["businessSignature"],
+            "score": audit["score"],
+        }
+
     if not args.hint_dir:
         return read_json(reference_path), {
             "source": "reference",
@@ -361,9 +380,13 @@ def solve_candidate(args, name, temperature, output, row, data, digest, options,
             if budget <= 0:
                 row["searchSkipped"] = "time budget exhausted during hint preparation"
                 return {"schedule": None, "stages": []}
+            neighborhood = {}
+            if args.mode == "neighborhood":
+                neighborhood = {"neighborhood_size": args.neighborhood_size,
+                                "neighborhood_offset": args.neighborhood_offset}
             return solve_exact(
                 data, options, wall_seconds=budget, workers=args.workers,
-                hint=hint, mode=args.mode, progress=progress,
+                hint=hint, mode=args.mode, progress=progress, **neighborhood,
             )
     finally:
         row["wallSeconds"] = time.perf_counter() - wall_start
@@ -406,6 +429,8 @@ def run_candidate(args, name, temperature, case_dir, version, data, digest, opti
         "seed": options["seed"],
         "objectives": OBJECTIVES,
     }
+    if args.mode == "neighborhood":
+        row.update(neighborhoodSize=args.neighborhood_size, neighborhoodOffset=args.neighborhood_offset)
     write_json(output / "options.json", options)
     try:
         if args.affinity == "reference":
@@ -468,8 +493,15 @@ def main():
     parser.add_argument("--budget", choices=("matched", "extended"), default="matched")
     parser.add_argument("--extended-seconds", type=float)
     parser.add_argument("--temperature", choices=("cold", "warm", "both", "hybrid"), default="both")
-    parser.add_argument("--hint-dir", type=Path, help="use verified warm schedules from a prior experiment directory")
-    parser.add_argument("--mode", choices=("full", "nominal-calendar", "fixed-assignments", "fixed-order"), default="full")
+    hint_source = parser.add_mutually_exclusive_group()
+    hint_source.add_argument("--hint-dir", type=Path, help="use verified warm schedules from a prior experiment directory")
+    hint_source.add_argument("--incumbent-archive", type=Path,
+                             help="use the best archived schedule with the same input fingerprint")
+    parser.add_argument("--mode",
+                        choices=("full", "nominal-calendar", "fixed-assignments", "fixed-order", "neighborhood"),
+                        default="full")
+    parser.add_argument("--neighborhood-size", type=int)
+    parser.add_argument("--neighborhood-offset", type=int)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--affinity", choices=("reference", "unrestricted"), default="reference")
     parser.add_argument("--logical-core", type=int)
@@ -486,14 +518,27 @@ def main():
     if args.workers <= 0:
         parser.error("--workers must be positive")
     audit_only = args.calibrate or args.audit_schedule is not None
-    if args.hint_dir and (audit_only or args.temperature not in ("warm", "both")):
-        parser.error("--hint-dir requires a warm run")
+    if (args.hint_dir or args.incumbent_archive) and (audit_only or args.temperature not in ("warm", "both")):
+        parser.error("--hint-dir and --incumbent-archive require a warm run")
     if args.hint_dir:
         args.hint_dir = args.hint_dir.resolve()
+    if args.incumbent_archive:
+        args.incumbent_archive = args.incumbent_archive.resolve()
     if args.audit_schedule and len(args.case or ()) != 1:
         parser.error("--audit-schedule requires exactly one --case")
     if args.mode in ("fixed-order", "fixed-assignments") and args.temperature not in ("warm", "hybrid") and not audit_only:
         parser.error("fixed modes require --temperature warm or hybrid")
+    if args.mode == "neighborhood":
+        if args.temperature != "warm" and not audit_only:
+            parser.error("--mode neighborhood requires --temperature warm")
+        if args.neighborhood_size is None:
+            args.neighborhood_size = 6
+        if args.neighborhood_offset is None:
+            args.neighborhood_offset = 0
+        if args.neighborhood_size <= 0 or args.neighborhood_offset < 0:
+            parser.error("neighborhood size must be positive, and offset cannot be negative")
+    elif args.neighborhood_size is not None or args.neighborhood_offset is not None:
+        parser.error("neighborhood options require --mode neighborhood")
     if args.logical_core is not None and args.affinity != "reference":
         parser.error("--logical-core requires --affinity reference")
 
