@@ -220,7 +220,7 @@ def release_primary_transfers(domains, cases):
     return selected, incoming, comparisons
 
 
-def full_delivery_evidence_index(paths):
+def full_delivery_evidence_index(paths, *, wrapped=False):
     by_digest = defaultdict(list)
     rejected = []
     for path in dict.fromkeys(paths):
@@ -228,14 +228,56 @@ def full_delivery_evidence_index(paths):
         try:
             provenance["artifactSha256"] = file_sha256(path)
             result = read_json(path)
-            require(isinstance(result, dict) and isinstance(result.get("inputSha256"), str),
+            require(isinstance(result, dict), "unrecognized full-delivery bound evidence")
+            payload = result.get("certificate") if wrapped else result
+            require(isinstance(payload, dict) and isinstance(payload.get("inputSha256"), str),
                     "unrecognized full-delivery bound evidence")
-            by_digest[result["inputSha256"]].append((result, provenance))
+            by_digest[payload["inputSha256"]].append((result, provenance))
         except OSError:
             rejected.append({**provenance, "status": "rejected", "reason": "evidence could not be read"})
         except (ValueError, TypeError) as error:
             rejected.append({**provenance, "status": "rejected", "reason": str(error)})
     return by_digest, rejected
+
+
+def _source_digests(data):
+    normalized = data.replace(b"\r\n", b"\n")
+    return {sha256(version).hexdigest() for version in (data, normalized, normalized.replace(b"\n", b"\r\n"))}
+
+
+def recalculate_profile_capacity(domain, evidence):
+    if not evidence:
+        return []
+    from exact_profile_anchor_certificate import EXCLUDED, replay_joint_profile_anchor_certificate
+
+    source_path = "backend/exact_profile_anchor_certificate.py"
+    code = (ROOT / source_path).read_bytes()
+    implementation_digests = _source_digests(code)
+    frozen_sources = {item["fileSha256"] for item in domain["frozenCases"].values()}
+    reports = []
+    for wrapper, provenance in evidence:
+        report = dict(provenance)
+        try:
+            require(wrapper.get("sourceFileSha256") in frozen_sources, "frozen profile input hash mismatch")
+            require(wrapper.get("implementationSha256") in implementation_digests, "profile implementation hash mismatch")
+            commit = wrapper["codeRevision"]
+            require(isinstance(commit, str) and is_commit(commit), "unknown profile implementation commit")
+            blob = subprocess.run(["git", "cat-file", "blob", f"{commit}:{source_path}"], cwd=ROOT,
+                                  capture_output=True, check=False, env=git_environment())
+            require(blob.returncode == 0 and blob.stdout.replace(b"\r\n", b"\n") == code.replace(b"\r\n", b"\n"),
+                    "profile implementation differs from its recorded Git commit")
+            checked = replay_joint_profile_anchor_certificate(domain["data"], wrapper["certificate"])
+            excluded = [row["profileSha256"] for row in checked["profiles"] if row["outcome"] == EXCLUDED]
+            report.update(status="accepted", reason=None, recalculated=True, scope=checked["scope"],
+                          method=checked["method"], codeRevision=commit, certificateSha256=checked["certificateSha256"],
+                          jointTableSha256=checked["jointTableSha256"], threshold=checked["threshold"],
+                          fullDeliveryWafers=checked["completeMonthlyWafers"], profileCount=checked["profileCount"],
+                          typedCardCover=checked.get("typedCardCover", False), excludedProfiles=len(excluded),
+                          openProfiles=checked["profileCount"] - len(excluded), excludedProfileSha256=excluded)
+        except (ValueError, TypeError, KeyError, OSError) as error:
+            report.update(status="rejected", reason=str(error))
+        reports.append(report)
+    return reports
 
 
 def recalculate_changeover_bound(data, evidence):
@@ -275,7 +317,7 @@ def recalculate_changeover_bound(data, evidence):
                 result = full_delivery_changeover_bound(data)
             code = (ROOT / source_path).read_bytes()
             implementation = sha256(code).hexdigest()
-            require(recorded.get("implementationSha256") == implementation,
+            require(recorded.get("implementationSha256") in _source_digests(code),
                     "bound implementation digest differs from the code available to replay")
             require(isinstance(commit, str) and is_commit(commit), "unknown bound implementation commit")
             source = subprocess.run(["git", "cat-file", "blob", f"{commit}:{source_path}"],
@@ -302,7 +344,7 @@ def recalculate_time_bound(domain, evidence):
     from exact_full_delivery_time_bound import (METHOD, SCOPE, SOURCE_PATHS, TYPED_CARD_SOURCE_PATHS,
                                                 full_delivery_time_bound, integer_timestamp)
 
-    sources = {path: file_sha256(ROOT / path) for path in TYPED_CARD_SOURCE_PATHS}
+    source_files = {path: (ROOT / path).read_bytes() for path in TYPED_CARD_SOURCE_PATHS}
     reports = []
     for recorded, provenance in evidence:
         report = dict(provenance, method=METHOD)
@@ -318,8 +360,12 @@ def recalculate_time_bound(domain, evidence):
             require(recorded.get("optionsSha256") == sha256_json(options), "frozen options hash mismatch")
             tightened = recorded.get("typedCardCover", False)
             require(type(tightened) is bool, "invalid typed-card settings")
-            current_sources = sources if tightened else {path: sources[path] for path in SOURCE_PATHS}
-            require(recorded.get("sources") == current_sources, "time certificate source hash mismatch")
+            paths = TYPED_CARD_SOURCE_PATHS if tightened else SOURCE_PATHS
+            recorded_sources = recorded.get("sources", {})
+            require(isinstance(recorded_sources, dict) and recorded_sources.keys() == set(paths)
+                    and all(recorded_sources[path] in _source_digests(source_files[path]) for path in paths),
+                    "time certificate source hash mismatch")
+            current_sources = {path: sha256(source_files[path]).hexdigest() for path in paths}
             require(recorded.get("nativeSolverCalled") is False, "unrecognized time replay provenance")
             cutoff = recorded["cutoffMs"]
             require(type(cutoff) is int and cutoff == integer_timestamp(recorded["requestedCutoff"]),
@@ -539,7 +585,8 @@ def attempt_index(sources):
     return by_digest
 
 
-def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), changeover_bounds=(), time_bounds=()):
+def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), changeover_bounds=(), time_bounds=(),
+                 profile_capacity=()):
     snapshots = archive_snapshot(archive)
     audits = audit_snapshot(archive, fixtures, snapshots)
     domains = domain_inputs(fixtures, snapshots)
@@ -548,9 +595,11 @@ def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), chan
     manifests, rejected = read_manifests(reviewed_evidence)
     changeover_evidence, unmatched_changeover = full_delivery_evidence_index(changeover_bounds)
     time_evidence, unmatched_time = full_delivery_evidence_index(time_bounds)
+    profile_evidence, unmatched_profiles = full_delivery_evidence_index(profile_capacity, wrapped=True)
     certificates = defaultdict(list)
     known_digests = {digest for digest, _ in domains}
-    for group, rejected_bounds in ((changeover_evidence, unmatched_changeover), (time_evidence, unmatched_time)):
+    for group, rejected_bounds in ((changeover_evidence, unmatched_changeover), (time_evidence, unmatched_time),
+                                   (profile_evidence, unmatched_profiles)):
         for digest, unmatched in group.items():
             if digest not in known_digests:
                 rejected_bounds.extend({**label, "inputSha256": digest, "status": "rejected",
@@ -605,6 +654,7 @@ def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), chan
             "primaryBoundArtifacts": evidence,
             "fullDeliveryChangeoverArtifacts": recipe_bounds,
             "fullDeliveryTimeArtifacts": deadline_bounds,
+            "fullDeliveryProfileCapacityArtifacts": recalculate_profile_capacity(domain, profile_evidence[digest]),
             "solverAttempts": attempt_evidence[digest],
             "levels": levels,
             "allLevelsProven": all(item["status"] == "proven" for item in levels.values()),
@@ -624,12 +674,13 @@ def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), chan
         case["levels"] = levels
         case["allLevelsProven"] = all(item["status"] == "proven" for item in levels.values())
     return {
-        "schemaVersion": 5,
+        "schemaVersion": 6,
         "releaseComparisonImplementationSha256": file_sha256(ROOT / RELEASE_TRANSFER_SOURCE),
         "releaseComparisons": comparisons,
         "unmatchedReviewedEvidence": rejected,
         "unmatchedFullDeliveryChangeoverEvidence": unmatched_changeover,
         "unmatchedFullDeliveryTimeEvidence": unmatched_time,
+        "unmatchedFullDeliveryProfileEvidence": unmatched_profiles,
         "referenceProofPlanCommit": PROOF_PLAN,
         "generatorRevision": subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, env=git_environment()
@@ -657,11 +708,14 @@ def main():
                         help="local recipe-cover bound artifact to recalculate against frozen input")
     parser.add_argument("--full-delivery-time-bound", action="append", type=Path, default=[],
                         help="local integer deadline certificate to recalculate against frozen input and options")
+    parser.add_argument("--full-delivery-profile-capacity", action="append", type=Path, default=[],
+                        help="local joint type profile capacity certificate to replay and index")
     parser.add_argument("--out", type=Path, help="output aggregate ledger JSON")
     args = parser.parse_args()
     result = build_ledger(args.fixtures.resolve(strict=True), args.archive.resolve(strict=True),
                           args.primary_bound, args.attempt, args.reviewed_evidence,
-                          args.full_delivery_changeover_bound, args.full_delivery_time_bound)
+                          args.full_delivery_changeover_bound, args.full_delivery_time_bound,
+                          args.full_delivery_profile_capacity)
     text = json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

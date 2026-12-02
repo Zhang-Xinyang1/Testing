@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -14,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from exact_proof_evidence import TIME_UNIT, git_environment, is_commit, read_manifests, strict_target
 from exact_proof_ledger import (COMPLETE_SCOPE, GLOBAL_RELAXATION, OBJECTIVES, ROOT,
                                 RELEASE_TRANSFER, attempt_index, lexicographic_levels, primary_bounds,
-                                recalculate_time_bound, release_primary_transfers)
+                                recalculate_profile_capacity, recalculate_time_bound, release_primary_transfers)
 
 
 def proof_artifact(**changes):
@@ -40,6 +41,25 @@ def facts(*, wip=0):
 
 
 class ExactProofLedgerTests(unittest.TestCase):
+    def test_joint_profiles_replay_known_source_across_checkout_line_endings(self):
+        from exact_profile_anchor_certificate import joint_profile_anchor_certificate
+        from test_exact_profile_anchor_certificate import REGIONS, fixture
+
+        source = ROOT / "backend/exact_profile_anchor_certificate.py"
+        canonical = source.read_bytes().replace(b"\r\n", b"\n")
+        data = fixture()
+        wrapper = {"certificate": joint_profile_anchor_certificate(data, threshold=1, regions=REGIONS),
+                   "sourceFileSha256": "frozen", "codeRevision": "verified-commit",
+                   "implementationSha256": hashlib.sha256(canonical.replace(b"\n", b"\r\n")).hexdigest()}
+        domain = {"data": data, "frozenCases": {"test": {"fileSha256": "frozen"}}}
+        with patch("exact_proof_ledger.is_commit", return_value=True), patch(
+                "exact_proof_ledger.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=canonical)):
+            result, invalid = recalculate_profile_capacity(domain, [(wrapper, {}),
+                (wrapper | {"sourceFileSha256": "wrong-data"}, {})])
+        self.assertEqual((result["status"], result["profileCount"], result["excludedProfiles"], result["openProfiles"]),
+                         ("accepted", 1, 1, 0))
+        self.assertEqual(invalid["status"], "rejected")
+
     def test_guarded_attempt_keeps_the_recorded_clock_without_closing_proof(self):
         frozen = ROOT / "examples/exact-small.json"
         with TemporaryDirectory() as temp:
