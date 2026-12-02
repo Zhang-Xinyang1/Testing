@@ -1,8 +1,10 @@
 import copy
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
@@ -80,6 +82,31 @@ def hard(data, result):
 
 
 class BorrowGraceTests(unittest.TestCase):
+    def test_joint_final_audit_rejection_keeps_the_ordinary_borrow_winner(self):
+        def invalid_joint(ctx, gap, search, nomination):
+            _, _, plan, _, trial = nomination
+            advertised = plan._replace(completed=Counter({"P1": 1000}))
+            after = {**trial["after"], "completedWafers": 1000}
+            return (
+                copy.deepcopy(ctx),
+                {"triggered": True, "applied": True, "after": after},
+                advertised,
+            )
+
+        target = SimpleNamespace(wafer=4, old_ready=4, ready=3, latest=4)
+        with patch("borrow_grace.handoff_targets", return_value=[target]), patch(
+            "borrow_grace._joint_candidate", side_effect=invalid_joint
+        ):
+            result = solve(fixture())
+        report = result["optimization"]["borrowTwoWaferGrace"]
+        self.assertEqual(result["metrics"]["completedWafers"], 22)
+        self.assertEqual(
+            result["optimization"]["selectedPlanStage"], "borrow-two-wafer-grace"
+        )
+        self.assertFalse(report["jointTail"]["applied"])
+        self.assertEqual(report["jointTail"]["skipReason"], "joint-final-audit-failed")
+        self.assertFalse(hard(fixture(), result))
+
     def test_joint_handoff_requires_the_borrow_to_move_the_final_cp_inside_the_bound(
         self,
     ):

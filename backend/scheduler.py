@@ -1639,14 +1639,24 @@ def apply_cp_delivery_stages(incumbent, decoded, options):
         from borrow_grace import repair_borrow_grace
 
         incumbent, _ = _apply_protected_cp_stage(
-            incumbent, decoded, 'borrowTwoWaferGrace', 'borrow-two-wafer-grace', repair_borrow_grace)
+            incumbent, decoded, 'borrowTwoWaferGrace', 'borrow-two-wafer-grace', repair_borrow_grace,
+            audit_alternate=True)
     return incumbent
 
 
-def _apply_protected_cp_stage(incumbent, decoded, report_key, stage, search, **search_options):
-    from diagnostics import inspect_run
-    from optimizer import _delivery_shortfalls, _schedule_ends, _whole_schedule_changeovers, summary
+def _apply_protected_cp_stage(incumbent, decoded, report_key, stage, search, *, audit_alternate=False, **search_options):
+    from optimizer import summary
 
+    audited_after = audited_result = audited_report = None
+
+    def validate_joint(context, candidate_report):
+        nonlocal audited_after, audited_result, audited_report
+        audited_after, audited_report = candidate_report['after'], candidate_report
+        audited_result = _audit_protected_cp_candidate(incumbent, context, candidate_report)
+        return audited_result is not None
+
+    if audit_alternate:
+        search_options['validate_joint'] = validate_joint
     started = time.perf_counter()
     working = copy.deepcopy(decoded)
     copy_ms = round(1000 * (time.perf_counter() - started), 2)
@@ -1660,6 +1670,25 @@ def _apply_protected_cp_stage(incumbent, decoded, report_key, stage, search, **s
     if not report['applied']:
         report['stageRuntimeMs'] = round(1000 * (time.perf_counter() - started), 2)
         return incumbent, decoded
+    if audited_result is not None and report['after'] is audited_after:
+        improved = audited_result
+        report.update({key: audited_report[key] for key in ('renderMs', 'auditMs', 'hardViolations')})
+    else:
+        improved = _audit_protected_cp_candidate(incumbent, working, report)
+    report['stageRuntimeMs'] = round(1000 * (time.perf_counter() - started), 2)
+    if improved is None:
+        report.update(applied=False, skipReason='final-audit-failed', trialAfter=report['after'], after=report['before'])
+        return incumbent, decoded
+    report['after']['preparationWindowMinutes'] = improved['metrics']['preparationWindowMinutes']
+    improved.update(optimization=optimization, trials=incumbent['trials'])
+    optimization.update(selected=summary(improved), selectedPlanStage=report.get('solutionStage', stage))
+    return improved, working
+
+
+def _audit_protected_cp_candidate(incumbent, working, report):
+    from diagnostics import inspect_run
+    from optimizer import _delivery_shortfalls, _schedule_ends, _whole_schedule_changeovers
+
     audit_started = time.perf_counter()
     improved = render_decoded_schedule(working, report['after']['occupiedThrough'], True)
     report['renderMs'] = round(1000 * (time.perf_counter() - audit_started), 2)
@@ -1670,7 +1699,6 @@ def _apply_protected_cp_stage(incumbent, decoded, report_key, stage, search, **s
     report['hardViolations'] = hard
     before, after = _schedule_ends(incumbent), _schedule_ends(improved)
     types = {machine['id']: machine['type'] for machine in improved['machines']}
-    report['stageRuntimeMs'] = round(1000 * (time.perf_counter() - started), 2)
     if (hard or _delivery_shortfalls(improved, incumbent) or
             any(task['type'] != types[task['machine']] for task in improved['cpTasks']) or
             any(after[key] > value for key, value in before.items()) or
@@ -1681,12 +1709,8 @@ def _apply_protected_cp_stage(incumbent, decoded, report_key, stage, search, **s
             improved['metrics']['changeovers'] != report['after']['changeovers'] or
             _whole_schedule_changeovers(improved) != report['after']['wholeScheduleChangeovers'] or
             improved['metrics']['unscheduledLots'] != incumbent['metrics']['unscheduledLots']):
-        report.update(applied=False, skipReason='final-audit-failed', trialAfter=report['after'], after=report['before'])
-        return incumbent, decoded
-    report['after']['preparationWindowMinutes'] = improved['metrics']['preparationWindowMinutes']
-    improved.update(optimization=optimization, trials=incumbent['trials'])
-    optimization.update(selected=summary(improved), selectedPlanStage=report.get('solutionStage', stage))
-    return improved, working
+        return None
+    return improved
 
 
 run_schedule = run

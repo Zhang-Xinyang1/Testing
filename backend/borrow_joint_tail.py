@@ -16,6 +16,7 @@ SEED_BUDGET = 16
 ROOT_BUDGET = 1
 TAIL_BUDGET = 7000
 POSITION_BUDGET = 4_000_000
+GROUP_NOMINATION_BUDGET = 100_000
 PHASES = (
     ("group", 1600, 320, 10),
     ("platform", 500, 500, 3),
@@ -490,7 +491,7 @@ class TailSearch:
 
     def group_options(self, cur):
         g, cut = self.g, self.g.cutoff
-        proposals = {}
+        seen = set()
         for source in self.lanes:
             line = g.chains[source]
             for pos, key in enumerate(line):
@@ -514,7 +515,7 @@ class TailSearch:
                         dest_line = remainder if dest == source else g.chains[dest]
                         for index, prev in enumerate(dest_line, 1):
                             if not self.check_position():
-                                return proposals.values()
+                                return
                             if cur.end[prev] < cut - 12 * HOUR:
                                 continue
                             following = (
@@ -540,8 +541,7 @@ class TailSearch:
                                 for k in moved
                             ):
                                 continue
-                            dest_new = dest_line[:index] + moved + dest_line[index:]
-                            if source == dest and dest_new == line:
+                            if source == dest and index == pos:
                                 continue
                             delta = self.edges_removed(prev, key, following) - old_edge
                             if delta > max(0, self.original.whole - cur.whole):
@@ -553,21 +553,29 @@ class TailSearch:
                                 -cur.end[moved[-1]],
                                 -size,
                             )
-                            sig = (
-                                source,
-                                dest,
-                                tuple(remainder) if source != dest else (),
-                                tuple(dest_new),
-                            )
-                            if sig not in proposals:
-                                proposals[sig] = (
-                                    priority,
-                                    self.move(
-                                        source, dest, remainder, dest_new, moved, prev
-                                    ),
-                                    None,
+                            if source != dest:
+                                signature = (source, dest, pos, size, index)
+                            elif index < pos:
+                                signature = (source, dest, index, pos, pos + size)
+                            else:
+                                signature = (
+                                    source,
+                                    dest,
+                                    pos,
+                                    pos + size,
+                                    index + size,
                                 )
-        return proposals.values()
+                            if signature in seen:
+                                continue
+                            if len(seen) >= GROUP_NOMINATION_BUDGET:
+                                self.counts["groupNominationLimitReached"] += 1
+                                return
+                            seen.add(signature)
+                            self.counts["groupNominations"] += 1
+                            dest_new = dest_line[:index] + moved + dest_line[index:]
+                            yield priority, self.move(
+                                source, dest, remainder, dest_new, moved, prev
+                            ), None
 
     def edges_removed(self, prev, key, following):
         def edge(left, right):

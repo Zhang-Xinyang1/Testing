@@ -417,7 +417,7 @@ def _joint_candidate(ctx, gap, search, nomination):
     return isolated, report, plan
 
 
-def repair_borrow_grace(ctx, gap, *, budget=GRAPH_BUDGET):
+def repair_borrow_grace(ctx, gap, *, budget=GRAPH_BUDGET, validate_joint=None):
     started = perf_counter()
     report = {
         "applied": False,
@@ -640,6 +640,9 @@ def repair_borrow_grace(ctx, gap, *, budget=GRAPH_BUDGET):
             )
             if winner is not None and score >= winner[0]:
                 joint.update(applied=False, skipReason="ordinary-borrow-preferred")
+                continue
+            if validate_joint is not None and not validate_joint(improved, joint):
+                joint.update(applied=False, skipReason="joint-final-audit-failed")
                 continue
             ctx.clear()
             ctx.update(improved)
