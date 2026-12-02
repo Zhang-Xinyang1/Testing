@@ -193,3 +193,23 @@ def replay_joint_profile_anchor_certificate(data, evidence):
     if candidate != evidence:
         raise ValueError('The joint profile evidence differs from the exact source replay')
     return candidate
+
+
+def profile_capacity_source(evidence):
+    if evidence.get('method') == METHOD:
+        return 'backend/exact_profile_anchor_certificate.py'
+    from exact_profile_calendar_pruning import METHOD as propagation_method
+
+    if evidence.get('method') == propagation_method:
+        return 'backend/exact_profile_calendar_pruning.py'
+    raise ValueError('Unknown joint-profile capacity evidence method')
+
+
+def replay_profile_capacity_evidence(data, evidence):
+    if evidence.get('method') == METHOD:
+        return replay_joint_profile_anchor_certificate(data, evidence)
+    from exact_profile_calendar_pruning import METHOD as propagation_method, replay_joint_profile_calendar_certificate
+
+    if evidence.get('method') == propagation_method:
+        return replay_joint_profile_calendar_certificate(data, evidence)
+    raise ValueError('Unknown joint-profile capacity evidence method')

@@ -65,6 +65,8 @@ def main():
                         help='strengthen saturated profile coverage for a carried recipe')
     parser.add_argument('--monthly-type-grid-prefix', action='store_true',
                         help='use the certified strict last monthly tick in joint-profile capacity')
+    parser.add_argument('--monthly-type-calendar-propagation', action='store_true',
+                        help='use replayed calendar- and workload-pruned machine domains for saturated profiles')
     parser.add_argument('--profile-owner-hints', type=Path,
                         help='optional suggested CP machine owners for a verified saturated profile')
     parser.add_argument('--proof-partition', type=Path, help='JSON complementary decision path for a proof leaf')
@@ -257,6 +259,7 @@ def main():
                                monthly_type_card_capacity=args.monthly_type_card_capacity,
                                monthly_type_prefix_idle=args.monthly_type_prefix_idle,
                                monthly_type_grid_prefix=args.monthly_type_grid_prefix,
+                               monthly_type_calendar_propagation=args.monthly_type_calendar_propagation,
                                profile_owner_hints=_read(args.profile_owner_hints) if args.profile_owner_hints else None,
                                cp_reorder_machines=args.reorder_cp_machine)
     else:

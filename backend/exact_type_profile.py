@@ -79,7 +79,8 @@ def _joint_subset(cover, rows, **details):
                 jointProfileCount=len(rows), **details)
 
 
-def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle_anchor=None, grid_prefix=False):
+def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle_anchor=None, grid_prefix=False,
+                              calendar_propagation=False):
     """Filter the branch using a replay of a stronger original-capacity test."""
     if (not branch_cover.get('hasRelaxedCover') or complete_cover.get('jointStatus') != 'COMPLETE'
             or complete_cover.get('pureTypeIntroductionsLowerBound') != complete_cover['through']):
@@ -87,21 +88,34 @@ def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle
     from exact_profile_anchor_certificate import EXCLUDED, joint_profile_anchor_certificate
     from exact_joint_profile_identity import require_joint_profile
 
-    certificate = joint_profile_anchor_certificate(data, threshold=complete_cover['through'],
-                                                   regions=complete_cover['regions'], typed_card_cover=True,
-                                                   prefix_idle_anchor=prefix_idle_anchor, grid_prefix=grid_prefix)
-    profiles = {tuple(require_joint_profile(complete_cover, row['fixedJointProfile'])): row['outcome']
+    parameters = dict(threshold=complete_cover['through'], regions=complete_cover['regions'],
+                      prefix_idle_anchor=prefix_idle_anchor)
+    if calendar_propagation:
+        from exact_profile_calendar_pruning import joint_profile_calendar_certificate
+
+        certificate = joint_profile_calendar_certificate(data, **parameters, include_domains=True)
+    else:
+        certificate = joint_profile_anchor_certificate(data, **parameters, typed_card_cover=True, grid_prefix=grid_prefix)
+    profiles = {tuple(require_joint_profile(complete_cover, row['fixedJointProfile'])): row
                 for row in certificate['profiles']}
     if profiles.keys() != {tuple(row) for row in complete_cover['jointTypeMasks']}:
         raise ValueError('The typed card-capacity evidence changed the base joint type table')
     base_rows = branch_cover['jointTypeMasks']
-    allowed = [row for row in base_rows if profiles[tuple(row)] != EXCLUDED]
-    return _joint_subset(branch_cover, allowed), {
+    allowed = [row for row in base_rows if profiles[tuple(row)]['outcome'] != EXCLUDED]
+    machine_domains = defaultdict(set)
+    if calendar_propagation:
+        for row in allowed:
+            for lot, operation, machines in profiles[tuple(row)]['operationMachineDomains']:
+                machine_domains[lot, operation].update(machines)
+    subset = _joint_subset(branch_cover, allowed, calendarMachineDomains=dict(machine_domains))
+    return subset, {
         'status': 'verified', 'certificateSha256': certificate['certificateSha256'],
         'globallyExcludedProfiles': certificate['excludedProfileCount'],
         'branchProfilesBefore': len(base_rows), 'branchProfilesAfter': len(allowed),
         'prefixIdleAnchor': certificate.get('prefixIdleAnchor'),
-        'lastMonthlyFinishMs': certificate.get('gridPrefixCapacity', {}).get('lastMonthlyFinishMs'),
+        'lastMonthlyFinishMs': certificate.get('lastMonthlyFinishMs',
+                                                certificate.get('gridPrefixCapacity', {}).get('lastMonthlyFinishMs')),
+        'calendarDomainRows': len(machine_domains),
     }
 
 

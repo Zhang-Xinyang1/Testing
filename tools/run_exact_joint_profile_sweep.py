@@ -43,13 +43,13 @@ def _infeasible_candidate(result, profile):
 
 
 def review_capacity_certificate(path, frozen, cover, profiles):
-    from exact_profile_anchor_certificate import EXCLUDED, replay_joint_profile_anchor_certificate
+    from exact_profile_anchor_certificate import EXCLUDED, replay_profile_capacity_evidence
 
     payload = read_json(frozen)
     document = read_json(path)
     if document['sourceFileSha256'] != digest(frozen):
         raise ValueError('The capacity evidence uses a different frozen input file')
-    replay = replay_joint_profile_anchor_certificate(payload.get('input', payload), document['certificate'])
+    replay = replay_profile_capacity_evidence(payload.get('input', payload), document['certificate'])
     if (replay['regions'] != cover['regions'] or replay['threshold'] != cover['through']
             or replay['inputSha256'] != cover['inputSha256']):
         raise ValueError('The capacity evidence uses different regions, a different input or a different threshold')
@@ -63,7 +63,7 @@ def review_capacity_certificate(path, frozen, cover, profiles):
             raise ValueError('The capacity evidence changed the mapping of one joint profile')
         if row['outcome'] == EXCLUDED:
             closed[node] = dict(profileSha256=profile['profileSha256'], evidenceSha256=row['evidenceSha256'],
-                                regions=row['regions'])
+                                regions=row.get('regions', ()), reason=row.get('reason'))
     return closed
 
 

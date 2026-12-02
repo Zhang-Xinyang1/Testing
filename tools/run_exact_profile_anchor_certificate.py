@@ -5,7 +5,8 @@ import subprocess
 from pathlib import Path
 
 from run_exact_experiment import ROOT, file_sha256, read_json, write_json
-from exact_profile_anchor_certificate import joint_profile_anchor_certificate, replay_joint_profile_anchor_certificate
+from exact_profile_anchor_certificate import (joint_profile_anchor_certificate, profile_capacity_source,
+                                              replay_profile_capacity_evidence)
 from exact_proof_evidence import git_environment
 
 
@@ -18,6 +19,9 @@ def main():
     parser.add_argument('--prefix-idle-anchor', nargs=2, metavar=('TYPE', 'RECIPE'),
                         help='replay a stronger initial-state idle bound for a carried recipe')
     parser.add_argument('--grid-prefix', action='store_true', help='cut at the last strictly monthly source-clock tick')
+    parser.add_argument('--calendar-propagation', action='store_true',
+                        help='propagate whole-operation capacity, appointment windows and carried idle to a fixed point')
+    parser.add_argument('--include-domains', action='store_true', help='include the surviving per-operation machine domains')
     parser.add_argument('--replay', type=Path)
     parser.add_argument('--out', type=Path, help='private full evidence outside the repository')
     args = parser.parse_args()
@@ -28,8 +32,10 @@ def main():
     if args.replay is None and (args.out is None or len(args.region or ()) != 2 or args.threshold is None):
         parser.error('Generating evidence requires --out, --threshold and two --region flags')
     if args.replay and (args.region or args.threshold is not None or args.typed_card_cover or args.prefix_idle_anchor
-                        or args.grid_prefix):
+                        or args.grid_prefix or args.calendar_propagation or args.include_domains):
         parser.error('Replay uses the recorded regions, threshold and card coverage settings')
+    if args.include_domains and not args.calendar_propagation:
+        parser.error('Machine domains require calendar propagation')
 
     payload = read_json(args.input)
     data = payload.get('input', payload)
@@ -38,7 +44,14 @@ def main():
         wrapper = read_json(args.replay)
         if wrapper.get('sourceFileSha256', source_sha) != source_sha:
             raise ValueError('Frozen file hash does not match the original evidence')
-        evidence = replay_joint_profile_anchor_certificate(data, wrapper.get('certificate', wrapper))
+        evidence = replay_profile_capacity_evidence(data, wrapper.get('certificate', wrapper))
+    elif args.calendar_propagation:
+        from exact_profile_calendar_pruning import joint_profile_calendar_certificate
+
+        evidence = joint_profile_calendar_certificate(data, threshold=args.threshold,
+                                                      regions=[area.split(',') for area in args.region],
+                                                      prefix_idle_anchor=args.prefix_idle_anchor,
+                                                      include_domains=args.include_domains)
     else:
         evidence = joint_profile_anchor_certificate(data, threshold=args.threshold,
                                                     regions=[area.split(',') for area in args.region],
@@ -52,7 +65,7 @@ def main():
         version = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True,
                                           env=git_environment()).strip()
         write_json(args.out, dict(certificate=evidence, sourceFileSha256=source_sha, codeRevision=version,
-                                 implementationSha256=file_sha256(ROOT/'backend'/'exact_profile_anchor_certificate.py')))
+                                 implementationSha256=file_sha256(ROOT/profile_capacity_source(evidence))))
     print({key: evidence[key] for key in ('profileCount', 'excludedProfileCount', 'certificateSha256')})
     return 0
 

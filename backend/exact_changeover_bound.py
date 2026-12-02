@@ -91,7 +91,7 @@ def _indices(mask):
         mask ^= bit
 
 
-def _required_work(data, start, horizon, free, group_masks, eligibility):
+def _required_work(data, start, horizon, free, group_masks, eligibility, *, operations=None):
     work = defaultdict(list)
     excluded = {row['lotKey'] for row in data['wip']}
     excluded.update(row['lotKey'] for row in (data.get('importDiagnostics') or {}).get('excludedLots', ()))
@@ -122,7 +122,7 @@ def _required_work(data, start, horizon, free, group_masks, eligibility):
             raise ValueError('Full-delivery bound encountered a negative route duration')
         first = floor(parse_date(lot[4]) - start)
         last = horizon - sum(duration for _, duration, _ in stages)
-        for recipe, duration, uses_resource in stages:
+        for op_index, (recipe, duration, uses_resource) in enumerate(stages):
             if uses_resource:
                 # A leading QTIME can run before the planning origin. The
                 # CP/BAKE operations themselves still need an open resource.
@@ -135,7 +135,10 @@ def _required_work(data, start, horizon, free, group_masks, eligibility):
                 )
                 if not options:
                     raise ValueError('Full delivery is infeasible even in the optimistic CP capacity relaxation')
-                work[recipe].append(_Work(first, last, duration, options))
+                row = _Work(first, last, duration, options)
+                work[recipe].append(row)
+                if operations is not None:
+                    operations[row_key(index), op_index] = (recipe, row)
             first += duration
     return dict(work), wafers
 
