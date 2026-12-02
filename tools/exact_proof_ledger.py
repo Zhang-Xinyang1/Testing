@@ -16,7 +16,7 @@ from exact_incumbents import audit_snapshot, read_incumbent
 from exact_proof_evidence import (COMPLETE_SCOPE, TIME_UNIT, git_environment, is_commit,
                                   read_manifests, receipt_label, review_receipt, strict_target)
 from run_exact_experiment import (
-    DAY, OBJECTIVES, ROOT, SCENARIOS, file_sha256, parse_date, rank, read_json,
+    DAY, OBJECTIVES, ROOT, SCENARIOS, file_sha256, input_fingerprint, parse_date, rank, read_json,
     require, resolve_wip, row_key, sha256_json, work_root,
 )
 
@@ -25,6 +25,7 @@ PROOF_PLAN = "6d1b840e8eaae1fb556a627f37dfcf9b17380d11"
 GLOBAL_RELAXATION = "global-completion-relaxation"
 FULL_DELIVERY_SCOPE = "complete-production-domain-at-full-monthly-delivery"
 CHANGEOVER_SOURCE = "backend/exact_changeover_bound.py"
+WEIGHTED_CHANGEOVER_SOURCE = "backend/exact_weighted_changeover_bound.py"
 RELEASE_TRANSFER_SOURCE = "backend/exact_release_transfer.py"
 RELEASE_TRANSFER = "global-upper-bound-by-lot-release-dominance"
 
@@ -240,14 +241,8 @@ def recalculate_changeover_bound(data, evidence):
     if not evidence:
         return []
     from exact_changeover_bound import full_delivery_changeover_bound
+    from exact_weighted_changeover_bound import METHOD, weighted_changeover_certificate
 
-    code = (ROOT / CHANGEOVER_SOURCE).read_bytes()
-    implementation = sha256(code).hexdigest()
-    try:
-        result = full_delivery_changeover_bound(data)
-    except (ValueError, TypeError) as error:
-        return [{**provenance, "status": "rejected", "reason": f"bound recalculation failed: {error}"}
-                for _, provenance in evidence]
     reports = []
     for recorded, provenance in evidence:
         commit = recorded.get("codeCommit")
@@ -260,10 +255,28 @@ def recalculate_changeover_bound(data, evidence):
             report[key] = value if count(value) else None
         try:
             require(recorded.get("scope") == FULL_DELIVERY_SCOPE, "bound is outside the original calendar domain")
+            method = recorded.get("method")
+            if method == METHOD:
+                source_path = WEIGHTED_CHANGEOVER_SOURCE
+                parameters = ("recipePrep", "cardPrep", "conservativeCalendar")
+                require(all(type(recorded.get(key)) is bool for key in parameters), "missing weighted bound settings")
+                regions = [(row["types"], row["weight"]) for row in recorded["regions"]]
+                result = weighted_changeover_certificate(data, regions, through=recorded["through"],
+                    recipe_prep=recorded["recipePrep"], card_prep=recorded["cardPrep"],
+                    conservative=recorded["conservativeCalendar"])
+                report.update(method=method, regions=result["regions"],
+                              finalBudgetComparison=result["budgetComparisons"][-1],
+                              weightedCapacityUpperMs=result["weightedCapacityUpperMs"])
+            else:
+                require(method is None, "unknown full-delivery lower bound method")
+                source_path = CHANGEOVER_SOURCE
+                result = full_delivery_changeover_bound(data)
+            code = (ROOT / source_path).read_bytes()
+            implementation = sha256(code).hexdigest()
             require(recorded.get("implementationSha256") == implementation,
                     "bound implementation digest differs from the code available to replay")
             require(isinstance(commit, str) and is_commit(commit), "unknown bound implementation commit")
-            source = subprocess.run(["git", "cat-file", "blob", f"{commit}:{CHANGEOVER_SOURCE}"],
+            source = subprocess.run(["git", "cat-file", "blob", f"{commit}:{source_path}"],
                                     cwd=ROOT, capture_output=True, check=False, env=git_environment())
             require(source.returncode == 0
                     and source.stdout.replace(b"\r\n", b"\n") == code.replace(b"\r\n", b"\n"),
@@ -272,7 +285,7 @@ def recalculate_changeover_bound(data, evidence):
             require(all(json.dumps(recorded.get(key), sort_keys=True, allow_nan=False)
                         == json.dumps(value, sort_keys=True, allow_nan=False)
                         for key, value in result.items()), "recalculated bounds or witnesses differ from the artifact")
-        except (ValueError, TypeError) as error:
+        except (ValueError, TypeError, KeyError) as error:
             reports.append({**report, "status": "rejected", "reason": str(error)})
         else:
             reports.append({**report, "status": "accepted", "reason": None,
@@ -308,7 +321,8 @@ def lexicographic_levels(score, facts, primary, *, domain=None, receipts=(), cha
                 selected_changeover_bound = max(eligible, key=lambda row: row[field])
                 lower = selected_changeover_bound[field]
                 require(lower <= value, "full-delivery lower bound exceeds the independently feasible schedule")
-                lower_source = "recalculated-full-delivery-recipe-cover"
+                lower_source = ("recalculated-full-delivery-weighted-cp-capacity" if selected_changeover_bound.get("method")
+                                else "recalculated-full-delivery-recipe-cover")
         if index == 2 and prefix_proven and whole_equals_monthly:
             # All positive-quantity, scorable lots must finish before the month
             # boundary at this W. Their CP starts precede their own completion.
@@ -367,21 +381,75 @@ def lexicographic_levels(score, facts, primary, *, domain=None, receipts=(), cha
     return records
 
 
+ATTEMPT_STAGE_FIELDS = ("objective", "status", "value", "bound", "boundScope",
+                        "previousObjectivesProven", "wallSeconds", "branches", "modelProtoSha256")
+
+
+def _proof_queue_attempt(path, attempt):
+    settings = attempt.get("frozenSettings")
+    if not isinstance(settings, dict) or not isinstance(settings.get("input"), dict) or not attempt.get("node"):
+        return None
+    frozen = settings["input"]
+    if not isinstance(frozen.get("path"), str) or not frozen["path"]:
+        return None
+    source = Path(frozen["path"])
+    if not source.is_file() or file_sha256(source) != frozen.get("sha256"):
+        return None
+    payload = read_json(source)
+    fingerprint = input_fingerprint(payload.get("input", payload))
+    if attempt.get("inputSha256") not in (None, fingerprint):
+        return None
+    code = attempt.get("reproducedCode") or settings.get("code", {})
+    model = {}
+    events = path.with_name("events.jsonl")
+    if attempt.get("actualQuantumUs") is None and events.is_file() and file_sha256(events) == attempt.get("eventsSha256"):
+        with events.open(encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    break
+                if isinstance(event, dict) and event.get("event") == "model":
+                    model = event
+                    break
+    return fingerprint, {
+        "run": path.parent.parent.parent.name, "node": attempt["node"],
+        "artifactSha256": file_sha256(path), "eventLogSha256": attempt.get("eventsSha256"),
+        "solverLogSha256": attempt.get("logSha256"), "resultSha256": attempt.get("resultSha256"),
+        "partitionSha256": attempt.get("partitionSha256"), "sourceRevision": code.get("revision"),
+        "engine": code.get("ortools"), "modelMode": settings.get("modelDomain", "full"),
+        "modelTimeQuantumUs": attempt.get("actualQuantumUs") or model.get("modelTimeQuantumUs"),
+        "requestedQuantumUs": settings.get("timeQuantumUs"),
+        "sourceTimeQuantumUs": attempt.get("sourceTimeQuantumUs") or model.get("sourceTimeQuantumUs"),
+        "timeAnchorQuantumUs": attempt.get("timeAnchorQuantumUs") or model.get("timeAnchorQuantumUs"),
+        "wallBudget": attempt.get("wallBudgetSeconds"), "peakPrivateBytes": attempt.get("peakPrivateBytes"),
+        "stoppedForMemory": attempt.get("stoppedForMemory"), "strictObjective": settings.get("objective"),
+        "strictImprovement": attempt.get("strictImprovement"), "strictTarget": attempt.get("strictTarget"),
+        "assumedPrefix": attempt.get("assumedPrefix"), "outcome": attempt.get("outcome"),
+        "stages": [{key: stage.get(key) for key in ATTEMPT_STAGE_FIELDS}
+                   for stage in attempt.get("stages") or () if isinstance(stage, dict)],
+        "usedToCloseProof": False,
+    }
+
+
 def attempt_index(sources):
     by_digest = defaultdict(list)
     files = {
         item for path in sources
-        for item in (path.rglob("metrics.json") if path.is_dir() else (path,))
+        for item in ((*path.rglob("metrics.json"), *path.rglob("attempt.json")) if path.is_dir() else (path,))
     }
     for path in sorted(files):
         metric = read_json(path)
+        if path.name == "attempt.json":
+            trace = _proof_queue_attempt(path, metric)
+            if trace is not None:
+                by_digest[trace[0]].append(trace[1])
+            continue
         reference = metric.get("reference", {})
         solver = metric.get("solver", {})
         digest = reference.get("inputSha256")
         if not digest:
             continue
-        stage_fields = ("objective", "status", "value", "bound", "boundScope",
-                        "previousObjectivesProven", "wallSeconds", "branches")
         event_log = path.with_name("events.jsonl")
         by_digest[digest].append({
             "run": path.parent.parent.parent.name,
@@ -395,7 +463,7 @@ def attempt_index(sources):
             "modelTimeQuantumUs": solver.get("modelTimeQuantumUs"),
             "wallBudget": metric.get("budgetSeconds"),
             "strictObjective": (solver.get("strictImprovement") or {}).get("objective"),
-            "stages": [{key: stage.get(key) for key in stage_fields} for stage in solver.get("stages", ())],
+            "stages": [{key: stage.get(key) for key in ATTEMPT_STAGE_FIELDS} for stage in solver.get("stages", ())],
             "usedToCloseProof": False,
         })
     return by_digest
@@ -506,7 +574,7 @@ def main():
     parser.add_argument("--primary-bound", action="append", type=Path, default=[],
                         help="aggregate or per-case JSON from the independent primary bound tool")
     parser.add_argument("--attempt", action="append", type=Path, default=[],
-                        help="optional solver metrics JSON or run directory for traceability")
+                        help="optional solver metrics or proof queue attempt JSON or directory for traceability")
     parser.add_argument("--reviewed-evidence", action="append", type=Path, default=[],
                         help="local manifest of independently reviewed and replayed global proof receipts")
     parser.add_argument("--full-delivery-changeover-bound", action="append", type=Path, default=[],

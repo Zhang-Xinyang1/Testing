@@ -296,6 +296,7 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
             detail.update(resultSha256=digest(result_path), stages=result.get('stages', [result.get('stage')]),
                           strictImprovement=result.get('strictImprovement'), actualQuantumUs=result.get('modelTimeQuantumUs'),
                           sourceTimeQuantumUs=result.get('sourceTimeQuantumUs'),
+                          timeAnchorQuantumUs=result.get('timeAnchorQuantumUs', result.get('sourceTimeQuantumUs')),
                           inputSha256=result.get('inputSha256'), score=result.get('score'))
             if settings.get('modelDomain') == 'prefix':
                 detail.update(assumedPrefix=result.get('assumedPrefix'), strictTarget=result.get('strictTarget'),

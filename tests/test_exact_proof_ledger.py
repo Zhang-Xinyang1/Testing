@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 from exact_proof_evidence import TIME_UNIT, git_environment, is_commit, read_manifests, strict_target
 from exact_proof_ledger import (COMPLETE_SCOPE, GLOBAL_RELAXATION, OBJECTIVES, ROOT,
-                                RELEASE_TRANSFER, lexicographic_levels, primary_bounds,
+                                RELEASE_TRANSFER, attempt_index, lexicographic_levels, primary_bounds,
                                 release_primary_transfers)
 
 
@@ -40,6 +40,27 @@ def facts(*, wip=0):
 
 
 class ExactProofLedgerTests(unittest.TestCase):
+    def test_guarded_attempt_keeps_the_recorded_clock_without_closing_proof(self):
+        frozen = ROOT / "examples/exact-small.json"
+        with TemporaryDirectory() as temp:
+            location = Path(temp) / "attempts" / "test"
+            location.mkdir(parents=True)
+            event = location / "events.jsonl"
+            event.write_text(json.dumps({"event": "model", "modelTimeQuantumUs": 20000000}) + "\n", encoding="utf-8")
+            record = {
+                "node": "root/0",
+                "frozenSettings": {"modelDomain": "prefix", "objective": "completedWafers",
+                                   "input": {"path": str(frozen), "sha256": hashlib.sha256(frozen.read_bytes()).hexdigest()}},
+                "eventsSha256": hashlib.sha256(event.read_bytes()).hexdigest(), "stoppedForMemory": True,
+                "outcome": "open", "peakPrivateBytes": 1234,
+            }
+            (location / "attempt.json").write_text(json.dumps(record), encoding="utf-8")
+            found = list(attempt_index([Path(temp)]).values())
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0][0]["modelTimeQuantumUs"], 20000000)
+            self.assertFalse(found[0][0]["usedToCloseProof"])
+            self.assertEqual(found[0][0]["stages"], [])
+
     def test_only_global_supported_bound_can_close_primary(self):
         selected, evidence = primary_bounds(95, 100, [
             proof_artifact(modelScope="completion-relaxation-retaining-accepted-borrows"),
