@@ -1,11 +1,16 @@
+import hashlib
+import json
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from pathlib import Path
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from exact_proof_ledger import (COMPLETE_SCOPE, GLOBAL_RELAXATION,
+from exact_proof_evidence import TIME_UNIT, read_manifests, strict_target
+from exact_proof_ledger import (COMPLETE_SCOPE, GLOBAL_RELAXATION, OBJECTIVES, ROOT,
                                 lexicographic_levels, primary_bounds)
 
 
@@ -65,6 +70,148 @@ class ExactProofLedgerTests(unittest.TestCase):
             lexicographic_levels((100, 0, 1, 1000, 1000), facts(), proof)
         other = lexicographic_levels((100, 0, 1, 1000, 1000), facts(wip=1), proof)
         self.assertEqual(other["wholeChangeovers"]["status"], "open")
+
+
+class ReviewedProofTests(unittest.TestCase):
+    domain = {
+        "inputSha256": "a" * 64,
+        "businessOptions": {"borrowTwoWaferGrace": True},
+        "domainSha256": "b" * 64,
+    }
+    score = (95, 8, 9, 1000.25, 1002.25)
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+
+    def blob(self, name, value):
+        path = self.directory / name
+        data = value if isinstance(value, bytes) else json.dumps(value).encode()
+        path.write_bytes(data)
+        return {"path": name, "sha256": hashlib.sha256(data).hexdigest()}
+
+    def proof(self, index, method, *, score=None, claim_changes=None, replay_changes=None, review_changes=None):
+        score = score or self.score
+        tag = f"level-{index}"
+        claim = {
+            **self.domain,
+            "scope": COMPLETE_SCOPE,
+            "objective": OBJECTIVES[index],
+            "direction": "maximize" if index == 0 else "minimize",
+            "prefix": dict(zip(OBJECTIVES[:index], score[:index])),
+            "incumbentValue": score[index],
+            "method": method,
+            "clock": {"kind": "reviewed-lossless-transformation", "unit": TIME_UNIT, "quantumUs": 250},
+        }
+        if method == "tight-bound":
+            claim["bound"] = {"direction": "upper" if index == 0 else "lower", "value": score[index]}
+        else:
+            claim["target"] = strict_target(index, score[index])
+        claim.update(claim_changes or {})
+        model = self.blob(f"{tag}-model.pb", b"synthetic model bytes")
+        binding = {"claim": claim, "codeCommit": self.commit, "modelSha256": model["sha256"]}
+        review = self.blob(f"{tag}-review.json", {
+            "binding": binding,
+            "accepted": True,
+            "reviewerId": "independent-example-reviewer",
+            "coverageJustification": "Synthetic complete-domain test.",
+            "clockJustification": "Synthetic lossless-resolution test.",
+            **(review_changes or {}),
+        })
+        native = {}
+        for kind in ("original", "independentReplay"):
+            log = self.blob(f"{tag}-{kind}.log", f"synthetic {kind} log".encode())
+            result = {
+                "binding": binding, "scope": COMPLETE_SCOPE, "restrictions": [],
+                "logSha256": log["sha256"], "runId": f"{tag}-{kind}",
+                "operatorId": kind, "engine": "Synthetic test engine",
+                "parameters": {"workers": 1},
+                "status": "OPTIMAL" if method == "tight-bound" else "INFEASIBLE",
+            }
+            if method == "tight-bound":
+                result.update(bound=score[index], value=score[index])
+            if kind == "independentReplay":
+                result.update(replay_changes or {})
+            native[kind] = {"log": log, "result": self.blob(f"{tag}-{kind}.json", result)}
+        return {"claim": claim, "codeCommit": self.commit, "model": model,
+                "coverageReview": review, **native}
+
+    def levels(self, *certificates, score=None):
+        manifest = self.blob("manifest.json", {"schemaVersion": 1, "certificates": list(certificates)})
+        receipts, rejected = read_manifests([self.directory / manifest["path"]])
+        self.assertFalse(rejected)
+        return lexicographic_levels(score or self.score, facts(),
+                                    {"upperBound": 100, "boundSource": "rawDemand"},
+                                    domain=self.domain, receipts=receipts)
+
+    def test_independently_replayed_proofs_close_only_matching_levels_in_order(self):
+        original_clock = {"kind": "original-business-clock", "unit": TIME_UNIT, "quantumUs": None}
+        certificates = [self.proof(i, method, claim_changes={"clock": original_clock}) for i, method in enumerate((
+            "strict-infeasibility", "tight-bound", "strict-infeasibility",
+            "tight-bound", "strict-infeasibility",
+        ))]
+        levels = self.levels(*reversed(certificates))
+        for objective, level in levels.items():
+            self.assertEqual(level["provenScope"], COMPLETE_SCOPE, objective)
+            self.assertEqual(level["reviewedEvidence"][0]["status"], "accepted")
+        self.assertEqual(levels["completedWafers"]["upperBound"], 95)
+        self.assertEqual(levels["lastLot"]["lowerBound"], 1000.25)
+
+    def test_accepted_monthly_proof_enables_analytic_whole_transfer(self):
+        score = (100, 10, 10, 1000, 1000)
+        levels = self.levels(self.proof(1, "tight-bound", score=score), score=score)
+        self.assertEqual(levels["monthlyChangeovers"]["status"], "proven")
+        self.assertEqual(levels["wholeChangeovers"]["status"], "proven")
+        self.assertIn("whole-equals-monthly", levels["wholeChangeovers"]["lowerBoundSource"])
+
+    def test_ignored_proofs_record_why_they_do_not_close(self):
+        invalid = (
+            ({"claim_changes": {"scope": "fixed-order"}}, "complete production domain"),
+            ({"claim_changes": {"businessOptions": {"borrowTwoWaferGrace": 1}}}, "businessOptions"),
+            ({"claim_changes": {"direction": "minimize"}}, "objective or direction"),
+            ({"claim_changes": {"incumbentValue": 94}}, "audited incumbent"),
+            ({"claim_changes": {"target": {"operator": ">", "value": 96}}}, "target differs"),
+            ({"claim_changes": {"clock": {"kind": "coarse-grid", "unit": TIME_UNIT, "quantumUs": 60}}},
+             "neither original nor reviewed lossless"),
+            ({"replay_changes": {"scope": "fixed-hint"}}, "restricted or unspecified"),
+            ({"replay_changes": {"parameters": {"fix_variables_to_their_hinted_value": True}}}, "fixes hinted"),
+            ({"replay_changes": {"status": "UNKNOWN"}}, "did not establish infeasibility"),
+            ({"replay_changes": {"operatorId": "original"}}, "separate run and operator"),
+            ({"review_changes": {"accepted": False}}, "not independently accepted"),
+        )
+        for changes, reason in invalid:
+            with self.subTest(changes=changes):
+                proof = self.proof(0, "strict-infeasibility", **changes)
+                row = self.levels(proof)["completedWafers"]
+                self.assertEqual(row["status"], "open")
+                self.assertIn(reason, row["reviewedEvidence"][0]["reason"])
+
+    def test_prefix_and_replay_artifact_binding(self):
+        monthly = self.proof(1, "tight-bound")
+        row = self.levels(monthly)["monthlyChangeovers"]
+        self.assertIn("preceding objectives", row["reviewedEvidence"][0]["reason"])
+        primary = self.proof(0, "strict-infeasibility")
+        monthly = self.proof(1, "tight-bound", claim_changes={"prefix": {"completedWafers": 94}})
+        row = self.levels(primary, monthly)["monthlyChangeovers"]
+        self.assertIn("closed prefix", row["reviewedEvidence"][0]["reason"])
+        unknown_code = {**primary, "codeCommit": "f" * 40}
+        row = self.levels(unknown_code)["completedWafers"]
+        self.assertIn("known full Git commit", row["reviewedEvidence"][0]["reason"])
+        replay = primary["independentReplay"]["log"]["path"]
+        (self.directory / replay).write_bytes(b"changed replay")
+        row = self.levels(primary)["completedWafers"]
+        self.assertEqual(row["status"], "open")
+        self.assertIn("hash mismatch", row["reviewedEvidence"][0]["reason"])
+
+    def test_nontight_or_disagreeing_bound_is_rejected(self):
+        primary = self.proof(0, "tight-bound", replay_changes={"bound": 96})
+        row = self.levels(primary)["completedWafers"]
+        self.assertIn("did not reproduce the tight bound", row["reviewedEvidence"][0]["reason"])
+        primary = self.proof(0, "tight-bound", replay_changes={"status": "FEASIBLE"})
+        row = self.levels(primary)["completedWafers"]
+        self.assertIn("different statuses", row["reviewedEvidence"][0]["reason"])
 
 
 if __name__ == "__main__":

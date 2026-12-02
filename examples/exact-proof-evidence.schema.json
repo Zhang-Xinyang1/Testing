@@ -1,0 +1,509 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Independently reviewed XMC global proof evidence (local artifact manifest)",
+  "description": "Supply the manifest with --reviewed-evidence. Paths resolve relative to the manifest. Keep native model, logs and proof review artifacts local. The run result and coverage review files use the runResult and coverageReview definitions. Native result values are recorded in the objective units shown by the ledger. For time levels use milliseconds after planning start. The ledger checks the active domain digest, proven prefix, current audited value, file hashes, and matching independent replay. The independent coverage review supplies the mathematical justification for completeness and the clock; the ledger does not reprove those arguments.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "certificates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/certificate"
+      }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "certificates"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "artifact": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "businessOptions": {
+      "type": "object",
+      "properties": {
+        "borrowTwoWaferGrace": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "borrowTwoWaferGrace"
+      ],
+      "additionalProperties": false
+    },
+    "binding": {
+      "type": "object",
+      "properties": {
+        "claim": {
+          "$ref": "#/$defs/claim"
+        },
+        "modelSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "codeCommit": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+        }
+      },
+      "required": [
+        "claim",
+        "modelSha256",
+        "codeCommit"
+      ],
+      "additionalProperties": false
+    },
+    "certificate": {
+      "type": "object",
+      "properties": {
+        "claim": {
+          "$ref": "#/$defs/claim"
+        },
+        "codeCommit": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+        },
+        "model": {
+          "$ref": "#/$defs/artifact"
+        },
+        "coverageReview": {
+          "$ref": "#/$defs/artifact"
+        },
+        "original": {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/artifact"
+            },
+            "log": {
+              "$ref": "#/$defs/artifact"
+            }
+          },
+          "required": [
+            "result",
+            "log"
+          ],
+          "additionalProperties": false
+        },
+        "independentReplay": {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/artifact"
+            },
+            "log": {
+              "$ref": "#/$defs/artifact"
+            }
+          },
+          "required": [
+            "result",
+            "log"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "claim",
+        "codeCommit",
+        "model",
+        "coverageReview",
+        "original",
+        "independentReplay"
+      ],
+      "additionalProperties": false
+    },
+    "claim": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "inputSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "domainSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "businessOptions": {
+              "$ref": "#/$defs/businessOptions"
+            },
+            "scope": {
+              "const": "complete-production-domain"
+            },
+            "objective": {
+              "enum": [
+                "completedWafers",
+                "monthlyChangeovers",
+                "wholeChangeovers",
+                "lastLot",
+                "occupiedThrough"
+              ]
+            },
+            "direction": {
+              "enum": [
+                "maximize",
+                "minimize"
+              ]
+            },
+            "prefix": {
+              "type": "object",
+              "propertyNames": {
+                "enum": [
+                  "completedWafers",
+                  "monthlyChangeovers",
+                  "wholeChangeovers",
+                  "lastLot",
+                  "occupiedThrough"
+                ]
+              },
+              "additionalProperties": {
+                "type": "number"
+              }
+            },
+            "incumbentValue": {
+              "type": "number",
+              "minimum": 0
+            },
+            "method": {
+              "const": "strict-infeasibility"
+            },
+            "clock": {
+              "$ref": "#/$defs/clock"
+            },
+            "target": {
+              "type": "object",
+              "properties": {
+                "operator": {
+                  "enum": [
+                    ">=",
+                    "<=",
+                    "<"
+                  ]
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "operator",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "inputSha256",
+            "domainSha256",
+            "businessOptions",
+            "scope",
+            "objective",
+            "direction",
+            "prefix",
+            "incumbentValue",
+            "method",
+            "clock",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "inputSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "domainSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "businessOptions": {
+              "$ref": "#/$defs/businessOptions"
+            },
+            "scope": {
+              "const": "complete-production-domain"
+            },
+            "objective": {
+              "enum": [
+                "completedWafers",
+                "monthlyChangeovers",
+                "wholeChangeovers",
+                "lastLot",
+                "occupiedThrough"
+              ]
+            },
+            "direction": {
+              "enum": [
+                "maximize",
+                "minimize"
+              ]
+            },
+            "prefix": {
+              "type": "object",
+              "propertyNames": {
+                "enum": [
+                  "completedWafers",
+                  "monthlyChangeovers",
+                  "wholeChangeovers",
+                  "lastLot",
+                  "occupiedThrough"
+                ]
+              },
+              "additionalProperties": {
+                "type": "number"
+              }
+            },
+            "incumbentValue": {
+              "type": "number",
+              "minimum": 0
+            },
+            "method": {
+              "const": "tight-bound"
+            },
+            "clock": {
+              "$ref": "#/$defs/clock"
+            },
+            "bound": {
+              "type": "object",
+              "properties": {
+                "direction": {
+                  "enum": [
+                    "upper",
+                    "lower"
+                  ]
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "direction",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "inputSha256",
+            "domainSha256",
+            "businessOptions",
+            "scope",
+            "objective",
+            "direction",
+            "prefix",
+            "incumbentValue",
+            "method",
+            "clock",
+            "bound"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "clock": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "original-business-clock",
+            "reviewed-lossless-transformation"
+          ]
+        },
+        "unit": {
+          "const": "milliseconds-after-planning-start"
+        },
+        "quantumUs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      },
+      "required": [
+        "kind",
+        "unit",
+        "quantumUs"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "reviewed-lossless-transformation"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "quantumUs": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "coverageReview": {
+      "type": "object",
+      "properties": {
+        "binding": {
+          "$ref": "#/$defs/binding"
+        },
+        "accepted": {
+          "const": true
+        },
+        "reviewerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "coverageJustification": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clockJustification": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "binding",
+        "accepted",
+        "reviewerId",
+        "coverageJustification",
+        "clockJustification"
+      ],
+      "additionalProperties": false
+    },
+    "runResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "binding": {
+              "$ref": "#/$defs/binding"
+            },
+            "scope": {
+              "const": "complete-production-domain"
+            },
+            "restrictions": {
+              "const": []
+            },
+            "logSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "runId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "operatorId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "engine": {
+              "type": "string",
+              "minLength": 1
+            },
+            "parameters": {
+              "type": "object",
+              "minProperties": 1
+            },
+            "status": {
+              "const": "INFEASIBLE"
+            }
+          },
+          "required": [
+            "binding",
+            "scope",
+            "restrictions",
+            "logSha256",
+            "runId",
+            "operatorId",
+            "engine",
+            "parameters",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "binding": {
+              "$ref": "#/$defs/binding"
+            },
+            "scope": {
+              "const": "complete-production-domain"
+            },
+            "restrictions": {
+              "const": []
+            },
+            "logSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "runId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "operatorId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "engine": {
+              "type": "string",
+              "minLength": 1
+            },
+            "parameters": {
+              "type": "object",
+              "minProperties": 1
+            },
+            "status": {
+              "enum": [
+                "OPTIMAL",
+                "FEASIBLE"
+              ]
+            },
+            "value": {
+              "type": "number"
+            },
+            "bound": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "binding",
+            "scope",
+            "restrictions",
+            "logSha256",
+            "runId",
+            "operatorId",
+            "engine",
+            "parameters",
+            "status",
+            "value",
+            "bound"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

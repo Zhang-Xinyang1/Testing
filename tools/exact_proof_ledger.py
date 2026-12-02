@@ -11,6 +11,8 @@ import sqlite3
 import subprocess
 
 from exact_incumbents import audit_snapshot, read_incumbent
+from exact_proof_evidence import (COMPLETE_SCOPE, TIME_UNIT, read_manifests, receipt_label,
+                                  review_receipt, strict_target)
 from run_exact_experiment import (
     DAY, OBJECTIVES, ROOT, SCENARIOS, file_sha256, parse_date, rank, read_json,
     require, resolve_wip, row_key, sha256_json, work_root,
@@ -18,9 +20,7 @@ from run_exact_experiment import (
 
 
 PROOF_PLAN = "6d1b840e8eaae1fb556a627f37dfcf9b17380d11"
-COMPLETE_SCOPE = "complete-production-domain"
 GLOBAL_RELAXATION = "global-completion-relaxation"
-TIME_UNIT = "milliseconds-after-planning-start"
 
 
 def archive_snapshot(archive):
@@ -147,7 +147,7 @@ def primary_bounds(primal, demand, candidates):
     return selected, verified
 
 
-def lexicographic_levels(score, facts, primary):
+def lexicographic_levels(score, facts, primary, *, domain=None, receipts=()):
     demand = facts["rawDemandUpperBound"]
     no_future_cp_wip = facts["fixedCpWipEventsStartingAtOrAfterMonthEnd"] == 0
     require(score[0] <= demand and score[1] <= score[2] and 0 <= score[3] <= score[4],
@@ -173,13 +173,21 @@ def lexicographic_levels(score, facts, primary):
         if index == 4 and prefix_proven:
             # The production evaluator defines H as max(last lot, last resource).
             lower, lower_source = score[3], "occupied-through-includes-last-lot"
+        certificates = [
+            review_receipt(receipt, domain, proven_prefix if prefix_proven else None, index, objective, value)
+            for receipt in receipts if receipt[1]["claim"].get("objective") == objective
+        ]
+        accepted = next((evidence for evidence in certificates if evidence["status"] == "accepted"), None)
+        if accepted:
+            source = "independently-reviewed-" + accepted["method"]
+            if index == 0:
+                upper, upper_source = value, source
+            else:
+                lower, lower_source = value, source
         proven = prefix_proven and lower == upper
-        if index == 0:
-            target = {"operator": ">=", "value": value + 1}
-        elif index <= 2:
-            target = {"operator": "<=", "value": value - 1}
-        else:
-            target = {"operator": "<", "value": value, "requiresLosslessBusinessTimeDomain": True}
+        target = strict_target(index, value)
+        if index >= 3:
+            target["requiresLosslessBusinessTimeDomain"] = True
         records[objective] = {
             "status": "proven" if proven else "open",
             "provenScope": COMPLETE_SCOPE if proven else None,
@@ -189,12 +197,20 @@ def lexicographic_levels(score, facts, primary):
             "lowerBoundSource": lower_source,
             "upperBound": upper,
             "upperBoundSource": upper_source,
+            "reviewedEvidence": certificates,
             "strictImprovement": {
                 **target, "requiredPrefix": dict(required_prefix),
                 "provedPrefix": dict(proven_prefix), "prefixProven": prefix_proven,
                 "ruledOut": proven,
             },
         }
+        if index == 2 and whole_equals_monthly:
+            records[objective]["derivedIdentity"] = {
+                "equals": OBJECTIVES[1],
+                "requiresProvenFullDelivery": demand,
+                "fixedCpWipEventsStartingAtOrAfterMonthEnd": 0,
+                "closureRequiresProvedMonthlyChangeovers": True,
+            }
         required_prefix[objective] = value
         if proven:
             proven_prefix[objective] = value
@@ -235,12 +251,21 @@ def attempt_index(sources):
     return by_digest
 
 
-def build_ledger(fixtures, archive, bounds, attempts):
+def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=()):
     snapshots = archive_snapshot(archive)
     audits = audit_snapshot(archive, fixtures, snapshots)
     domains = domain_inputs(fixtures, snapshots)
     primary_evidence = evidence_index(bounds)
     attempt_evidence = attempt_index(attempts)
+    manifests, rejected = read_manifests(reviewed_evidence)
+    certificates = defaultdict(list)
+    known_digests = {digest for digest, _ in domains}
+    for receipt in manifests:
+        label = receipt_label(receipt)
+        if label["inputSha256"] in known_digests and label["objective"] in OBJECTIVES:
+            certificates[label["inputSha256"]].append(receipt)
+        else:
+            rejected.append({**label, "status": "rejected", "reason": "input or objective is outside this ledger"})
     cases = []
     for (digest, _), domain in domains.items():
         facts, start = domain_facts(domain["data"])
@@ -251,13 +276,18 @@ def build_ledger(fixtures, archive, bounds, attempts):
                 f"archived schedule uses a borrow exception outside the proof domain in {name}")
         score = tuple(audit["score"][:3]) + tuple(value - start for value in audit["score"][3:])
         primary, evidence = primary_bounds(score[0], facts["rawDemandUpperBound"], primary_evidence[digest])
-        levels = lexicographic_levels(score, facts, primary)
+        identity = dict(inputSha256=digest, businessOptions=domain["businessOptions"],
+                        domainSha256=sha256_json((digest, domain["businessOptions"])))
+        levels = lexicographic_levels(score, facts, primary, domain=identity, receipts=certificates[digest])
+        top_level = levels[OBJECTIVES[0]]
+        if top_level["upperBound"] < primary["upperBound"]:
+            chosen = next(row for row in top_level["reviewedEvidence"] if row["status"] == "accepted")
+            primary = {"boundSource": top_level["upperBoundSource"], "upperBound": top_level["upperBound"],
+                       "manifestSha256": chosen["manifestSha256"], "certificate": chosen["certificate"]}
         cases.append({
             "canonicalCase": domain["aliases"][0],
             "scenarioAliases": domain["aliases"],
-            "inputSha256": digest,
-            "businessOptions": domain["businessOptions"],
-            "domainSha256": sha256_json((digest, domain["businessOptions"])),
+            **identity,
             **facts,
             "incumbent": {
                 "sourceScenario": incumbent.get("originScenario") or name,
@@ -277,7 +307,8 @@ def build_ledger(fixtures, archive, bounds, attempts):
             "allLevelsProven": all(item["status"] == "proven" for item in levels.values()),
         })
     return {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
+        "unmatchedReviewedEvidence": rejected,
         "referenceProofPlanCommit": PROOF_PLAN,
         "generatorRevision": subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
@@ -299,10 +330,12 @@ def main():
                         help="aggregate or per-case JSON from the independent primary bound tool")
     parser.add_argument("--attempt", action="append", type=Path, default=[],
                         help="optional solver metrics JSON or run directory for traceability")
+    parser.add_argument("--reviewed-evidence", action="append", type=Path, default=[],
+                        help="local manifest of independently reviewed and replayed global proof receipts")
     parser.add_argument("--out", type=Path, help="output aggregate ledger JSON")
     args = parser.parse_args()
     result = build_ledger(args.fixtures.resolve(strict=True), args.archive.resolve(strict=True),
-                          args.primary_bound, args.attempt)
+                          args.primary_bound, args.attempt, args.reviewed_evidence)
     text = json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

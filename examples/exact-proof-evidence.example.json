@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "certificates": [
+    {
+      "claim": {
+        "inputSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "domainSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "businessOptions": {
+          "borrowTwoWaferGrace": true
+        },
+        "scope": "complete-production-domain",
+        "objective": "completedWafers",
+        "direction": "maximize",
+        "prefix": {},
+        "incumbentValue": 95,
+        "method": "strict-infeasibility",
+        "target": {
+          "operator": ">=",
+          "value": 96
+        },
+        "clock": {
+          "kind": "reviewed-lossless-transformation",
+          "unit": "milliseconds-after-planning-start",
+          "quantumUs": 1
+        }
+      },
+      "codeCommit": "1111111111111111111111111111111111111111",
+      "model": {
+        "path": "synthetic/model.pb",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "coverageReview": {
+        "path": "synthetic/review.json",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+      },
+      "original": {
+        "result": {
+          "path": "synthetic/first-result.json",
+          "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+        },
+        "log": {
+          "path": "synthetic/first.log",
+          "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+        }
+      },
+      "independentReplay": {
+        "result": {
+          "path": "synthetic/replay-result.json",
+          "sha256": "6666666666666666666666666666666666666666666666666666666666666666"
+        },
+        "log": {
+          "path": "synthetic/replay.log",
+          "sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+        }
+      }
+    }
+  ]
+}
