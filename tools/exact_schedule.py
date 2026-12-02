@@ -63,7 +63,7 @@ def main():
     parser.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='explicit',
                         help='build all CP predecessor links or materialize them during full proof search')
     parser.add_argument('--cp-refinements', type=Path, help='read and update a CP predecessor refinement snapshot')
-    parser.add_argument('--bake-encoding', choices=('explicit', 'pooled'), default='explicit')
+    parser.add_argument('--bake-encoding', choices=('explicit', 'pooled', 'sorted'), default='explicit')
     parser.add_argument('--compact-cards', action='store_true',
                         help='reduce equivalent CP card models for a full primary or strict monthly-changeover solve')
     parser.add_argument('--solver-presolve', choices=('auto', 'on', 'off', 'light'), default='auto')
@@ -85,6 +85,8 @@ def main():
     parser.add_argument('--campaign-profile', help='optional recipe campaign profile')
     parser.add_argument('--strict-improve', choices=OBJECTIVES,
                         help='test a strict improvement at one ranking tier, holding earlier tiers equal')
+    parser.add_argument('--strict-reference', type=Path,
+                        help='verified target-defining schedule separate from the optional solver hint')
     parser.add_argument('--require-monthly-lot', action='append', default=[],
                         help='require this source Lot row key to finish before the month boundary')
     startup = parser.add_mutually_exclusive_group()
@@ -97,10 +99,12 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.wall_seconds) or args.wall_seconds <= 0 or args.workers < 1:
         parser.error('wall-seconds and workers must be positive')
-    if (args.mode in ('fixed-order', 'fixed-order-calendar', 'fixed-assignments', 'neighborhood')
-            or args.strict_improve) and not (
-            args.hint or args.generate_hint or args.generate_ga_hint or args.generate_campaign_hint):
+    has_hint = args.hint or args.generate_hint or args.generate_ga_hint or args.generate_campaign_hint
+    if (args.mode in ('fixed-order', 'fixed-order-calendar', 'fixed-assignments', 'neighborhood') and not has_hint
+            or args.strict_improve and not (has_hint or args.strict_reference)):
         parser.error('the selected restriction mode requires an incumbent source')
+    if args.strict_reference and not args.strict_improve:
+        parser.error('--strict-reference requires --strict-improve')
     if args.out.exists():
         parser.error('--out already exists')
     if args.progress_jsonl and args.progress_jsonl.exists():
@@ -122,6 +126,12 @@ def main():
     data = payload.get('input', payload)
     options = _read(args.options) if args.options else payload.get('options', {})
     loaded = monotonic()
+    strict_reference = None
+    if args.strict_reference:
+        reference_payload = _read(args.strict_reference)
+        strict_reference = reference_payload.get('schedule', reference_payload)
+        if not isinstance(strict_reference, dict):
+            parser.error('the strict reference file contains no solution')
     hint = None
     source = 'none'
     if args.hint:
@@ -191,7 +201,8 @@ def main():
                                save_refinements=save_refinements if args.cp_refinements else None,
                                solver_presolve={'auto': None, 'on': True, 'off': False, 'light': 'light'}[
                                    args.solver_presolve],
-                               bake_encoding=args.bake_encoding, compact_cards=args.compact_cards)
+                               bake_encoding=args.bake_encoding, compact_cards=args.compact_cards,
+                               strict_reference=strict_reference)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')

@@ -190,8 +190,8 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
         actual_code = source_identity()
         if any(actual_code[key] != settings['code'][key] for key in ('sourceSha256', 'python', 'ortools')):
             raise ValueError('Proof queue source files or runtime changed')
-        for item in ('input', 'options', 'hint'):
-            frozen = settings[item]
+        for item in ('input', 'options', 'hint', 'strict-reference'):
+            frozen = settings.get(item)
             if frozen and identity(Path(frozen['path'])) != frozen:
                 raise ValueError('Frozen proof artifact changed: ' + item)
         row = db.execute('SELECT path, split, outcome FROM nodes WHERE id = ?', (node,)).fetchone()
@@ -211,8 +211,8 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
                    '--cp-encoding', settings.get('cpEncoding', 'explicit'), '--record-model-digest',
                    '--bake-encoding', settings.get('bakeEncoding', 'explicit'),
                    '--solver-presolve', settings.get('solverPresolve', 'auto'), '--progress-jsonl', str(events)]
-        for item in ('options', 'hint'):
-            if settings[item]:
+        for item in ('options', 'hint', 'strict-reference'):
+            if settings.get(item):
                 command.extend(('--' + item, settings[item]['path']))
         if settings['objective']:
             command.extend(('--strict-improve', settings['objective']))
@@ -246,6 +246,7 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
             outcome = classify(result, path, settings)
             detail.update(resultSha256=digest(result_path), stages=result.get('stages'),
                           strictImprovement=result.get('strictImprovement'), actualQuantumUs=result.get('modelTimeQuantumUs'),
+                          sourceTimeQuantumUs=result.get('sourceTimeQuantumUs'),
                           inputSha256=result.get('inputSha256'), score=result.get('score'))
         detail['outcome'] = outcome or 'open'
         atomic_json(output / 'attempt.json', detail)
@@ -263,12 +264,13 @@ def main():
     creation.add_argument('--input', type=Path, required=True)
     creation.add_argument('--options', type=Path)
     creation.add_argument('--hint', type=Path)
+    creation.add_argument('--strict-reference', type=Path)
     creation.add_argument('--objective', choices=OBJECTIVES)
     creation.add_argument('--all-monthly', action='store_true')
     creation.add_argument('--time-quantum-us', type=int, required=True)
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
     creation.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='explicit')
-    creation.add_argument('--bake-encoding', choices=('explicit', 'pooled'), default='explicit')
+    creation.add_argument('--bake-encoding', choices=('explicit', 'pooled', 'sorted'), default='explicit')
     creation.add_argument('--compact-cards', action='store_true')
     creation.add_argument('--solver-presolve', choices=('auto', 'on', 'off', 'light'), default='auto')
     division = commands.add_parser('split')
@@ -284,8 +286,10 @@ def main():
     if queue == ROOT or ROOT in queue.parents:
         parser.error('the private proof queue must be outside the worktree')
     if args.action == 'init':
-        if not (args.all_monthly or args.objective) or (args.objective and not args.hint):
+        if not (args.all_monthly or args.objective) or (args.objective and not (args.hint or args.strict_reference)):
             parser.error('specify all-monthly or a strict objective with an incumbent')
+        if args.strict_reference and not args.objective:
+            parser.error('--strict-reference requires --objective')
         if args.time_quantum_us <= 0:
             parser.error('the fixed time quantum must be positive')
         if args.cp_encoding == 'lazy' and args.capacity_cuts != 'none':
@@ -298,6 +302,7 @@ def main():
                         bakeEncoding=args.bake_encoding,
                         compactCards=args.compact_cards,
                         solverPresolve=args.solver_presolve, code=source_identity())
+        settings['strict-reference'] = identity(args.strict_reference)
         queue.mkdir(parents=True)
     elif not (queue / 'queue.sqlite3').is_file():
         parser.error('the requested proof queue does not exist')

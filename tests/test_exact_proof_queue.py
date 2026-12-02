@@ -84,10 +84,19 @@ class TestProofQueue(unittest.TestCase):
                              cp_refinements=snapshots[-1], bake_encoding='pooled', solver_presolve='light')
         self.assertEqual(replay['rank'], reference['rank'])
         self.assertTrue(all(row['presolveMode'] == 'light' for row in replay['stages']))
+        sorted_bake = solve_exact(fixture, wall_seconds=8, all_monthly=True, hint=reference['schedule'],
+                                  cp_encoding='lazy', bake_encoding='sorted')
+        self.assertEqual(sorted_bake['rank'], reference['rank'])
+        self.assertGreater(sorted_bake['bakePools']['pooledOptions'], 0)
         challenge = solve_exact(fixture, wall_seconds=8, hint=refined['schedule'], all_monthly=True,
                                 strict_improve='monthlyChangeovers', cp_encoding='lazy')
         self.assertEqual(challenge['stages'][0]['status'], 'INFEASIBLE')
         self.assertIsNone(challenge['schedule'])
+        cold = solve_exact(fixture, wall_seconds=8, all_monthly=True,
+                           strict_reference=refined['schedule'], strict_improve='monthlyChangeovers',
+                           cp_encoding='lazy')
+        self.assertEqual(cold['strictImprovement'], challenge['strictImprovement'])
+        self.assertEqual(cold['hintedVariables'], 0)
         fixture['recipes'][0]['cards'].append('CARD-A-ALIAS')
         fixture['cardSetupMinutes']['CARD-A-ALIAS'] = fixture['cardSetupMinutes']['CARD-A']
         compact = solve_exact(fixture, wall_seconds=8, all_monthly=True, cp_encoding='lazy',

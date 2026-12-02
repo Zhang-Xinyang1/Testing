@@ -15,6 +15,7 @@ from borrow_rules import grace_evidence, observed_cp_task, observed_lots
 from changeovers import REFERENCE_MINUTES, temperature_code
 from exact_bake_pools import add_pooled_bake_resources
 from exact_bake_resources import add_bake_resources
+from exact_bake_sorted import add_sorted_bake_resources
 from exact_calendar import add_flexible_calendars
 from exact_capacity_cuts import add_cp_capacity_cuts
 from exact_card_dominance import build_card_dominance
@@ -189,7 +190,7 @@ def _operation_duration(lot, step, amount):
     raise ValueError('无效工序：' + step)
 
 
-def _time_domain(ctx, time_quantum_us=None, hint=None, cp_order_template=None):
+def _time_domain(ctx, time_quantum_us=None, hint=None, cp_order_template=None, score_endpoints=()):
     data = ctx['data']
     instants = [ctx['start'], ctx['monthEnd']]
     instants.extend(lot['ready'] for lot in ctx['lots'])
@@ -211,19 +212,21 @@ def _time_domain(ctx, time_quantum_us=None, hint=None, cp_order_template=None):
     durations.extend(card_durations)
     durations.extend(op[2] * MIN for lot in ctx['lots'] for op in lot['ops']
                      if op[0].startswith('CP'))
-    grid_instants = list(instants)
+    hint_instants = list(score_endpoints)
     if hint is not None:
         rows = [*hint.get('borrows', ()), *hint.get('pmRecords', ()),
                 *hint.get('cpTasks', ()), *hint.get('batches', ())]
         rows.extend(task for lot in hint['lots'] for task in lot['routeTasks'])
-        grid_instants.extend(row[field] for row in rows
+        hint_instants.extend(row[field] for row in rows
                              for field in ('blockStart', 'start', 'end', 'release', 'processStart')
                              if isinstance(row.get(field), (int, float)) and isfinite(row[field]))
     if cp_order_template:
-        grid_instants.extend(row['start'] for row in cp_order_template.values() if 'start' in row)
-    grid = TimeGrid(ctx['start'], grid_instants, durations + [
+        hint_instants.extend(row['start'] for row in cp_order_template.values() if 'start' in row)
+    grid = TimeGrid(ctx['start'], instants, durations + [
         _operation_duration(lot, step, amount)
         for lot in ctx['lots'] for step, _, amount in lot['ops']])
+    grid.constant_quantum = grid.quantum
+    grid.quantum = reduce(gcd, (_micros(value - grid.origin) for value in hint_instants), grid.quantum)
     if time_quantum_us is not None:
         if type(time_quantum_us) is not int or time_quantum_us <= 0:
             raise ValueError('指定时间刻度须为正整数微秒')
@@ -789,7 +792,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 neighborhood_fill_on_time=False, cp_order_template=None,
                 partition=(), capacity_cut_mode='none', record_model_digest=False, cp_encoding='explicit',
                 cp_refinements=(), save_refinements=None, solver_presolve=None, bake_encoding='explicit',
-                compact_cards=False):
+                compact_cards=False, strict_reference=None):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -798,8 +801,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     restricted = fixed or mode == 'neighborhood'
     if mode not in MODES or (restricted and hint is None):
         raise ValueError('无效求解模式，限制模式需要同一冻结输入的已验收排程')
-    if strict_improve is not None and (strict_improve not in OBJECTIVES or hint is None):
+    if strict_improve is not None and (strict_improve not in OBJECTIVES or (hint is None and strict_reference is None)):
         raise ValueError('严格改进检验需要已有排程及有效的目标层级')
+    if strict_reference is not None and strict_improve is None:
+        raise ValueError('严格改进基准须指定目标层级')
     if cp_order_template and not fixed_order:
         raise ValueError('CP 次序候选只适用于固定顺序模式')
     if partition and (mode != 'full' or not (all_monthly or strict_improve)):
@@ -814,7 +819,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('CP 前驱补边档案只适用于按需加载模型')
     if solver_presolve is not None and type(solver_presolve) is not bool and solver_presolve != 'light':
         raise ValueError('无效的求解器预处理选项')
-    if bake_encoding not in ('explicit', 'pooled') or (bake_encoding == 'pooled' and mode != 'full'):
+    if bake_encoding not in ('explicit', 'pooled', 'sorted') or (bake_encoding != 'explicit' and mode != 'full'):
         raise ValueError('同质炉腔池只适用于完整模型')
     if (neighborhood_window_hours is not None or group_neighborhood is not None
             or neighborhood_flexible_calendar or neighborhood_fill_on_time) and mode != 'neighborhood':
@@ -827,6 +832,9 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     fingerprint = input_fingerprint(data)
     if hint is not None and hint.get('changeovers', {}).get('inputSha256') != fingerprint:
         raise ValueError('热启动排程的冻结输入指纹不符')
+    if strict_reference is not None and strict_reference.get('changeovers', {}).get('inputSha256') != fingerprint:
+        raise ValueError('严格改进基准的冻结输入指纹不符')
+    challenge_rank = overall_objective(strict_reference if strict_reference is not None else hint) if strict_improve else None
     resource_hint = hint
     if cp_order_template:
         keys = {(task['lotKey'], task['opIndex']) for task in hint['cpTasks']}
@@ -854,7 +862,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if compact_cards:
         reduction = build_card_dominance(
             data, mode=mode, objective=strict_improve or OBJECTIVES[0], strict_improve=strict_improve,
-            fixed_wafers=overall_objective(hint)[0] if hint is not None else None, partition=partition)
+            fixed_wafers=challenge_rank[0] if challenge_rank is not None else None, partition=partition)
         cp_data = dict(data, recipes=[dict(row, cards=reduction.cards_by_recipe[row['recipe']])
                                       for row in data.get('recipes', ())])
         if cp_hint is not None:
@@ -862,7 +870,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                                            for task in cp_hint['cpTasks']])
         card_stats = dict(candidateModels=len({card for cards in reduction.cards_by_recipe.values() for card in cards}),
                           removedModels=len(reduction.removed_cards), sourceAnchors=len(reduction.anchors))
-    grid, horizon = _time_domain(ctx, time_quantum_us, hint, cp_order_template)
+    endpoints = (-challenge_rank[3], -challenge_rank[4]) if challenge_rank is not None else ()
+    grid, horizon = _time_domain(ctx, time_quantum_us, hint, cp_order_template, endpoints)
     model = _ScheduleModel(filter_hints=all_monthly)
     cp_movable, bake_movable, windows, group = None, None, None, None
     retimable, group_minimum = set(), 0
@@ -948,7 +957,11 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         _require_group_moves(model, cp, ctx['machines'], group, group_minimum)
     cp_seconds = monotonic() - started - case_seconds
     bake_stats = None
-    if bake_encoding == 'pooled':
+    if bake_encoding == 'sorted':
+        bake = add_sorted_bake_resources(model, bake_ops, ctx['chambers'], grid.at, grid.duration,
+                                         horizon, hint=hint, calendar_intervals=bake_intervals)
+        bake_stats = dict(poolSizes=bake.pool_sizes, comparators=bake.comparators, pooledOptions=bake.pool_options)
+    elif bake_encoding == 'pooled':
         bake = add_pooled_bake_resources(model, bake_ops, ctx['chambers'], grid.at, grid.duration,
                                          horizon, hint=hint, calendar_intervals=bake_intervals)
         bake_stats = dict(poolSizes=bake.pool_sizes, originalOptions=bake.original_options,
@@ -975,16 +988,16 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         score = overall_objective(hint)
         model.add_hint(finish, grid.at(-score[3]))
         model.add_hint(occupied, grid.at(-score[4]))
-        limits = _rank_targets(score, grid)
-        if strict_improve:
-            tier = OBJECTIVES.index(strict_improve)
-            assumed_prefix = dict(zip(OBJECTIVES, limits[:tier]))
-            for index, value in enumerate(limits[:tier]):
-                model.add(objectives[index] == value)
-            strict_target = limits[tier] + (1 if tier == 0 else -1)
-            model.add(objectives[tier] >= strict_target if tier == 0 else objectives[tier] <= strict_target)
-        elif mode != 'nominal-calendar' or not any(row.get('grace') for row in hint['borrows']):
-            _incumbent_floor(model, objectives, limits)
+        if not strict_improve and (mode != 'nominal-calendar' or not any(row.get('grace') for row in hint['borrows'])):
+            _incumbent_floor(model, objectives, _rank_targets(score, grid))
+    if strict_improve:
+        tier = OBJECTIVES.index(strict_improve)
+        limits = _rank_targets(challenge_rank, grid)
+        assumed_prefix = dict(zip(OBJECTIVES, limits[:tier]))
+        for index, value in enumerate(limits[:tier]):
+            model.add(objectives[index] == value)
+        strict_target = limits[tier] + (1 if tier == 0 else -1)
+        model.add(objectives[tier] >= strict_target if tier == 0 else objectives[tier] <= strict_target)
     solve_started = monotonic()
     hint_seconds = solve_started - started - modeling_seconds
     hinted = set(model.proto.solution_hint.vars)
@@ -996,6 +1009,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                       variableCount=len(model.proto.variables),
                       constraintCount=len(model.proto.constraints),
                       activeVariables=active_vars, hintedVariables=hint_vars,
+                      modelTimeQuantumUs=grid.quantum, sourceTimeQuantumUs=grid.constant_quantum,
                       capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
                       bakePools=bake_stats, cardDominance=card_stats))
     scope = {'full': 'all-production-decisions-with-preplaced-cancellation-status',
@@ -1047,6 +1061,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 actual_group_moves[' → '.join(move)] += 1
     return dict(schedule=schedule, stages=stages, rank=rank, mode=mode,
                 engine='OR-Tools CP-SAT ' + ortools_version, modelTimeQuantumUs=grid.quantum,
+                sourceTimeQuantumUs=grid.constant_quantum,
                 horizonTicks=horizon, wallBudget=wall_seconds, workers=workers, inputSha256=fingerprint,
                 variableCount=len(model.proto.variables), constraintCount=len(model.proto.constraints),
                 caseSeconds=case_seconds, cpModelSeconds=cp_seconds, bakeModelSeconds=bake_seconds,
