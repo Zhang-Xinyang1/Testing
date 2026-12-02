@@ -14,7 +14,7 @@ from ortools.sat.python import cp_model
 from borrow_rules import grace_evidence, observed_cp_task, observed_lots
 from changeovers import REFERENCE_MINUTES, temperature_code
 from exact_bake_pools import add_pooled_bake_resources
-from exact_bake_resources import add_bake_resources
+from exact_bake_resources import COOLDOWN, add_bake_resources
 from exact_bake_sorted import add_sorted_bake_resources
 from exact_calendar import AppointmentScope, add_flexible_calendars
 from exact_capacity_cuts import add_cp_capacity_cuts
@@ -22,6 +22,7 @@ from exact_card_dominance import build_card_dominance
 from exact_cp_resources import add_cp_resources
 from exact_group_neighborhood import directional_group_neighborhood
 from exact_lazy_cp import add_lazy_cp_resources
+from exact_lot_symmetry import add_lot_ordering, canonical_lot_hint, equivalent_lot_classes
 from exact_neighborhood import group_retiming_operations, neighborhood_operations, parse_neighborhood_selection
 from exact_partition import add_partition_constraints, cp_machine_domains, parse_branch
 from exact_route_bounds import derive_monthly_route_bounds
@@ -188,6 +189,21 @@ def _operation_duration(lot, step, amount):
     if step == 'QTIME1':
         return amount * MIN
     raise ValueError('无效工序：' + step)
+
+
+def _undominated_bake_ends(ctx, routes, grid):
+    # A batch's release plus cooldown can exceed the last lot only if its
+    # member route can finish before that cooldown ends.
+    result = []
+    for lot in ctx['lots']:
+        tail = 0
+        for op in reversed(routes.get(lot['key'], ())):
+            if tail >= COOLDOWN:
+                break
+            if op.step == 'BAKE':
+                result.append(op.end + grid.duration(COOLDOWN))
+            tail += _operation_duration(lot, op.step, op.minutes)
+    return result
 
 
 def _time_domain(ctx, time_quantum_us=None, hint=None, cp_order_template=None, score_endpoints=()):
@@ -834,7 +850,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 partition=(), capacity_cut_mode='none', record_model_digest=False, cp_encoding='explicit',
                 cp_refinements=(), save_refinements=None, solver_presolve=None, bake_encoding='explicit',
                 compact_cards=False, strict_reference=None, lazy_link_seconds=None,
-                resource_order_template=None, neighborhood_selection=None, primary_only=False):
+                resource_order_template=None, neighborhood_selection=None, primary_only=False, lot_symmetry=False):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -856,6 +872,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('资源模板须使用固定顺序或定向邻域的活动日历模式')
     if partition and (mode != 'full' or not (all_monthly or strict_improve)):
         raise ValueError('证明分支只适用于全量完工或严格改进的完整模型')
+    if lot_symmetry and (mode != 'full' or partition or required_monthly_lots or resource_order_template is not None):
+        raise ValueError('同类 Lot 次序只适用于没有指定 Lot 或身份分支的完整根模型')
     partition_choices = [parse_branch(branch) for branch in partition]
     if capacity_cut_mode not in ('none', 'processing', 'setup'):
         raise ValueError('无效的机群工作量约束选项')
@@ -919,6 +937,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if options.get('borrowTwoWaferGrace', data.get('borrowTwoWaferGrace', False)):
         options['borrowTwoWaferGrace'] = True
     _load_lots(ctx)
+    lot_classes = equivalent_lot_classes(ctx) if lot_symmetry else ()
+    if lot_classes:
+        hint = canonical_lot_hint(hint, lot_classes)
+        resource_hint = hint
     cp_data, cp_hint, card_stats = data, resource_hint, None
     if compact_cards:
         reduction = build_card_dominance(
@@ -971,6 +993,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         if route_bounds.infeasible_lots:
             model.add(False)
     routes, monthly = _route_operations(model, ctx, grid, horizon, windows, all_monthly)
+    symmetry_rows = add_lot_ordering(model, routes, lot_classes)
     for key in dict.fromkeys(required_monthly_lots):
         if key not in monthly:
             raise ValueError('指定 Lot 缺少可排的完整路线：' + key)
@@ -1049,7 +1072,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     finish = model.new_int_var(0, horizon, 'last_lot')
     occupied = model.new_int_var(0, horizon, 'occupied_through')
     model.add_max_equality(finish, [0, *(route[-1].end for route in routes.values())])
-    model.add_max_equality(occupied, [finish, *(op.end for op in cp_ops), *bake.resource_ends])
+    bake_end_candidates = _undominated_bake_ends(ctx, routes, grid)
+    model.add_max_equality(occupied, [finish, *bake_end_candidates])
     wafers = sum(lot['wafer'] * monthly[lot['key']] for lot in ctx['lots'] if lot['key'] in monthly)
     primary_upper = sum(lot['wafer'] for lot in ctx['lots'] if lot['key'] in routes
                         and routes[lot['key']][-1].end.proto.domain[0] < grid.at(ctx['monthEnd']))
@@ -1085,6 +1109,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                       constraintCount=len(model.proto.constraints),
                       activeVariables=active_vars, hintedVariables=hint_vars,
                       modelTimeQuantumUs=grid.quantum, sourceTimeQuantumUs=grid.constant_quantum,
+                      bakeOccupiedEndCandidates=len(bake_end_candidates),
+                      lotSymmetryGroups=len(lot_classes), lotOrderingRows=symmetry_rows,
                       capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
                       bakePools=bake_stats, cardDominance=card_stats))
     scope = {'full': 'all-production-decisions-with-preplaced-cancellation-status',
@@ -1112,6 +1138,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         scope += '-with-resource-order-template'
     if partition:
         scope += '-proof-partition'
+    if lot_symmetry:
+        scope += '-with-interchangeable-lot-order'
     if grid.quantum > 1:
         scope += '-on-%dus-grid' % grid.quantum
     solver, stages = _solution_stages(model, objectives, deadline, workers,
@@ -1168,9 +1196,13 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 allMonthly=all_monthly,
                 proofPartition=list(partition),
                 primaryOnly=primary_only,
+                lotSymmetry=lot_symmetry,
+                lotSymmetryGroups=len(lot_classes),
+                lotOrderingRows=symmetry_rows,
                 cpEncoding=cp_encoding,
                 bakeEncoding=bake_encoding,
                 bakePools=bake_stats,
+                bakeOccupiedEndCandidates=len(bake_end_candidates),
                 cardDominance=card_stats,
                 requestedSolverPresolve=solver_presolve,
                 lazyLinkRoundBudget=lazy_link_seconds,

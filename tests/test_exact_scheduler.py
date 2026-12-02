@@ -111,6 +111,30 @@ class ExactSchedulerTest(unittest.TestCase):
         self.assertEqual(tuple(solved['rank']), max(scores))
         self.assertEqual(sorted(len(batch['lots']) for batch in solved['schedule']['batches']), [1, 2])
 
+    def test_two_hour_route_tail_dominates_bake_occupation_end(self):
+        data = data_for({'A': [['BAKE', '210C24H', 24], ['CP1', 'R', 60]]}, [('A', 2, START)])
+        solved = self.run_case(data)
+        closed = parse_date(START) + 28 * HOUR
+        self.assertEqual(solved['rank'], (2, 0, 0, -closed, -closed))
+        self.assertEqual(solved['bakeOccupiedEndCandidates'], 0)
+        data['flows']['A'][1][2] = 40
+        solved = self.run_case(data)
+        self.assertEqual(solved['bakeOccupiedEndCandidates'], 1)
+        self.assertEqual(solved['rank'][4], -closed)
+        self.assertGreater(solved['rank'][3], solved['rank'][4])
+
+    def test_equal_release_lot_order_preserves_the_complete_root_optimum(self):
+        data = data_for({'A': [['CP1', 'R', 15], ['BAKE', '210C24H', 24]]},
+                        [('A', 2, START), ('A', 2, START)])
+        data['lots'][1][0] = 'A-2'
+        ordinary = self.run_case(data)
+        compact = solve_exact(data, wall_seconds=10, hint=ordinary['schedule'], lot_symmetry=True)
+        self.assertTrue(compact['optimal'])
+        self.assertEqual(compact['rank'], ordinary['rank'])
+        self.assertEqual((compact['lotSymmetryGroups'], compact['lotOrderingRows']), (1, 1))
+        tasks = sorted(compact['schedule']['cpTasks'], key=lambda task: task['lotKey'])
+        self.assertLessEqual(tasks[0]['blockStart'], tasks[1]['blockStart'])
+
     def test_strict_challenge_returns_infeasible_at_proven_optimum(self):
         data = data_for({'A': [['CP1', 'R', 15]]}, [('A', 2, START)])
         incumbent = self.run_case(data)['schedule']

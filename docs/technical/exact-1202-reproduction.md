@@ -32,6 +32,8 @@ CP-SAT 对大规模完整热启动先尝试在完整约束内验证固定提示�
 
 `--resource-order-template` 接受来自另一份相同批次和工艺输入的 CP 顺序、针卡指派、炉批和腔序。参数 `--hint` 仍须提供目标输入的已核验排程。`fixed-order-calendar` 在目标释放和生产日历下重新计时。`neighborhood --neighborhood-flexible-calendar` 按供体时刻与目标路线最早开工的冲突开放部分 CP 和 BAKE。模板试验记录目标输入指纹，也可导出劣于目标档案的诊断排程。冻结入口还逐字段核对源输入、业务选项并由目标验收器复算。
 
+冻结转移工具 `tools/exact_transfer.py --relabel-by-release` 可以按目标释放升序与供体路线实际首次占用升序配对，仅重新标记业务同类且无身份约束的工序轨迹。记录配对前后有释放冲突的批数及冲突小时数，再由目标模型及独立验收器计算实际排程。
+
 `--neighborhood-selection` 用 JSON 指定可动的 `cp`、`bake` 工序以及 `pmIds`、`borrowIds`。工序用 `lotKey` 和 `opIndex` 标识；空数组锁定该类资源。`allowBorrowGrace` 为 `false` 时，开放的借机只可在原普通预约窗口内移动。仍要提供同一输入的已核验提示及 `--mode neighborhood --neighborhood-flexible-calendar`。`--primary-only` 可在主目标结束后立即输出完整排程，五项评分随排程回算。
 
 证明队列 `tools/exact_proof_queue.py` 将同一完整模型拆为互补子问题。可按 Lot 是否月内完成、CP 工序是否在某毫秒前开始、CP 工序是否选择指定机台或机台集合划分。机台集合使用 `cp-machine-in` 和 `machines` JSON 数组。队列在 Git 工作树外保存分支、结果、输入与代码摘要、运行日志及峰值内存。超时、资源保护中止和 `UNKNOWN` 的叶节点保持开放。所有叶节点不可行以后，仍需独立复跑并审查模型范围和时基，才能录入全局证明台账。
@@ -56,6 +58,8 @@ python tools/exact_proof_queue.py --queue $proofDir status
 `--lazy-link-seconds` 给每轮按需前驱搜索分配上限，优先选择更多已链接的 CP 前驱。如果当轮未找到候选，剩余预算改做严格门槛的可行性检验。原严格改善条件继续执行。所有可行排程按真实业务目标回算，链接数的目标界不用于生产评分证明。
 
 `--compact-cards` 可用于完整完工片数模型，或固定完工片数之后的月内换线严格检验。配方集合、机台类型资格、换卡工时相同的针卡型号归为一组，已实装及固定在制的已知针卡型号保留。替换不会改变纯加工时刻，并只会缩短准备或减少计分换线。该模式仅求指定层，排程仍输出五项业务评分。
+
+`--lot-symmetry` 可用于完整根模型。对投料时刻、实际路线、资格、片数和其他业务属性相同，且没有身份绑定的 Lot，只按源行键顺序约束首个实际资源操作的准备开始或开炉时刻。标准入口可同步重贴提示排程的标签。该模式使用独立根队列，和指定 Lot 或按 Lot 身份划分的证明分支分别记录。
 
 `--all-monthly` 要求全部可计分 Lot 在严格月界前完工，并按路线后缀工时反推每道工序的最晚时刻。若独立复算确认达到了绝对可计分片数，主目标的可行值和上界相等。邻域的 `--neighborhood-flexible-calendar` 可放开生产允许移动的 PM 和借机，`--neighborhood-fill-on-time` 可在晚交 Lot 数不够时纳入月界前的候选 Lot。未发现可行表时，仍按实际模型和时基区分受限不可行与限时未知。
 

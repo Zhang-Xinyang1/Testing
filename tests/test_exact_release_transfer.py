@@ -61,6 +61,23 @@ class ReleaseComparisonTest(unittest.TestCase):
 
 @unittest.skipIf(ortools is None, 'Install requirements-exact.txt for offline solver tests')
 class ReleaseReplayTest(unittest.TestCase):
+    def test_align_two_interchangeable_routes_to_the_target_release_order(self):
+        from exact_scheduler import solve_exact
+
+        late = '2026-09-02 00:00:00'
+        donor_data = data_for({'A': [['CP1', 'R', 60]]}, [('A', 1, START), ('A', 1, late)], wip=[])
+        donor_data['lots'][1][0] = 'A-2'
+        target_data = deepcopy(donor_data)
+        target_data['lots'][0][4], target_data['lots'][1][4] = late, START
+        donor = solve_exact(donor_data, wall_seconds=5)['schedule']
+        target = solve_exact(target_data, wall_seconds=5)['schedule']
+        aligned, alignment = transfer._release_aligned_template(target_data, {}, donor)
+        self.assertEqual(alignment['before']['lots'], 1)
+        self.assertEqual(alignment['after']['lots'], 0)
+        candidate = solve_exact(target_data, wall_seconds=5, hint=target, mode='fixed-order-calendar',
+                                resource_order_template=aligned)
+        self.assertEqual(candidate['rank'][0], 2)
+
     def test_replay_diagnoses_fixed_order_loss_and_neighborhood_recovers_delivery(self):
         from diagnostics import inspect_run
         from exact_scheduler import solve_exact
@@ -106,7 +123,7 @@ class ReleaseReplayTest(unittest.TestCase):
 
             args = SimpleNamespace(fixtures=root, archive=archive, donor_case='single', target_case='nine',
                                    out=root / 'trial', seconds=5, core=None, dry_run=False, promote=True,
-                                   release_neighborhood_size=None, release_neighborhood_offset=0)
+                                   release_neighborhood_size=None, release_neighborhood_offset=0, relabel_by_release=False)
             target_reference = dict(incumbents['nine'])
             with (patch.object(transfer, 'work_root', side_effect=lambda _, name: sources[name]),
                   patch.object(transfer, 'verify_schedule', side_effect=audit),

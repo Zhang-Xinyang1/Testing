@@ -71,6 +71,29 @@ def _promote(archive, case, path, metrics_path, metrics):
         return consider(database, archive, case, path, provenance | audit)
 
 
+def _release_aligned_template(data, options, donor):
+    from exact_lot_symmetry import canonical_lot_hint, first_resource_time, template_release_classes
+    from exact_scheduler import _load_lots, _production_calendar
+    from input_rules import resolve_wip
+    from platforms import normalize_platforms
+    from scheduler import HOUR
+
+    prepared = normalize_platforms(data)
+    prepared['wip'] = resolve_wip(prepared)
+    ctx = _production_calendar(prepared, options)
+    _load_lots(ctx)
+    ready = {lot['key']: lot['ready'] for lot in ctx['lots']}
+    classes = template_release_classes(ctx)
+    aligned = canonical_lot_hint(donor, classes)
+
+    def conflicts(template):
+        delays = [ready[lot['key']] - start for lot in template['lots'] if lot['key'] in ready
+                  and (start := first_resource_time(lot)) is not None and start < ready[lot['key']]]
+        return {'lots': len(delays), 'totalHours': sum(delays) / HOUR}
+
+    return aligned, dict(equivalentGroups=len(classes), before=conflicts(donor), after=conflicts(aligned))
+
+
 def run(args):
     started = monotonic()
     left = work_root(args.fixtures, args.donor_case)
@@ -80,6 +103,9 @@ def run(args):
     require(left[1] != digest, 'Release transfer requires two distinct frozen input fingerprints')
     donor, donor_source = _archived_schedule(args.fixtures, args.archive, args.donor_case, left)
     target, target_source = _archived_schedule(args.fixtures, args.archive, args.target_case, right)
+    alignment = None
+    if args.relabel_by_release:
+        donor, alignment = _release_aligned_template(data, options, donor)
     neighborhood = None
     mode = 'fixed-order-calendar'
     search_options = {}
@@ -89,7 +115,8 @@ def run(args):
         search_options = dict(neighborhood_flexible_calendar=True, neighborhood_size=neighborhood['size'],
                               neighborhood_offset=neighborhood['offset'])
     transfer = dict(donor=donor_source, target=target_source, releases=order.report(),
-                    mode=mode, fixedResourceOrder=neighborhood is None, releaseNeighborhood=neighborhood)
+                    mode=mode, fixedResourceOrder=neighborhood is None, releaseNeighborhood=neighborhood,
+                    releaseAlignment=alignment)
     if args.dry_run:
         print(json.dumps(transfer, ensure_ascii=False, indent=2))
         return 0
@@ -177,6 +204,8 @@ def main(argv=None):
     parser.add_argument('--out', type=Path, required=True, help='new results directory outside Git')
     parser.add_argument('--seconds', type=float, required=True, help='wall-clock budget passed to the exact solver')
     parser.add_argument('--core', type=int)
+    parser.add_argument('--relabel-by-release', action='store_true',
+                        help='match interchangeable donor routes to the target Lot release order')
     parser.add_argument('--release-neighborhood-size', type=int,
                         help='allow changes to donor CP and BAKE order around release-affected lots')
     parser.add_argument('--release-neighborhood-offset', type=int, default=0,

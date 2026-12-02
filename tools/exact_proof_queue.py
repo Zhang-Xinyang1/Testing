@@ -98,6 +98,9 @@ def split(db, node, decision):
     validate_decision(decision)
     with db:
         db.execute('BEGIN IMMEDIATE')
+        settings = decode(db.execute('SELECT value FROM settings').fetchone()[0])
+        if settings.get('lotSymmetry'):
+            raise ValueError('A lot symmetry root cannot be split by a Lot identity; start a separate queue')
         row = db.execute('SELECT path, split, outcome FROM nodes WHERE id = ?', (node,)).fetchone()
         if row is None or row[1] is not None or row[2] is not None:
             raise ValueError('Only a pending leaf can be split')
@@ -166,6 +169,7 @@ def classify(result, path, settings):
             or result.get('cpEncoding', 'explicit') != settings.get('cpEncoding', 'explicit')
             or result.get('bakeEncoding', 'explicit') != settings.get('bakeEncoding', 'explicit')
             or bool(result.get('cardDominance')) != settings.get('compactCards', False)
+            or result.get('lotSymmetry', False) != settings.get('lotSymmetry', False)
             or result.get('lazyLinkRoundBudget') != settings.get('lazyLinkSeconds')):
         return None
     challenge = result.get('strictImprovement')
@@ -221,6 +225,8 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
             command.append('--all-monthly')
         if settings.get('compactCards'):
             command.append('--compact-cards')
+        if settings.get('lotSymmetry'):
+            command.append('--lot-symmetry')
         if settings.get('lazyLinkSeconds') is not None:
             command.extend(('--lazy-link-seconds', str(settings['lazyLinkSeconds'])))
         detail = dict(node=node, command=command, wallBudgetSeconds=wall_seconds, maxPrivateGiB=private_gib,
@@ -275,6 +281,7 @@ def main():
     creation.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='explicit')
     creation.add_argument('--bake-encoding', choices=('explicit', 'pooled', 'sorted'), default='explicit')
     creation.add_argument('--compact-cards', action='store_true')
+    creation.add_argument('--lot-symmetry', action='store_true')
     creation.add_argument('--solver-presolve', choices=('auto', 'on', 'off', 'light'), default='auto')
     creation.add_argument('--lazy-link-seconds', type=float)
     division = commands.add_parser('split')
@@ -308,6 +315,7 @@ def main():
                         capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding,
                         bakeEncoding=args.bake_encoding,
                         compactCards=args.compact_cards,
+                        lotSymmetry=args.lot_symmetry,
                         lazyLinkSeconds=args.lazy_link_seconds,
                         solverPresolve=args.solver_presolve, code=source_identity())
         settings['strict-reference'] = identity(args.strict_reference)

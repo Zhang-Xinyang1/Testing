@@ -88,7 +88,7 @@ def add_lot_ordering(model, routes, classes):
     return count
 
 
-def _first_resource_time(lot):
+def first_resource_time(lot):
     for task in lot.get('routeTasks', ()):
         if _is_resource(task['step']):
             return task.get('blockStart', task['start']) if task['step'].startswith('CP') else task['start']
@@ -134,7 +134,7 @@ def canonical_lot_hint(hint, classes):
     lots = {lot['key']: lot for lot in hint['lots']}
     aliases = {}
     for keys in classes:
-        times = {key: _first_resource_time(lots[key]) if key in lots else None for key in keys}
+        times = {key: first_resource_time(lots[key]) if key in lots else None for key in keys}
         if any(time is None or not isfinite(time) for time in times.values()):
             continue
         for origin, destination in zip(sorted(keys, key=lambda key: (times[key], key)), keys):

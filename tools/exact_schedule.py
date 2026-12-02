@@ -68,6 +68,8 @@ def main():
     parser.add_argument('--bake-encoding', choices=('explicit', 'pooled', 'sorted'), default='explicit')
     parser.add_argument('--compact-cards', action='store_true',
                         help='reduce equivalent CP card models for a full primary or strict monthly-changeover solve')
+    parser.add_argument('--lot-symmetry', action='store_true',
+                        help='order the first resource start for same-release interchangeable Lots in a full root')
     parser.add_argument('--solver-presolve', choices=('auto', 'on', 'off', 'light'), default='auto')
     parser.add_argument('--cp-order-template', type=Path,
                         help='optional JSON rows of lotKey, opIndex and proposed machine, card or order marker')
@@ -222,7 +224,7 @@ def main():
                                bake_encoding=args.bake_encoding, compact_cards=args.compact_cards,
                                strict_reference=strict_reference, lazy_link_seconds=args.lazy_link_seconds,
                                resource_order_template=resource_template, neighborhood_selection=neighborhood_selection,
-                               primary_only=args.primary_only)
+                               primary_only=args.primary_only, lot_symmetry=args.lot_symmetry)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')
