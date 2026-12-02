@@ -72,6 +72,18 @@ class ProfileDeviceMilpTests(unittest.TestCase):
         self.assertEqual(rebuilt['matrixSha256'], report['matrixSha256'])
         self.assertNotIn('profileExcluded', rebuilt)
 
+    def test_typed_card_lower_bound_uses_only_work_beyond_the_device_component(self):
+        data = data_for([('L1', 'R1', 'CP-A', 100)], fixed=[(0, 'R0', BEFORE, AFTER, False)])
+        data['pm'] = [dict(eqp='M0', early='2026-09-01', due='2026-09-01', over='2026-09-01',
+                           hours=18.25, start='2026-09-01T05:45:00+08:00')]
+        matrix, report = build_profile_device_matrix(data, threshold=1, regions=REGIONS, selector=selector(data, 1),
+                                                      typed_card_cover=True)
+        self.assertEqual(report['typedCardMountLowerMs'], {'CP-A': 120*MIN})
+        self.assertEqual(report['residualCardVariables'], 1)
+        self.assertTrue(matrix.verify([[0, 1], [1, 1]])['integerFeasibleInRelaxation'])
+        with self.assertRaisesRegex(ValueError, 'device-month-capacity'):
+            matrix.verify([[0, 1], [1, 1], [2, 1]])
+
 
 if __name__ == '__main__':
     unittest.main()

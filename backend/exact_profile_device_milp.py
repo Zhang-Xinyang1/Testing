@@ -7,7 +7,9 @@ from time import monotonic
 
 from borrow_rules import nominal_window
 from exact_changeover_bound import _free_spans, _indices, _machine_masks, _machines
+from exact_profile_anchor_certificate import _card_components
 from exact_saturated_shared_capacity import RECIPE_PREP, _digest, _fix_joint_profile, _prepare
+from exact_typed_card_cover import minimum_card_mount
 from exact_type_flowshop import saturated_flowshop_bounds
 from exact_upper_bound import _calendar
 from input_rules import flow_product, resolve_wip, row_key
@@ -225,7 +227,35 @@ def _add_johnson(matrix, prepared, source, owners):
     return dict(johnsonCohorts=len(bounds), largestJohnsonSpanMs=max((item.minimum_span for item in bounds), default=0))
 
 
-def build_profile_device_matrix(data, *, threshold, regions, selector, johnson=False, window_days=0):
+def _add_typed_card_cover(matrix, data, prepared, leaf, machine_load, card_load):
+    names = prepared.record['typeOrder']
+    _, _, (requirements, costs) = _card_components(data, names, typed=True)
+    quantum = gcd(*costs.values()) or 1
+    lower = {}
+    added = 0
+    for kind, name in enumerate(names):
+        selected = {recipe for recipe, mask in leaf.items() if mask & (1 << kind)}
+        lower[name] = minimum_card_mount(requirements[kind], costs, selected)
+        if not lower[name]:
+            continue
+        terms = []
+        for machine, device in enumerate(prepared.machine_types):
+            if device != kind or machine not in machine_load:
+                continue
+            terms.extend(card_load[machine])
+            if cap := prepared.capacities[machine]//quantum:
+                extra = matrix.variable(cap, f'extra_card{added}')
+                added += 1
+                terms.append((extra, quantum))
+                machine_load[machine].append((extra, quantum))
+        # Actual type mounting can exceed the per-device component terms. Represent
+        # only that residual, so all mounting uses physical capacity exactly once.
+        matrix.add(terms, 'type-card-lower-bound', lower=lower[name])
+    return dict(typedCardMountLowerMs=lower, residualCardVariables=added)
+
+
+def build_profile_device_matrix(data, *, threshold, regions, selector, johnson=False, window_days=0,
+                                typed_card_cover=False):
     """Return the same integer sparse matrix for both floating-point backends."""
     if type(window_days) is not int or window_days < 0:
         raise ValueError('Window length must be a nonnegative integer number of days')
@@ -281,6 +311,7 @@ def build_profile_device_matrix(data, *, threshold, regions, selector, johnson=F
     if new != threshold:
         raise ValueError('The selected joint profile no longer exhausts the proved type count')
     card_columns = 0
+    card_load = defaultdict(list)
     for machine, duration, members in prepared.mounts:
         picks = [active[recipe, machine] for recipe in members if (recipe, machine) in active]
         if not picks:
@@ -293,6 +324,9 @@ def build_profile_device_matrix(data, *, threshold, regions, selector, johnson=F
                 matrix.add(((variable, 1), (observed, -1)), 'mount-component-activation', upper=0)
             matrix.add([(observed, 1)]+[(variable, -1) for variable in picks], 'mount-component-exact', upper=0)
         machine_load[machine].append((observed, duration))
+        card_load[machine].append((observed, duration))
+    typed_card = (_add_typed_card_cover(matrix, data, prepared, leaf, machine_load, card_load)
+                  if typed_card_cover else {})
     anchor_count = 0
     for machine, recipe, duration in prepared.anchor_idle:
         if (recipe, machine) in active:
@@ -322,14 +356,16 @@ def build_profile_device_matrix(data, *, threshold, regions, selector, johnson=F
                                                      'fixedJointProfileIndex', 'requiredMonthlyWafers')}
     metadata.update(method=METHOD, demandGroups=len(demands), assignedOperations=sum(row.quantity for row in demands),
                     assignmentVariables=len(process), activeDeviceTerms=len(active), anchorIdleTerms=anchor_count,
-                    johnson=johnson, windowDays=window_days, calendarWindows=window_count, **span, **matrix.summary())
+                    johnson=johnson, windowDays=window_days, calendarWindows=window_count,
+                    typedCardCover=typed_card_cover, **typed_card, **span, **matrix.summary())
     return matrix, metadata
 
 
 def _rebuild_reported_matrix(data, report):
     matrix, metadata = build_profile_device_matrix(data, threshold=report['threshold'], regions=report['regions'],
                                                    selector=report['fixedJointProfile'], johnson=report['johnson'],
-                                                   window_days=report['windowDays'])
+                                                   window_days=report['windowDays'],
+                                                   typed_card_cover=report.get('typedCardCover', False))
     if any(report.get(key) != metadata[key] for key in ('inputSha256', 'jointTableSha256', 'matrixSha256')):
         raise ValueError('MILP report was built on a different source matrix')
     return matrix, metadata
@@ -341,12 +377,13 @@ def replay_profile_device_witness(data, report):
 
 
 def solve_profile_device_milp(data, *, threshold, regions, selector, engine, wall_seconds=60, johnson=False,
-                              window_days=0, build_only=False, progress=None):
+                              window_days=0, typed_card_cover=False, build_only=False, progress=None):
     if engine not in ENGINES or not isfinite(wall_seconds) or wall_seconds <= 0:
         raise ValueError('Choose SCIP or CBC and a finite positive total wall budget')
     started = monotonic()
     matrix, metadata = build_profile_device_matrix(data, threshold=threshold, regions=regions, selector=selector,
-                                                   johnson=johnson, window_days=window_days)
+                                                   johnson=johnson, window_days=window_days,
+                                                   typed_card_cover=typed_card_cover)
     result = metadata | dict(engine=engine, wallBudgetSeconds=wall_seconds, matrixBuildSeconds=monotonic()-started,
                              status='MATRIX_BUILT', decisionScope='necessary-relaxation-within-fixed-profile')
     if progress:

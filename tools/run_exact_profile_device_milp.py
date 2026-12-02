@@ -26,6 +26,7 @@ def main():
     parser.add_argument('--wall-seconds', type=float, default=60)
     parser.add_argument('--window-days', type=int, default=0)
     parser.add_argument('--johnson', action='store_true')
+    parser.add_argument('--typed-card-cover', action='store_true')
     parser.add_argument('--build-only', action='store_true', help='build and hash the sparse matrix without OR-Tools')
     parser.add_argument('--memory-mib', type=int, default=420)
     parser.add_argument('--min-free-mib', type=int, default=3968)
@@ -36,7 +37,7 @@ def main():
         parser.error('Save source-specific matrices and integer witnesses outside Git worktrees')
     if args.selector and len(args.region or ()) != 2:
         parser.error('Provide two --region flags matching the original profile cover')
-    if not args.selector and (args.region or args.window_days or args.johnson):
+    if not args.selector and (args.region or args.window_days or args.johnson or args.typed_card_cover):
         parser.error('A replay uses the original matrix settings')
     if not 1 <= args.memory_mib <= 420 or args.min_free_mib < 3800:
         parser.error('Choose a hard limit up to 420 MiB and at least 3,800 MiB free physical memory')
@@ -109,6 +110,7 @@ def main():
         else:
             result = solve_profile_device_milp(data, threshold=selector['threshold'], regions=regions, selector=selector,
                                                engine=args.engine, window_days=args.window_days, johnson=args.johnson,
+                                               typed_card_cover=args.typed_card_cover,
                                                wall_seconds=args.wall_seconds, build_only=args.build_only, progress=progress)
     except MemoryError:
         if job is not None and progress_record:
