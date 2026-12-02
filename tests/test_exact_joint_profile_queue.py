@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 
 from exact_joint_profile_queue import load_pinned_input, partition_plan
 from exact_joint_profile_identity import joint_profile_identity, require_joint_profile
+from run_exact_joint_profile_sweep import profile_order
 
 
 class JointProfileQueueTests(unittest.TestCase):
@@ -44,3 +45,10 @@ class JointProfileQueueTests(unittest.TestCase):
             data, options = load_pinned_input(settings)
         self.assertEqual(data['meta'], source['meta'])
         self.assertEqual(options, {'seed': 7})
+
+    def test_sweep_prioritizes_tighter_profiles_without_dropping_any(self):
+        profiles = {f'node/{index}': joint_profile_identity(self.cover, row)
+                    for index, row in enumerate(self.cover['jointTypeMasks'])}
+        capacity = dict(regionalUpperMs=[10, 20], profiles=[dict(masks=[1, 2], regionLoadMs=[5, 15]),
+                                                          dict(masks=[3, 2], regionLoadMs=[9, 17])])
+        self.assertEqual(profile_order(profiles, capacity), ['node/1', 'node/2', 'node/0'])
