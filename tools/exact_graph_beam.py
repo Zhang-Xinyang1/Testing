@@ -42,7 +42,7 @@ class State:
 
 
 class Probe:
-    def __init__(self, data, hint, window, spread_late=False):
+    def __init__(self, data, hint, window, spread_late=False, prefer_upstream=False):
         context = dict(hint, data=data)
         frozen, anchors, wip = _wip_protection(context)
         if wip['unsupported']:
@@ -63,6 +63,7 @@ class Probe:
                     self.decision[op] = (key, i)
         self.window = window
         self.spread_late = spread_late
+        self.prefer_upstream = prefer_upstream
         self.stats = Counter()
         self.depth = Counter()
         self.mark = set()
@@ -119,7 +120,11 @@ class Probe:
                 if op in cp:
                     ready = witness.end[route[i - 1]] if i else self.graph.release[op]
                     waiting.append((witness.begin[op] - ready, op))
-            options.extend(op for _, op in sorted(waiting, reverse=True)[:2])
+            by_wait = [op for _, op in sorted(waiting, reverse=True)[:2]]
+            if self.prefer_upstream:
+                options = [*by_wait, *options]
+            else:
+                options.extend(by_wait)
             for op in cp[-2:]:
                 chain = state.chains[state.assigned[op]]
                 index = chain.index(op)
@@ -266,7 +271,10 @@ class Probe:
                         del bucket[2:]
                         incoming[signature] = bucket
                         if len(incoming) > width * 3:
-                            weakest = min(incoming, key=lambda key: incoming[key][0].priority)
+                            counts = Counter(len(key) for key in incoming)
+                            weakest = min(incoming, key=lambda key: (
+                                self.spread_late and counts[len(key)] == 1,
+                                incoming[key][0].priority))
                             del incoming[weakest]
                         if score[0] == self.target:
                             self.stats['allMonthGraph'] += 1
@@ -381,6 +389,8 @@ def main():
     parser.add_argument('--placements', type=int, default=260)
     parser.add_argument('--spread-late', action='store_true',
                         help='try several late lots and reserve states with different late counts')
+    parser.add_argument('--prefer-upstream', action='store_true',
+                        help='try the largest route waits before the terminal CP operation')
     parser.add_argument('--minimum-replay-mib', type=float, default=700)
     parser.add_argument('--memory-wait-seconds', type=float, default=90)
     args = parser.parse_args()
@@ -403,14 +413,15 @@ def main():
     case_out.mkdir(parents=True)
     version = current_version()
     data, options, reference, hint, hint_audit, hint_sha, audit_schedule = _source(args)
-    probe = Probe(data, hint, args.seconds, args.spread_late)
+    probe = Probe(data, hint, args.seconds, args.spread_late, args.prefer_upstream)
     control, best, due, beam = probe.search(args.width, args.placements, args.rounds)
     summary = dict(version=version, inputSha256=reference['inputSha256'],
                    sourceScheduleSha256=hint_sha, sourceScore=hint_audit['score'],
                    probeSha256=file_sha256(Path(__file__)), threshold=probe.target,
                    stats=dict(probe.stats), layers=dict(probe.depth), scope='fixed BAKE and active calendars',
                    parameters=dict(core=args.core, seconds=args.seconds, rounds=args.rounds,
-                                   width=args.width, placements=args.placements, spreadLate=args.spread_late),
+                                   width=args.width, placements=args.placements, spreadLate=args.spread_late,
+                                   preferUpstream=args.prefer_upstream),
                    originalGraphScore=control.score, archiveSignature=hint_audit['businessSignature'],
                    bestGraphScore=best.score, bestLatenessGraphScore=due.score,
                    latestGraphLatenessMinutes=[delay/MIN for _, delay in due.lateness],
