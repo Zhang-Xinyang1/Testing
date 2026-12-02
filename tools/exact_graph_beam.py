@@ -44,7 +44,7 @@ class State:
 
 class Probe:
     def __init__(self, data, hint, window, spread_late=False, prefer_upstream=False,
-                 reduce_changeovers=False):
+                 reduce_changeovers=False, protect_closing_slack=False):
         context = dict(hint, data=data)
         frozen, anchors, wip = _wip_protection(context)
         if wip['unsupported']:
@@ -67,6 +67,7 @@ class Probe:
         self.spread_late = spread_late
         self.prefer_upstream = prefer_upstream
         self.reduce_changeovers = reduce_changeovers
+        self.protect_closing_slack = protect_closing_slack
         self.stats = Counter()
         self.depth = Counter()
         self.mark = set()
@@ -204,6 +205,8 @@ class Probe:
         lot, route_position = self.decision[operation]
         route = self.routes[lot]
         ready = state.witness.end[route[route_position - 1]] if route_position else graph.release[operation]
+        downstream = state.witness.end[route[-1]] - state.witness.end[operation]
+        wanted_end = graph.cutoff - downstream - 1
         graph.chains[old_machine].pop(old_position)
         removal = (graph.insertion_cost(graph.chains[old_machine], old_position, operation, old_machine)
                    if self.reduce_changeovers else 0)
@@ -245,6 +248,16 @@ class Probe:
                         adds = graph.insertion_cost(chain, pos, operation, index)
                         continuing = matching or before == state_to
                         priority = adds - removal, not continuing, *priority
+                    if self.protect_closing_slack:
+                        closing_risk = 0
+                        if right is not None:
+                            right_lot, _ = self.decision[right]
+                            prior_prep = state.witness.prep[right]
+                            next_prep = graph.setup(state_to, graph.operations[right].state)
+                            prep_delta = next_prep[1] + next_prep[2] - prior_prep[2] - prior_prep[3]
+                            slack = max(0, graph.cutoff - state.witness.end[self.routes[right_lot][-1]] - 1)
+                            closing_risk = max(0, delta + prep_delta - slack)
+                        priority = (max(0, end - wanted_end), closing_risk, abs(wanted_end - end), *priority)
                     candidates.append((priority, index, pos, card))
         candidates.sort()
         if cap is not None:
@@ -444,6 +457,8 @@ def main():
                         help='try the largest route waits before the terminal CP operation')
     parser.add_argument('--reduce-changeovers', action='store_true',
                         help='search production state boundaries after achieving full monthly delivery')
+    parser.add_argument('--protect-closing-slack', action='store_true',
+                        help='rank insertions by the target deadline and successor delivery slack')
     parser.add_argument('--minimum-replay-mib', type=float, default=700)
     parser.add_argument('--memory-wait-seconds', type=float, default=90)
     args = parser.parse_args()
@@ -467,7 +482,7 @@ def main():
     version = current_version()
     data, options, reference, hint, hint_audit, hint_sha, audit_schedule = _source(args)
     probe = Probe(data, hint, args.seconds, args.spread_late, args.prefer_upstream,
-                  args.reduce_changeovers)
+                  args.reduce_changeovers, args.protect_closing_slack)
     control, best, due, beam = probe.search(args.width, args.placements, args.rounds)
     summary = dict(version=version, inputSha256=reference['inputSha256'],
                    sourceScheduleSha256=hint_sha, sourceScore=hint_audit['score'],
@@ -475,7 +490,8 @@ def main():
                    stats=dict(probe.stats), layers=dict(probe.depth), scope='fixed BAKE and active calendars',
                    parameters=dict(core=args.core, seconds=args.seconds, rounds=args.rounds,
                                    width=args.width, placements=args.placements, spreadLate=args.spread_late,
-                                   preferUpstream=args.prefer_upstream, reduceChangeovers=args.reduce_changeovers),
+                                   preferUpstream=args.prefer_upstream, reduceChangeovers=args.reduce_changeovers,
+                                   protectClosingSlack=args.protect_closing_slack),
                    originalGraphScore=control.score, archiveSignature=hint_audit['businessSignature'],
                    bestGraphScore=best.score, bestLatenessGraphScore=due.score,
                    latestGraphLatenessMinutes=[delay/MIN for _, delay in due.lateness],
