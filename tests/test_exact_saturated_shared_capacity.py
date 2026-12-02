@@ -3,7 +3,9 @@
 import unittest
 
 from test_exact_changeover_bound import AFTER, BEFORE, data_for
-from exact_saturated_shared_capacity import _prepare, replay_saturated_assignment, saturated_shared_capacity
+from exact_saturated_shared_capacity import (PROFILE_SCOPE, _prepare, replay_saturated_assignment,
+                                              saturated_joint_profile_selectors, saturated_shared_capacity,
+                                              verify_saturated_joint_selection)
 from scheduler import MIN
 
 
@@ -86,6 +88,23 @@ class ExactSaturatedSharedCapacityTests(unittest.TestCase):
         self.assertEqual(prepared.anchor_idle, ((0, 'R1', 295 * MIN),))
         witness = prepared.record | {'relaxedAssignment': [{'M0': 1}, {'M0': 1}]}
         self.assertEqual(replay_saturated_assignment(data, witness)['deviceLoadMs'], {'M0': 535 * MIN})
+
+    def test_fixed_selector_must_match_one_exact_row_and_is_scoped(self):
+        data = fixture(2)
+        listing = saturated_joint_profile_selectors(data, threshold=2, regions=REGIONS)
+        selector, = listing['profiles']
+        self.assertEqual(selector['typeMasks'], [1, 1])
+        args = dict(threshold=2, regions=REGIONS)
+        found = verify_saturated_joint_selection(data, selector=selector, **args)
+        self.assertEqual(found['scope'], PROFILE_SCOPE)
+        self.assertEqual(found['jointTableSha256'], listing['jointTableSha256'])
+        self.assertEqual(found['fixedJointProfileIndex'], 1)
+        self.assertNotIn('monthlyChangeoversLowerBound', found)
+        for changed in (listing['profiles'], selector | {'typeMasks': [True, 1]},
+                        selector | {'recipeOrder': list(reversed(selector['recipeOrder']))},
+                        selector | {'profileSha256': '0'*64}):
+            with self.assertRaises(ValueError):
+                verify_saturated_joint_selection(data, selector=changed, **args)
 
 
 if __name__ == '__main__':

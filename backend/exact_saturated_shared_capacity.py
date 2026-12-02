@@ -1,14 +1,16 @@
 """Integer shared-device capacity relaxation at a proved type-introduction threshold."""
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
+from json import dumps
 from math import ceil, floor, isfinite
 from time import monotonic
 
 from borrow_rules import nominal_window
 from changeovers import REFERENCE_MINUTES
 from exact_changeover_bound import _indices, _machine_masks, _machines, _merged, _required_work
+from exact_joint_profile_identity import joint_profile_identity, require_joint_profile
 from exact_upper_bound import _calendar
 from exact_weighted_changeover_bound import _capacities, _carry, _components, weighted_changeover_certificate
 from exact_weighted_type_cover import pareto_type_cover
@@ -19,6 +21,7 @@ from scheduler import DAY, HOUR, MIN, calendar_snapshot, input_fingerprint, loca
 
 METHOD = 'saturated-cp-shared-device-capacity'
 SCOPE = 'complete-production-domain-at-full-monthly-delivery'
+PROFILE_SCOPE = SCOPE + '-under-a-fixed-joint-type-profile'
 RECIPE_PREP = int(REFERENCE_MINUTES * MIN)
 
 
@@ -185,6 +188,43 @@ def _prepare(data, threshold, regions, card_prep, use_joint_profiles=False, use_
                      joint_masks, idle)
 
 
+def _digest(obj):
+    return sha256(dumps(obj, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
+def _joint_cover(prepared):
+    return dict(inputSha256=prepared.record['inputSha256'], through=prepared.record['threshold'],
+                typeOrder=prepared.record['typeOrder'], jointRecipeOrder=sorted(prepared.supported),
+                jointTypeMasks=[list(row) for row in prepared.joint_masks], jointStatus='COMPLETE')
+
+
+def _joint_selectors(prepared):
+    cover = _joint_cover(prepared)
+    context = {key: prepared.record[key] for key in ('inputSha256', 'threshold', 'regions')}
+    return context | {'jointTableSha256': _digest(cover), 'profiles': [
+        joint_profile_identity(cover, masks) for masks in prepared.joint_masks]}
+
+
+def saturated_joint_profile_selectors(data, *, threshold, regions):
+    """Return ordered selectors for separate low-memory calls to saturated_shared_capacity."""
+    return _joint_selectors(_prepare(data, threshold, regions, False, use_joint_profiles=True))
+
+
+def _fix_joint_profile(prepared, selector):
+    cover = _joint_cover(prepared)
+    masks = require_joint_profile(cover, selector)
+    index = cover['jointTypeMasks'].index(masks)
+    return replace(prepared, joint_masks=(tuple(masks),), record=prepared.record | {
+        'scope': PROFILE_SCOPE, 'fixedJointProfile': joint_profile_identity(cover, masks),
+        'fixedJointProfileIndex': index+1, 'jointTableSha256': _digest(cover), 'enforcedJointProfileCount': 1})
+
+
+def verify_saturated_joint_selection(data, *, threshold, regions, selector):
+    """Verify one selector against the source without loading the native solver."""
+    prepared = _prepare(data, threshold, regions, False, use_joint_profiles=True)
+    return _fix_joint_profile(prepared, selector).record
+
+
 def _build(prepared, cp_model):
     model = cp_model.CpModel()
     rows = []
@@ -303,13 +343,16 @@ def replay_saturated_assignment(data, report):
     """Rebuild the original capacities and check the integer allocation in Python."""
     prepared = _prepare(data, report['threshold'], report['regions'], report['cardPrep'],
                         report.get('jointProfiles', False), report.get('anchorIdle', False))
+    if 'fixedJointProfile' in report:
+        prepared = _fix_joint_profile(prepared, report['fixedJointProfile'])
     if prepared.record['inputSha256'] != report['inputSha256']:
         raise ValueError('Assignment refers to a different input')
     return _check(prepared, report['relaxedAssignment'])
 
 
 def saturated_shared_capacity(data, *, threshold, regions, wall_seconds=30, card_prep=False,
-                              progress=None, build_only=False, use_joint_profiles=False, use_anchor_idle=False):
+                              progress=None, build_only=False, use_joint_profiles=False, use_anchor_idle=False,
+                              fixed_joint_profile=None):
     """Solve a necessary condition for full delivery with one native worker.
 
     An allocation ignores chronology, BAKE and shared card availability.
@@ -321,7 +364,10 @@ def saturated_shared_capacity(data, *, threshold, regions, wall_seconds=30, card
     if not isfinite(wall_seconds) or wall_seconds <= 0:
         raise ValueError('A finite positive wall budget is required')
     started = monotonic()
-    prepared = _prepare(data, threshold, regions, card_prep, use_joint_profiles, use_anchor_idle)
+    prepared = _prepare(data, threshold, regions, card_prep, use_joint_profiles or fixed_joint_profile is not None,
+                        use_anchor_idle)
+    if fixed_joint_profile is not None:
+        prepared = _fix_joint_profile(prepared, fixed_joint_profile)
     record = prepared.record | dict(wallBudgetSeconds=wall_seconds)
     if not any(prepared.supported.values()):
         return record | dict(status='INFEASIBLE', proof='two-region-type-cover',
@@ -350,7 +396,10 @@ def saturated_shared_capacity(data, *, threshold, regions, wall_seconds=30, card
     record.update(status=solver.status_name(status), solverResponse=solver.response_stats(),
                   wallSeconds=monotonic()-started)
     if status == cp_model.INFEASIBLE:
-        record.update(proof='integer-shared-capacity-infeasible', monthlyChangeoversLowerBound=threshold+1)
+        if fixed_joint_profile is None:
+            record.update(proof='integer-shared-capacity-infeasible', monthlyChangeoversLowerBound=threshold+1)
+        else:
+            record.update(proof='integer-shared-capacity-infeasible-within-profile', profileExcluded=True)
     if status in (cp_model.FEASIBLE, cp_model.OPTIMAL):
         record['relaxedAssignment'] = [{prepared.machines[i]: solver.value(var) for i, var in row
                                         if solver.value(var)} for row in rows]
