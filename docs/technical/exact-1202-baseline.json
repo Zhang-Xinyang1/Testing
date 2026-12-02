@@ -1,0 +1,152 @@
+{
+  "baselineCommit": "405062afc74612e86485b53c5e4fdd8af3db3d0e",
+  "objective": "overall-mps",
+  "gaEvaluationBudget": 16,
+  "source": "Frozen eight-scenario production acceptance runs",
+  "scenarios": [
+    {
+      "scenario": "nine",
+      "seed": 73129,
+      "inputSha256": "d79a0ff69ad4121377afb8b7faeb7798ea824dec36235a406394dea4166d9c88",
+      "optionsSha256": "1f5e80fca2e5ed413a393534a2660d295dd24a58fd9e0895bd511409892bbda5",
+      "baselineWallSeconds": 137.41270909999002,
+      "baselineCpuSeconds": 122.359375,
+      "baselineScore": {
+        "completedWafers": 10321,
+        "monthlyChangeovers": 433,
+        "wholeScheduleChangeovers": 512,
+        "lastLotEndMs": 1791336060000,
+        "occupiedThroughMs": 1791336060000
+      },
+      "plannedWafers": 11000,
+      "scheduledLots": 476,
+      "wipRecords": 0
+    },
+    {
+      "scenario": "five",
+      "seed": 73129,
+      "inputSha256": "28a7b9fd3e5ff95a45a5ca8c896e989583d88c58bbb2c53198b5e9e95736f5a3",
+      "optionsSha256": "1f5e80fca2e5ed413a393534a2660d295dd24a58fd9e0895bd511409892bbda5",
+      "baselineWallSeconds": 152.56404269997438,
+      "baselineCpuSeconds": 139.4375,
+      "baselineScore": {
+        "completedWafers": 10163,
+        "monthlyChangeovers": 471,
+        "wholeScheduleChangeovers": 549,
+        "lastLotEndMs": 1791434520000,
+        "occupiedThroughMs": 1791434520000
+      },
+      "plannedWafers": 11000,
+      "scheduledLots": 476,
+      "wipRecords": 0
+    },
+    {
+      "scenario": "thirteen",
+      "seed": 48117,
+      "inputSha256": "f6f989570c21cd4f0dbd9d44c1d9962f62f647577a09b3c110789db08198fbad",
+      "optionsSha256": "dbba4dc9f8b83bb87af28f0af6104d9a69d556e2b548d7792872df0a8ba9b7bd",
+      "baselineWallSeconds": 138.30484540002362,
+      "baselineCpuSeconds": 126.296875,
+      "baselineScore": {
+        "completedWafers": 10030,
+        "monthlyChangeovers": 359,
+        "wholeScheduleChangeovers": 434,
+        "lastLotEndMs": 1791562380000,
+        "occupiedThroughMs": 1791562380000
+      },
+      "plannedWafers": 11000,
+      "scheduledLots": 476,
+      "wipRecords": 0
+    },
+    {
+      "scenario": "altseed",
+      "seed": 73130,
+      "inputSha256": "d79a0ff69ad4121377afb8b7faeb7798ea824dec36235a406394dea4166d9c88",
+      "optionsSha256": "a97f8e910c0443c1c9b689324c00a7e6175da25f4a1eb1264ee8e7d9045f8112",
+      "baselineWallSeconds": 166.05102650001209,
+      "baselineCpuSeconds": 145.328125,
+      "baselineScore": {
+        "completedWafers": 10132,
+        "monthlyChangeovers": 469,
+        "wholeScheduleChangeovers": 552,
+        "lastLotEndMs": 1791396600000,
+        "occupiedThroughMs": 1791396600000
+      },
+      "plannedWafers": 11000,
+      "scheduledLots": 476,
+      "wipRecords": 0
+    },
+    {
+      "scenario": "single",
+      "seed": 73129,
+      "inputSha256": "f94d1e1c15f028c36ca5e22a3c1cfd28bb59ed835d9301f7cd989b1aee5d5311",
+      "optionsSha256": "1f5e80fca2e5ed413a393534a2660d295dd24a58fd9e0895bd511409892bbda5",
+      "baselineWallSeconds": 159.18262340000365,
+      "baselineCpuSeconds": 142.40625,
+      "baselineScore": {
+        "completedWafers": 10049,
+        "monthlyChangeovers": 564,
+        "wholeScheduleChangeovers": 677,
+        "lastLotEndMs": 1791756120000,
+        "occupiedThroughMs": 1791756120000
+      },
+      "plannedWafers": 11000,
+      "scheduledLots": 476,
+      "wipRecords": 0
+    },
+    {
+      "scenario": "wip",
+      "seed": 73129,
+      "inputSha256": "66353fc435f8e2cfb2dd4d55fd05e24c12fd7747fda9ef37336d8f1221bfb8a8",
+      "optionsSha256": "1f5e80fca2e5ed413a393534a2660d295dd24a58fd9e0895bd511409892bbda5",
+      "baselineWallSeconds": 138.6537046999947,
+      "baselineCpuSeconds": 125.984375,
+      "baselineScore": {
+        "completedWafers": 10141,
+        "monthlyChangeovers": 467,
+        "wholeScheduleChangeovers": 560,
+        "lastLotEndMs": 1791398220000,
+        "occupiedThroughMs": 1791398220000
+      },
+      "plannedWafers": 11000,
+      "scheduledLots": 472,
+      "wipRecords": 4
+    },
+    {
+      "scenario": "allcp",
+      "seed": 73129,
+      "inputSha256": "d2cf8e3f453f5286824dc05de26c09cef39a86b51f4eaaa4370121b3c607df04",
+      "optionsSha256": "1f5e80fca2e5ed413a393534a2660d295dd24a58fd9e0895bd511409892bbda5",
+      "baselineWallSeconds": 191.58217620002688,
+      "baselineCpuSeconds": 181.84375,
+      "baselineScore": {
+        "completedWafers": 9823,
+        "monthlyChangeovers": 583,
+        "wholeScheduleChangeovers": 661,
+        "lastLotEndMs": 1791466800000,
+        "occupiedThroughMs": 1791466800000
+      },
+      "plannedWafers": 11000,
+      "scheduledLots": 449,
+      "wipRecords": 27
+    },
+    {
+      "scenario": "thirteen-seed73129",
+      "seed": 73129,
+      "inputSha256": "f6f989570c21cd4f0dbd9d44c1d9962f62f647577a09b3c110789db08198fbad",
+      "optionsSha256": "1f5e80fca2e5ed413a393534a2660d295dd24a58fd9e0895bd511409892bbda5",
+      "baselineWallSeconds": 146.64388609998423,
+      "baselineCpuSeconds": 137.875,
+      "baselineScore": {
+        "completedWafers": 10030,
+        "monthlyChangeovers": 359,
+        "wholeScheduleChangeovers": 434,
+        "lastLotEndMs": 1791562380000,
+        "occupiedThroughMs": 1791562380000
+      },
+      "plannedWafers": 11000,
+      "scheduledLots": 476,
+      "wipRecords": 0
+    }
+  ]
+}
