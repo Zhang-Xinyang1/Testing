@@ -17,6 +17,18 @@
   function input(id, label, value, type) {
     return '<label class="config-field">' + label + '<input class="input" id="cfg-' + id + '" type="' + (type || 'text') + '" value="' + esc(value == null ? '' : value) + '"></label>';
   }
+  function bakeChambers(value) {
+    return '<label class="config-field">每炉可用腔数（EQP 无 OVEN 时）' +
+      '<input class="input" id="cfg-bake-chambers" type="number" min="1" max="4" step="1" value="' + esc(value) + '">' +
+      '<span class="config-hint">每炉有 4 个物理腔体。可填写 1–4，选择较小值会减少启用的腔体。</span></label>';
+  }
+  function bakeResources(machines) {
+    var chambers = Number(A.$('#cfg-bake-chambers').value);
+    if (!Number.isInteger(chambers) || chambers < 1 || chambers > 4) {
+      throw new Error('每炉 BAKE 有 4 个物理腔体，可用腔数须为 1 至 4 的整数');
+    }
+    return {machines:Number(machines), chambers:chambers};
+  }
   function jsonBox(key, label, value) {
     return '<details class="config-details"><summary>' + label + '</summary><textarea class="input config-json" id="cfg-' + key + '">' + esc(JSON.stringify(value, null, 2)) + '</textarea></details>';
   }
@@ -59,7 +71,7 @@
         esc(pendingUpload ? pendingUpload.name : '未选择') + '</span></label>' +
         input('month', '计划月份', c.dataSource.month, 'month') +
         input('bake-machines', 'BAKE 台数（EQP 无 OVEN 时必填）', '', 'number') +
-        input('bake-chambers', '每台 BAKE 腔体数', 4, 'number') +
+        bakeChambers(4) +
         '</div>' + borrowPolicy(c) + jsonBox('source', 'Sheet 设置', {sheetMap:c.dataSource.sheetMap, headerRow:c.dataSource.headerRow}) +
         jsonBox('fields', '字段映射', c.fieldMap) +
         '<button class="btn primary" id="cfg-save">保存并排产</button><div id="cfg-result" role="status"></div></div></div>';
@@ -68,7 +80,7 @@
     var selectedName = pendingUpload ? pendingUpload.name : c.dataSource.displayName || selectedPath.split(/[\\/]/).pop();
     var borrow = d.borrow;
     return '<div class="card production-config"><div class="card-head"><div><h3>生产配置</h3><p>保存后自动重排，不修改 Excel。</p></div></div><div class="card-body">' +
-      '<div class="config-grid">' + '<label class="config-field">Excel 导入（.xlsx）<input class="input" id="cfg-file" type="file" accept=".xlsx"><span id="cfg-file-status">' + esc(selectedName) + '</span><span class="config-hint">' + (pendingUpload ? '新文件已上传，等待保存。' : '') + '选择新文件后点击下方“保存并排产”；如需沿用新文件内的机台与计划，再点击“恢复参考配置”。</span><input id="cfg-path" type="hidden" value="' + esc(selectedPath) + '"></label>' + input('month', '计划月份', c.dataSource.month, 'month') + input('bake-machines', 'BAKE 台数', bake.machines, 'number') + input('bake-chambers', '每台 BAKE 腔体数', bake.chambers, 'number') + '</div>' +
+      '<div class="config-grid">' + '<label class="config-field">Excel 导入（.xlsx）<input class="input" id="cfg-file" type="file" accept=".xlsx"><span id="cfg-file-status">' + esc(selectedName) + '</span><span class="config-hint">' + (pendingUpload ? '新文件已上传，等待保存。' : '') + '选择新文件后点击下方“保存并排产”；如需沿用新文件内的机台与计划，再点击“恢复参考配置”。</span><input id="cfg-path" type="hidden" value="' + esc(selectedPath) + '"></label>' + input('month', '计划月份', c.dataSource.month, 'month') + input('bake-machines', 'BAKE 台数', bake.machines, 'number') + bakeChambers(bake.chambers) + '</div>' +
       (c.production ? '' : '<details class="config-details"><summary>Oracle 数据源 · 预留</summary><p>仅保存连接配置，当前不连接数据库。</p><div class="config-grid">' + input('oracle-host', '主机', (c.oracle || {}).host) + input('oracle-port', '端口', (c.oracle || {}).port || 1521, 'number') + input('oracle-service', 'Service Name', (c.oracle || {}).service) + input('oracle-user', '只读用户名', (c.oracle || {}).user) + input('oracle-env', '密码环境变量名', (c.oracle || {}).passwordEnv || 'ORACLE_PASSWORD') + '</div>' + jsonBox('oracle-views', '业务视图映射', (c.oracle || {}).views || {}) + '<button class="btn ghost" id="cfg-oracle-save">保存 Oracle 配置</button><div id="cfg-oracle-status" role="status"></div></details>') +
       jsonBox('source', 'Sheet 设置', {sheetMap:c.dataSource.sheetMap, headerRow:c.dataSource.headerRow}) + jsonBox('fields', '字段映射', c.fieldMap) +
       jsonBox('card-setup', '换入卡的调整时间（分钟）', d.cardSetupMinutes || {}) +
@@ -96,7 +108,7 @@
       if (!month) throw new Error('请选择计划月份');
       var machines = A.$('#cfg-bake-machines').value;
       if (machines) {
-        scheduling.bakeResources = {machines:Number(machines), chambers:Number(A.$('#cfg-bake-chambers').value)};
+        scheduling.bakeResources = bakeResources(machines);
       }
       Object.assign(src, {type:'excel', path:pendingUpload.path, displayName:pendingUpload.name, month:month});
       return {dataSource:src, fieldMap:JSON.parse(A.$('#cfg-fields').value), scheduling:scheduling};
@@ -116,7 +128,7 @@
     });
     var cardSetup = A.$('#cfg-card-setup');
     if (cardSetup) scheduling.cardSetupMinutes = JSON.parse(cardSetup.value);
-    scheduling.bakeResources = {machines:Number(A.$('#cfg-bake-machines').value), chambers:Number(A.$('#cfg-bake-chambers').value)};
+    scheduling.bakeResources = bakeResources(A.$('#cfg-bake-machines').value);
 
     return { dataSource: src, fieldMap: JSON.parse(A.$('#cfg-fields').value), scheduling: scheduling };
   }

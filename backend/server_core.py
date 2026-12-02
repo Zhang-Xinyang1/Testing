@@ -4,7 +4,8 @@ import json, os, re, math, tempfile, urllib.request
 from datetime import datetime, timedelta
 from data_sources import oracle_settings, read_oracle
 from platforms import card_type_allows, clean_type, dedicated_card_types, normalize_platforms, split_platforms
-from input_rules import CST, base_ppn, flow_product, identifier, parse_datetime, resolve_wip, row_key
+from input_rules import (BAKE_PHYSICAL_CHAMBERS, CST, base_ppn, flow_product, identifier,
+                         parse_datetime, resolve_wip, row_key, validate_bake_chamber_count)
 from scheduler import calendar_issues
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -178,6 +179,12 @@ def configured_payload(config_path=DEFAULT_CONFIG, *, allow_partial=False):
 
 def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=False):
     cfg = config if config is not None else load_config(config_path)
+    overrides = cfg.get('scheduling', {})
+    if 'bakeResources' in overrides:
+        bake_override = overrides['bakeResources']
+        if not isinstance(bake_override, dict):
+            raise ValueError('BAKE 资源配置必须为对象')
+        validate_bake_chamber_count(bake_override.get('chambers'))
     src = cfg.get('dataSource', {})
     production = production_mode()
     if production and src.get('type', 'excel') != 'excel':
@@ -528,7 +535,6 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
         'lots': lots, 'platformType': platform_type, 'cardType': card_type,
         'rules': rules, 'sheetSummary': summary, 'fieldMap': fm, 'sheetMap': smap,
     }
-    overrides = cfg.get('scheduling', {})
     meta['eqpSource'] = 'override' if 'eqp' in overrides else 'excel'
     meta['excelCpTypes'] = sorted({clean_type(e['type']) for e in eqp
                                   if 'OVEN' not in clean_type(e['type']).upper()})
@@ -568,8 +574,10 @@ def build_payload(config_path=DEFAULT_CONFIG, config=None, *, allow_partial=Fals
     payload = normalize_platforms(payload)
     ovens = [e for e in payload['eqp'] if 'OVEN' in e['type'].upper()]
     if production and not ovens and not overrides.get('bakeResources'):
-        raise ValueError('请选择实际 BAKE 台数和每台腔体数，或在 EQP 中提供 OVEN 机台')
-    payload['bakeResources'] = {'machines': len(ovens), 'chambers': 4, 'ids': [e['id'] for e in ovens]} if ovens else overrides.get('bakeResources', {'machines': 7, 'chambers': 4})
+        raise ValueError('请选择实际 BAKE 台数和每炉可用腔数，或在 EQP 中提供 OVEN 机台')
+    payload['bakeResources'] = ({'machines': len(ovens), 'chambers': BAKE_PHYSICAL_CHAMBERS,
+                                 'ids': [e['id'] for e in ovens]} if ovens else
+                                overrides.get('bakeResources', {'machines': 7, 'chambers': BAKE_PHYSICAL_CHAMBERS}))
     payload['schemaVersion'] = 'confirmed-2026-11-06'
     payload = validate_schedule(payload, allow_partial=allow_partial)
     payload['planIssues'] = calendar_issues(payload)
@@ -636,8 +644,8 @@ def validate_schedule(data, *, allow_partial=False):
                         % ('、'.join(meta.get('excelCpTypes') or []) or '无'))
         raise ValueError(message)
     bake = data['bakeResources']
-    for key in ('machines', 'chambers'):
-        require(type(bake.get(key)) is int and 1 <= bake[key] <= 100, 'BAKE 数量和腔体数必须为 1 至 100 的整数')
+    require(type(bake.get('machines')) is int and 1 <= bake['machines'] <= 100, 'BAKE 台数必须为 1 至 100 的整数')
+    validate_bake_chamber_count(bake.get('chambers'))
     oven_ids = bake.get('ids', ['BAKE-%02d' % n for n in range(1, bake['machines'] + 1)])
     require(isinstance(oven_ids, list) and len(oven_ids) == bake['machines']
             and all(isinstance(x, str) and x.strip() for x in oven_ids)

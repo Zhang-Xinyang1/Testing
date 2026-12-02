@@ -40,9 +40,25 @@ class ProductionImportTests(unittest.TestCase):
             self.assertEqual(data['planIssues'], [])
             self.assertEqual(data['cardType']['CARD1'], 'CP-A')
             self.assertNotIn('explicitCardTypes', data)
+            self.assertEqual(data['bakeResources'], {'machines': 1, 'chambers': 4, 'ids': ['OV-1']})
             config['scheduling'] = {'cardType': {'CARD1': 'CP-B'}}
             declared = server_core.build_payload(config=config)
             self.assertEqual(declared['explicitCardTypes'], {'CARD1': 'CP-B'})
+            config['scheduling'] = {'bakeResources': {'machines': 1, 'chambers': 5}}
+            with self.assertRaisesRegex(ValueError, '4 个物理腔体'):
+                server_core.build_payload(config=config)
+
+            # Without equipment IDs from the workbook, the configured count is the usable capacity.
+            eqp_rows = tables[1][1]
+            eqp_rows.pop()
+            write_workbook(workbook, tables)
+            for usable in (1, 4):
+                config['scheduling']['bakeResources']['chambers'] = usable
+                loaded = server_core.build_payload(config=config)
+                self.assertEqual(loaded['bakeResources']['chambers'], usable)
+            config['scheduling']['bakeResources']['chambers'] = 5
+            with self.assertRaisesRegex(ValueError, '4 个物理腔体'):
+                server_core.build_payload(config=config)
 
     def test_production_index_validates_script_and_stylesheet_archive_entries(self):
         html = b'<link rel="stylesheet" href="assets/styles.css">\r\n<script src="assets/main.js"></script>\r\n'
@@ -89,6 +105,15 @@ class ProductionImportTests(unittest.TestCase):
                 return payload, status
 
         with patch.object(server, 'production_mode', return_value=True):
+            complete_capacity = dict(data, bakeResources={**data['bakeResources'], 'chambers': 4})
+            modeled, status = server.Handler.schedule(Response(), {'data': complete_capacity})
+            self.assertEqual(status, 200)
+            self.assertEqual([c['id'] for c in modeled['result']['chambers']], ['OVEN-1-C%d' % n for n in range(1, 5)])
+            over_capacity = dict(data, bakeResources={**data['bakeResources'], 'chambers': 5})
+            with self.assertRaisesRegex(ValueError, '4 个物理腔体'):
+                server.Handler.schedule(Response(), {'data': over_capacity})
+            with self.assertRaisesRegex(ValueError, '4 个物理腔体'):
+                server.run_schedule(over_capacity, {'algorithm': 'greedy'})
             old, status = server.Handler.schedule(Response(), {'data': data})
             self.assertEqual(status, 200)
             self.assertEqual({(task['machine'], task['card']) for task in old['result']['cpTasks']}, {('M1', 'C1')})

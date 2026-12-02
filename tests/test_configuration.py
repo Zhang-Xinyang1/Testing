@@ -180,6 +180,12 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertTrue(saved['ok'])
                 self.assertEqual(build_payload(str(config))['wip'][0]['lotId'], self.data['lots'][0][0])
                 persisted = config.read_bytes()
+                for endpoint in ('/api/preview', '/api/config'):
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        post(endpoint, {'scheduling': {'bakeResources': {'machines': 1, 'chambers': 5}}})
+                    self.assertEqual(error.exception.code, 400)
+                    self.assertIn('4 个物理腔体', error.exception.msg)
+                    self.assertEqual(config.read_bytes(), persisted)
                 with self.assertRaises(urllib.error.HTTPError) as error:
                     post('/api/config', {'scheduling': {'eqp': [{'id': '', 'type': 'E1'}]}})
                 self.assertEqual(error.exception.code, 400)

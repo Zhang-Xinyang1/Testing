@@ -201,6 +201,23 @@ class PdfRulesTests(unittest.TestCase):
         self.assertEqual(_mps_utilization_end([first, extra], planned, 60), 60)
         self.assertEqual(_mps_utilization_end([extra, last_needed, first], planned, 60), 20)
 
+    def test_diagnostics_reject_a_delayed_qtime_even_at_the_right_duration(self):
+        data = single_machine_case(1)
+        data['flows']['P'] = [['CP1', 'R', 1], ['BAKE', '210C24H', None], ['CP2', 'R', 1],
+                              ['BAKE', '210C24H', None], ['CP3', 'R', 1], ['CP4', 'R', 1],
+                              ['QTIME1', '7', None]]
+        data = validate_schedule(data)
+        result = run(data, {'algorithm': 'greedy', 'bakeWindowHours': 0})
+        def codes():
+            return {item['code'] for item in inspect_run({'input': data, 'result': result})[0]}
+        self.assertNotIn('R03', codes())
+        lot = result['lots'][0]
+        wait = lot['routeTasks'][-1]
+        wait['start'] += MIN
+        wait['end'] += MIN
+        lot['complete'] += MIN
+        self.assertIn('R03', codes())
+
     def test_cross_month_wip_and_unknown_transition_reconcile(self):
         data = single_machine_case()
         data['wip'] = [{'lotId': 'L0', 'eqp': 'M1', 'recipe': 'R-X2',

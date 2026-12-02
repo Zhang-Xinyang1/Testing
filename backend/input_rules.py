@@ -4,6 +4,13 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 
 CST = timezone(timedelta(hours=8))
+BAKE_PHYSICAL_CHAMBERS = 4
+
+
+def validate_bake_chamber_count(count):
+    if type(count) is not int or not 1 <= count <= BAKE_PHYSICAL_CHAMBERS:
+        raise ValueError('每炉 BAKE 有 4 个物理腔体，可用腔数须为 1 至 4 的整数')
+    return count
 
 
 def identifier(value):

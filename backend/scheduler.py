@@ -18,7 +18,8 @@ from functools import cmp_to_key, lru_cache
 from itertools import chain
 from platforms import card_type_allows, dedicated_card_types, normalize_platforms, split_platforms
 from input_rules import (
-    base_ppn, flow_product, ordered_plans, parse_datetime, resolve_wip, row_key,
+    BAKE_PHYSICAL_CHAMBERS, base_ppn, flow_product, ordered_plans, parse_datetime,
+    resolve_wip, row_key, validate_bake_chamber_count,
 )
 
 from changeovers import machine_changeovers, summarize_changeovers, temperature_code, transition
@@ -342,7 +343,7 @@ def initialize_resources(ctx):
         oven_ids = list(bake['ids'])
     else:
         oven_ids = ['BAKE-' + pad(i + 1) for i in range(int(bake.get('machines') or 7))]
-    chamber_count = int(bake.get('chambers') or 4)
+    chamber_count = validate_bake_chamber_count(bake.get('chambers', BAKE_PHYSICAL_CHAMBERS))
     for oven_id in oven_ids:
         for index in range(1, chamber_count + 1):
             available = (not ovens) or any(

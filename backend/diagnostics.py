@@ -336,8 +336,9 @@ def inspect_run(body):
             op=expected[index]
             if task['step']!=op[0] or task['recipe']!=op[1] or task['start']<previous:
                 add('R03', lot['id']+'：工序顺序或就绪时间异常')
-            if op[0]=='QTIME1' and task['end']-task['start'] != int(op[1])*60000:
-                add('R03', lot['id']+'：QTIME 不足')
+            if op[0] == 'QTIME1' and (abs(task['start'] - previous) > 0.01 or
+                                      abs(task['end'] - task['start'] - int(op[1]) * 60000) > 0.01):
+                add('R03', lot['id']+'：QTIME 须在到达时立即开始并等待指定时长')
             if str(op[0]).startswith('CP'):
                 expected_ms = op[2] * 60000 * wafer_by_lot.get(
                     key, lot.get('wafer', 0))
