@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 from changeovers import machine_changeovers
 from genetic import evolve, schedule_feedback
 from input_rules import parse_datetime
+from schedule_ranking import OVERALL_MPS, PRODUCT_LEXIMIN, overall_mode, rank
 
 
 DAY_MS = 24 * 60 * 60 * 1000
@@ -57,6 +58,18 @@ def summary(result):
         'makespanHours': -score[5] / 3600000,
         'setupMinutes': -score[4],
     }
+
+
+def overall_objective(result):
+    ends = _schedule_ends(result)
+    return rank(result['metrics']['completedWafers'], result['metrics']['changeovers'],
+                _whole_schedule_changeovers(result), ends['lastLotEnd'],
+                max(ends['lastLotEnd'], ends['lastResourceEnd']))
+
+
+def overall_summary(result):
+    return dict(summary(result), totalMps=result['metrics']['totalWafers'],
+                wholeScheduleChangeovers=_whole_schedule_changeovers(result))
 
 
 def _neighbors(result, policy, recipe_optimization):
@@ -269,7 +282,7 @@ def _cp_start_rejection(comparison):
     return None
 
 
-def _try_cp_start_refinement(data, options, reference, parent, reference_trial, simulate):
+def _try_cp_start_refinement(data, options, reference, parent, reference_trial, simulate, review=None):
     report = {'extraDecodes': 0, 'runtimeMs': 0, 'selected': False}
     if reference['wip']:
         return reference, dict(report, skipReason='wip'), parent
@@ -292,6 +305,8 @@ def _try_cp_start_refinement(data, options, reference, parent, reference_trial, 
                             'opIndex': task['opIndex'], 'referenceOperationBias': reference_bias, 'operationBias': bias[key]})
     candidate_policy = dict(parent, operationBias=bias)
     alternate = simulate(data, options, candidate_policy)
+    if review is not None:
+        review(alternate, candidate_policy, reference_trial)
     comparison = _compare_delivery(reference, alternate, reference_trial, 'cp-start-refinement')
     comparison.update(referenceEnds=_schedule_ends(reference), candidateEnds=_schedule_ends(alternate))
     rejected = _cp_start_rejection(comparison)
@@ -312,6 +327,8 @@ def _try_cp_start_refinement(data, options, reference, parent, reference_trial, 
 
 
 def search_schedules(data, options, windows, simulate):
+    aggregate = overall_mode(options)
+    overall_draft = None
     algorithm = options.get('algorithm', 'ga')
     if algorithm not in ('greedy', 'search', 'ga'):
         raise ValueError('algorithm 必须为 ga、search 或 greedy')
@@ -405,6 +422,10 @@ def search_schedules(data, options, windows, simulate):
     options = dict(options, algorithm=algorithm, searchIterations=iterations,
                    recipeOptimization=recipe_optimization, _reassignCpAfterDecode=False,
                    _reassignCpBlocksAfterDecode=False, _captureDecodedContext=False)
+    if aggregate:
+        # Preserve the proven candidate stream as one nomination heuristic. Its
+        # intermediate incumbent only shapes future policies, never the final rank.
+        options['optimizationObjective'] = PRODUCT_LEXIMIN
     best, best_policy, best_window, best_score = None, None, windows[0], None
     trials, seen = [], set()
     best_trial, delivery_comparison, month_end_comparison, polish_comparison = None, None, None, None
@@ -431,6 +452,7 @@ def search_schedules(data, options, windows, simulate):
     def evaluate(window, policy, phase, move='', generation=None, references=()):
         nonlocal best, best_policy, best_window, best_score, best_trial
         nonlocal delivery_comparison, month_end_comparison, polish_comparison
+        nonlocal overall_draft
         if len(trials) >= budget:
             return None
         # Identity excludes the human-readable name; equal neighbors are not rerun.
@@ -450,8 +472,10 @@ def search_schedules(data, options, windows, simulate):
             return None
         seen.add(identity)
         graph_before_selection = cp_reassignment and phase == 'ga-month-end-polish'
-        result = simulate(data, dict(options, bakeWindowHours=window, explainChanges=False,
+        result = simulate(data, dict(options, bakeWindowHours=window, explainChanges=aggregate,
+                                     _captureDecodedContext=aggregate,
                                      _reassignCpAfterDecode=graph_before_selection), policy)
+        decoded = result.pop('_decodedContext', None) if aggregate else None
         score = objective(result)
         accepted = phase not in ('ga-reference', 'ga-month-end-reference') and (best_score is None or score > best_score)
         if references:
@@ -493,6 +517,12 @@ def search_schedules(data, options, windows, simulate):
         trials.append(dict(summary(result), phase=phase,
                            policy=policy['name'] if policy else 'legacy', move=move,
                            bakeWindowHours=window, accepted=accepted, generation=generation))
+        if aggregate:
+            totals = overall_objective(result)
+            row = trials[-1]
+            row.update(wholeScheduleChangeovers=-totals[2], overallRankKey=list(totals),
+                       proposalGuideAccepted=accepted, accepted=False)
+            review_overall(result, decoded, policy, len(trials), 'charged-trial', row)
         graph_report = result.get('cpReassignment')
         if graph_report is not None:
             trials[-1]['cpReassignment'] = {key: value for key, value in graph_report.items() if key != 'moves'}
@@ -501,6 +531,21 @@ def search_schedules(data, options, windows, simulate):
             best_trial = len(trials)
         feedback = schedule_feedback(result) if algorithm == 'ga' and policy is not None else None
         return score, feedback, result
+
+    def review_overall(result, decoded, policy, number, source, row):
+        nonlocal overall_draft
+        from diagnostics import inspect_run
+
+        totals = overall_objective(result)
+        if overall_draft is not None and totals <= overall_draft['score']:
+            return
+        findings, _ = inspect_run({'input': data, 'result': result})
+        hard = [item for item in findings if item['code'].startswith('R')]
+        row['hardViolations'] = hard
+        if not hard:
+            overall_draft = {'result': result, 'decoded': decoded, 'policy': policy,
+                             'trial': number, 'source': source, 'score': totals}
+            row['accepted'] = True
 
     def evaluate_delivery_candidate(generation, remaining, proposed):
         nonlocal delivery_parent
@@ -702,10 +747,14 @@ def search_schedules(data, options, windows, simulate):
     elif selected_score != best_score or selected['productStats'] != best['productStats']:
         raise AssertionError('诊断回放与所选候选评分不一致')
     cp_start_report = None
+    cp_start_overall = {}
     selected_policy = best_policy
     if algorithm == 'ga' and cp_start_refinement:
         selected, cp_start_report, selected_policy = _try_cp_start_refinement(
-            data, replay_options, selected, best_policy, best_trial, simulate)
+            data, replay_options, selected, best_policy, best_trial, simulate,
+            review=(lambda result, policy, number: review_overall(
+                result, result.get('_decodedContext'), policy, number, 'cp-start-refinement', cp_start_overall))
+            if aggregate else None)
     parameters = copy.deepcopy(selected_policy)
     for keyed_parameter in ('operationBias', 'monthEndRouteTailMs'):
         if parameters and keyed_parameter in parameters:
@@ -755,4 +804,18 @@ def search_schedules(data, options, windows, simulate):
         'baseline': baseline, 'selected': summary(best),
         'globalOptimalityProven': False,
     }
+    if aggregate:
+        ranked = sorted((i for i, row in enumerate(trials) if not row.get('hardViolations')),
+                        key=lambda i: trials[i]['overallRankKey'], reverse=True)
+        for place, index in enumerate(ranked, 1):
+            trials[index]['overallRank'] = place
+        best['_overallDraft'] = overall_draft
+        best['optimization'].update(version=14, objective=OVERALL_MPS,
+                                    objectiveOrder=['completedWafers', 'monthlyChangeovers', 'wholeScheduleChangeovers',
+                                                    'lastLotEnd', 'occupiedThrough'],
+                                    proposalGuide='previous-release-policy-portfolio',
+                                    bestChargedTrial=ranked[0] + 1 if ranked else None,
+                                    cpStartOverallComparison=cp_start_overall or None)
+        best['optimization']['baseline'].update(totalMps=best['metrics']['totalWafers'],
+            wholeScheduleChangeovers=trials[0]['wholeScheduleChangeovers'])
     return best

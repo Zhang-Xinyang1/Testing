@@ -7,6 +7,7 @@ from platforms import card_type_allows, clean_type, dedicated_card_types, normal
 from input_rules import (BAKE_PHYSICAL_CHAMBERS, CST, base_ppn, flow_product, identifier,
                          parse_datetime, resolve_wip, row_key, validate_bake_chamber_count)
 from scheduler import calendar_issues
+from schedule_ranking import OVERALL_MPS
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import sys
@@ -16,6 +17,7 @@ from build_data import read_workbook, clean_rows, column_name, num  # noqa: E402
 DEFAULT_CONFIG = os.path.join(ROOT, 'config', 'config.json')
 PRODUCTION_DEFAULTS = os.path.join(ROOT, 'config', 'production-defaults.json')
 PRODUCTION_OPTIONS = {
+    'optimizationObjective': OVERALL_MPS,
     'algorithm': 'ga', 'seed': 73129, 'evaluationBudget': 16, 'gaDualReference': True,
     'gaMonthEndRefinement': True, 'gaMonthEndCrossPolicy': True, 'gaMonthEndPolish': True,
     'gaCpReassignment': True, 'gaCpBlocks': True, 'gaCpStartRefinement': True,

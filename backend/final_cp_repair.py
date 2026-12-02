@@ -10,6 +10,7 @@ from cp_delivery import Edit, _apply_edit
 from cp_exchange import _elapsed, _metrics
 from cp_reassignment import MINUTE_MS, ScheduleGraph, _wip_protection
 from lot_delivery_repair import RepairSearch
+from schedule_ranking import graph_rank
 
 MAX_TARGETS = 24
 MAX_POSITIONS = 12_000
@@ -236,6 +237,7 @@ def repair_final_cp(ctx, gap, *, budget, protected_lots=(), same_state_backfill=
             yield from (('critical-finish-card', candidate) for candidate in candidates)
 
         card_candidates = card_choices()
+    selected = None
     for phase, (edit, lot, prefix, tail, chosen, lower) in islice(chain(ordinary, followup, card_candidates), trial_budget):
         card_change = edit.order if phase == 'critical-finish-card' else None
         if card_change:
@@ -249,7 +251,9 @@ def repair_final_cp(ctx, gap, *, budget, protected_lots=(), same_state_backfill=
             if card_change:
                 graph.operations[key] = original
         _, last, delivery, failures = search.assess(plan)
-        if plan is not None:
+        if plan is not None and search.aggregate and not search.improves(plan):
+            failures.append('overall-objective')
+        if plan is not None and not search.aggregate:
             if plan.end[tail[-1]] >= graph.cutoff or delivery <= 0:
                 failures.append('target-still-late')
             if any(plan.end[key] >= graph.cutoff for key in month_lots.values()):
@@ -276,13 +280,22 @@ def repair_final_cp(ctx, gap, *, budget, protected_lots=(), same_state_backfill=
         if failures:
             rejected.update(failures)
             continue
+        score = graph_rank(graph, plan)
+        if selected is None or score > selected[0]:
+            selected = (score, phase, edit, lot, plan, last, attempt,
+                        (key, card, original, revised) if card_change else None)
+        if not search.aggregate:
+            break
+    if selected:
+        _, phase, edit, lot, plan, last, attempt, card_move = selected
         entered = [{'lotId': search.lots[key]['id'], 'lotKey': key, 'ppn': search.lots[key]['prod'],
                     'wafer': search.lots[key]['wafer'], 'oldComplete': reference.end[route[-1]],
                     'complete': plan.end[route[-1]]}
                    for key, route in search.routes.items()
                    if plan.end[route[-1]] < graph.cutoff <= reference.end[route[-1]]]
         _apply_edit(graph, edit)
-        if card_change:
+        if card_move:
+            key, card, original, revised = card_move
             graph.operations[key] = revised
             original.task['card'] = card
         graph.apply(plan)
@@ -293,7 +306,6 @@ def repair_final_cp(ctx, gap, *, budget, protected_lots=(), same_state_backfill=
                       move={'lotId': lot['id'], 'adjustments': attempt['adjustments'], **edit.detail}, newMonthLots=entered,
                       lostMonthLots=[], deliveryGainsByPpn=dict(plan.completed - search.baseline))
         report['after']['lastResourceEnd'] = search.last_resource_end(plan)
-        break
     report.update(counts, graphEvaluations=search.report['graphEvaluations'], graphEvaluationMs=round(1000 * search.graph_seconds, 2),
                   graphEvaluationsByPhase=dict(search.evaluations), rejected=dict(rejected), attempts=attempts,
                   candidateGenerationAndScoringMs=max(0, round(_elapsed(generation_started) - 1000 * search.graph_seconds, 2)),

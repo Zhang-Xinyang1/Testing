@@ -261,6 +261,24 @@ test('the diagnostic export preserves every counted event and MPS actual source'
   assert.equal(parsed.metrics.cpUtilization.machines[0].fixedWipProductionMs, 5760000);
 });
 
+test('the production MPS view ranks total delivery before product balance', () => {
+  const env = environment(), app = env.app, view = {};
+  app.$ = selector => selector === '#view-mps' ? view : null;
+  app.state.data = {meta: {}, lots: [], mps: []};
+  const best = {completedWafers: 9985, totalMps: 11000, changeovers: 365, wholeScheduleChangeovers: 442};
+  app.state.result = {options: {strategy: 'attainment'}, lots: [], metrics: {},
+    trials: [{overallRank: 2, completedWafers: 9910, changeovers: 591, wholeScheduleChangeovers: 687},
+      {overallRank: 1, ...best}],
+    optimization: {objective: 'overall-mps', evaluations: 2, totalDecodes: 3,
+      selected: best, selectedPlanStage: 'charged-trial'}};
+  vm.runInContext(env.read('mps.js'), env.context);
+  app.renderMps();
+  assert.match(view.innerHTML, /总体 MPS 优先/);
+  assert.match(view.innerHTML, /全程换线 442 次/);
+  assert.doesNotMatch(view.innerHTML, /产品 MPS 达成率均衡/);
+  assert.match(view.innerHTML, /排名.*>9,985<.*>9,910</s);
+});
+
 test('the MPS view shows the extra CP trial and the changeovers of the returned plan', () => {
   const env = environment(), app = env.app, view = {};
   app.$ = selector => selector === '#view-mps' ? view : null;

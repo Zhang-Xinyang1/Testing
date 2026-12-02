@@ -2,10 +2,12 @@ import copy
 import json
 import random
 import unittest
+from unittest.mock import patch
 
 from test_scheduler import fixture
 from diagnostics import inspect_run
-from optimizer import _late_lot_credits, _month_end_polish, objective, search_schedules
+from optimizer import _late_lot_credits, _month_end_polish, objective, overall_objective, search_schedules
+from schedule_ranking import rank, signed_changes
 from scheduler import DAY, parse_date, run
 
 
@@ -22,6 +24,28 @@ def congested_case():
 
 
 class OptimizerTests(unittest.TestCase):
+    def test_overall_order_uses_both_switch_counts_after_total_output(self):
+        self.assertGreater(rank(101, 90, 120, 400, 500), rank(100, 1, 1, 2, 3))
+        self.assertGreater(rank(100, 8, 40, 400, 500), rank(100, 9, 20, 2, 3))
+        self.assertGreater(rank(100, 8, 39, 400, 500), rank(100, 8, 40, 2, 3))
+        before, after = {'P': 60, 'Q': 40}, {'P': 55, 'Q': 50}
+        self.assertEqual(signed_changes(before, after), {'P': -5, 'Q': 10})
+        self.assertGreater(rank(sum(after.values()), 14, 20, 90, 95), rank(sum(before.values()), 8, 10, 80, 85))
+
+    def test_overall_ranking_keeps_a_feasible_charged_candidate_after_local_failure(self):
+        data = congested_case()
+        options = {'optimizationObjective': 'overall-mps', 'evaluationBudget': 6,
+                   'gaCpBlocks': False, 'gaCp1DeadlineRefinement': True}
+        with patch('scheduler.apply_cp_delivery_stages', side_effect=RuntimeError('local graph failure')):
+            result = run(data, options)
+        opt = result['optimization']
+        self.assertEqual(opt['objective'], 'overall-mps')
+        self.assertEqual(opt['overallComparison']['rawDraftFallback'], 'post-processing-error')
+        self.assertGreaterEqual(overall_objective(result), max(tuple(row['overallRankKey'])
+                                for row in result['trials'] if row.get('overallRank')))
+        self.assertEqual(opt['evaluations'], 6)
+        self.assertEqual(opt['totalDecodes'], 7)
+        self.assert_feasible(data, result)
     def assert_feasible(self, data, result):
         findings, _ = inspect_run({'input': data, 'result': result})
         self.assertFalse([f for f in findings if f['code'].startswith('R')], findings)

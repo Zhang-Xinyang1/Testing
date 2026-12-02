@@ -178,7 +178,7 @@ class LateRouteRepair:
         self.report['graphEvaluations'] += 1
         outcome = self.search.trial(edit, phase)
         lost, last, delivery, failures = self.search.assess(outcome)
-        if outcome is not None and (outcome.begin[first], outcome.end[first]) != (
+        if not self.search.aggregate and outcome is not None and (outcome.begin[first], outcome.end[first]) != (
                 self.search.reference.begin[first], self.search.reference.end[first]):
             failures.append('target-cp1-timing-changed')
         self.search.rejected.update(failures)
@@ -211,13 +211,16 @@ class LateRouteRepair:
                 for edit in islice(candidates, self.budget - self.report['graphEvaluations']):
                     phase = 'continuation-' + operation.kind
                     outcome, lost, last, delivery, failures = self.trial(edit, phase, first)
+                    if outcome is not None and self.search.improves(outcome):
+                        self.search.register(outcome, edits + [edit], root, last, delivery)
                     if outcome is None or outcome.end[key] >= plan.end[key] or (
                             operation.kind == 'bake' and failures) or 'target-cp1-timing-changed' in failures:
                         continue
                     overrun = max(0, outcome.span - self.search.reference.span, last - self.search.last,
                                   self.search.last_resource_end(outcome) - self.search.resource_end)
-                    rank = (len(failures), sum(lost.values()), overrun, outcome.end[route[-1]],
-                            outcome.end[key], -delivery, outcome.monthly, outcome.whole)
+                    rank = ((-delivery, outcome.monthly, outcome.whole, outcome.end[route[-1]], outcome.end[key])
+                            if self.search.aggregate else (len(failures), sum(lost.values()), overrun, outcome.end[route[-1]],
+                            outcome.end[key], -delivery, outcome.monthly, outcome.whole))
                     if best_step is None or rank < best_step[0]:
                         best_step = (rank, edit, outcome, last, delivery, failures)
                 if best_step is None:
@@ -227,7 +230,7 @@ class LateRouteRepair:
                 undo.append(_apply_edit(self.graph, edit))
                 self.report['stages'].append({'edit': edit.detail, 'targetEnd': plan.end[route[-1]],
                                               'operationEnd': plan.end[key], 'failures': failures})
-                if delivery > 0 and not failures:
+                if not self.search.aggregate and delivery > 0 and not failures:
                     self.search.register(plan, edits[:], root, last, delivery)
             _, _, delivery, failures = self.search.assess(plan)
             if delivery > 0 and failures == ['end-boundary']:
@@ -243,5 +246,6 @@ class LateRouteRepair:
                 _apply_edit(self.graph, previous)
         if self.search.best is None:
             return dict(self.report, skipReason='no-protected-delivery-gain')
-        self.report['targetCp1TimingUnchanged'] = True
+        if not self.search.aggregate:
+            self.report['targetCp1TimingUnchanged'] = True
         return dict(self.report, applied=True)

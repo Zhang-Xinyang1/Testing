@@ -323,11 +323,13 @@ def inspect_run(body):
             add('R06', lot['id'])
         if lot.get('unscheduledReason'):
             add('C01', lot['id'] + '：' + lot['unscheduledReason'])
-        if lot.get('complete') is not None and lot['complete'] < month_end:
+        complete = lot.get('complete')
+        finished = complete is not None and math.isfinite(complete)
+        if finished and ms(data['meta']['start']) <= complete < month_end:
             completed[lot['prod']] = completed.get(lot['prod'], 0) + wafer_by_lot.get(key, lot.get('wafer', 0))
         route=lot.get('routeTasks', [])
         expected=flows.get(lot['prod'], [])
-        if (lot.get('complete') is not None and len(route) != len(expected)) or len(route) > len(expected):
+        if (finished and len(route) != len(expected)) or len(route) > len(expected):
             add('R03', lot['id']+'：路线工序数量不符')
         previous=ms(releases.get(key, data['meta']['start']))
         for index, task in enumerate(route):
@@ -345,7 +347,7 @@ def inspect_run(body):
                 if abs((task['end']-task['start']) - expected_ms) > 0.01:
                     add('R03', lot['id']+'：CP 工时与 wafer 数不符')
             previous=task['end']
-        if route and lot.get('complete') != previous:
+        if route and finished and complete != previous:
             add('R03', lot['id']+'：末工序与最终完成时间不一致')
     for m in mps_rows:
         done = completed.get(m['ppn'], 0)

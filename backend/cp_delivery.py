@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from cp_exchange import MAX_GRAPH_NODE_VISITS, _elapsed, _metrics
 from cp_reassignment import DAY_MS, ScheduleGraph, _wip_protection
+from schedule_ranking import graph_rank, overall_mode
 
 CP1_DELIVERY_BUDGET = 216
 CP1_REUSE_BUDGET = 72
@@ -238,6 +239,8 @@ def _protected_sequence_search(ctx, gap, edits, budget):
         return dict(report, skipReason='graph-budget-exhausted', runtimeMs=_elapsed(started))
     rejected = Counter()
     tier_evaluations = Counter()
+    aggregate = overall_mode(ctx.get('options', {}))
+    original_rank = graph_rank(graph, unchanged) if aggregate else None
     lot_end_nodes = {lot['key']: route[-1] for lot, route in graph.lot_routes}
     best = None
     for edit in islice(edits(graph, report), cap):
@@ -254,13 +257,23 @@ def _protected_sequence_search(ctx, gap, edits, budget):
             finish = candidate.end[edit.order[0]]
             lot_finish = candidate.end[lot_end_nodes[edit.detail['lotKey']]]
             setup_reuse = edit.detail.get('tier') == 'setup-reuse'
-            if (finish >= edit.detail['originalCp1End'] or
+            if not aggregate and (finish >= edit.detail['originalCp1End'] or
                     (setup_reuse and lot_finish >= edit.detail['originalLotComplete']) or
                     (not setup_reuse and finish >= edit.detail['latestCp1EndExclusive'])):
                 rejected['cp1-not-advanced-in-time'] += 1
                 continue
             edit.detail.update(candidateCp1End=finish, candidateLotComplete=lot_finish)
         last_lot = max(candidate.end[route[-1]] for _, route in graph.lot_routes)
+        if aggregate:
+            key = graph_rank(graph, candidate)
+            if key <= original_rank:
+                rejected['overall-objective'] += 1
+            else:
+                report['protectedImprovements'] += 1
+                if best is None or key > best[0]:
+                    best = key, candidate, last_lot, edit
+                    report['winningEvaluation'] = report['graphEvaluations']
+            continue
         if any(candidate.completed[ppn] < wafers for ppn, wafers in credited.items()):
             rejected['product-delivery'] += 1
         elif candidate.monthly > monthly or candidate.whole > whole:

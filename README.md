@@ -32,7 +32,7 @@ python3 run.py
 
 当前仅使用 `data/Testing调度算例_新版.xlsx`。新版按 2026-11-06 逐项确认、2026-11-09 修订 CP 工时口径的业务规则重建：72 个 PPN、11,000 wafer、三个 CP 机台组、31 个 CP Recipe、62 种针卡类型、119 条借机，7 台 OVEN × 4 腔。MPS 允许同一 PPN 多行（不同厂家或重复订单）；PPN 以第一个 `-` 前为准，`-` 后厂家后缀忽略，读取时按前缀汇总 wafer、合并 Platform，并用前缀匹配 flow.PROD。每 Lot 最多 25 片；没有实际 Lot 明细时默认满 25 片加尾批，当前共 476 Lot。实际 Lot 明细优先；同一 LotID 允许多行，按 LotID 第一个 `-` 前的前缀匹配 flow，`-` 后作为厂家标识不参与路线匹配，每行独立排产。BAKE 每批最多 4 Lot，无额外 wafer 总数限制；升温 2h、加工 24h、降温/换 Lot 2h，占腔 28h，Lot 在第 26h 放行。
 
-CP 按 RUN 资格、Platform/TYPE、候选针卡及禁加工规则选机。CP 工时按 `Time`（分钟/片）乘以 Lot 实际片数。默认用遗传算法排产，先保障各 PPN 的 MPS，再比较月内换线。相邻 CP 生产的 Recipe 或针卡发生变化计一次，两者同变也只计一次。准备时长默认按仅换 Recipe 120 分钟、仅换卡 120 分钟、同换 240 分钟计算。规则、数据模板和同输入验证见[遗传算法排产、PDF 工时口径和换线诊断](docs/technical/ga-pdf-scheduling.md)。
+CP 按 RUN 资格、Platform/TYPE、候选针卡及禁加工规则选机。CP 工时按 `Time`（分钟/片）乘以 Lot 实际片数。现场遗传排产先比较月内总出片，持平时依次比较月内和全程换线。相邻 CP 生产的 Recipe 或针卡发生变化计一次，两者同变也只计一次。准备时长默认按仅换 Recipe 120 分钟、仅换卡 120 分钟、同换 240 分钟计算。规则、数据模板和同输入验证见[遗传算法排产、PDF 工时口径和换线诊断](docs/technical/ga-pdf-scheduling.md)。
 
 **当前工作区没有真实 72 产品表，默认文件是新规则的合成验证算例。** CP 暂保留 27 台、三个组各 9 台，路线/工时/计划逐条内容为占位。合成 MPS 的 PPN 使用 `PPNxx-1` 形式，flow 的 `PROD` 使用 `PPNxx`，用于验证 `-` 后厂家后缀忽略逻辑。验证结果不能作为现场生产承诺。真实表替换后重新运行 `python3 tools/build_data.py` 并重启服务；需要重建合成算例时运行 `python3 tools/build_case.py`。
 

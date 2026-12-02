@@ -10,6 +10,7 @@ from borrow_rules import HOUR, grace_evidence
 from cp_delivery import Edit, _apply_edit
 from cp_reassignment import DAY_MS, MINUTE_MS, ScheduleGraph, _wip_protection
 from lot_delivery_repair import RepairSearch
+from schedule_ranking import graph_rank
 from suffix_card_repair import successor_card_savings
 
 SEED_BUDGET = 16
@@ -208,12 +209,12 @@ class TailSearch:
             if plan is None:
                 self.rejected["cycle-or-fixed-resource"] += 1
                 return None
-            if plan.monthly > self.original.monthly or plan.whole > self.original.whole:
+            if not self.original.aggregate and (plan.monthly > self.original.monthly or plan.whole > self.original.whole):
                 self.rejected["changeovers"] += 1
                 return None
-            if self.original.baseline - plan.completed or any(
+            if not self.original.aggregate and (self.original.baseline - plan.completed or any(
                 plan.end[k] >= g.cutoff for k in self.protected
-            ):
+            )):
                 self.rejected["protected-month-delivery"] += 1
                 return None
             record = next(
@@ -246,6 +247,8 @@ class TailSearch:
 
     def rank(self, plan, phase):
         g = self.g
+        if self.original.aggregate:
+            return tuple(-value for value in graph_rank(g, plan))
         lanes = [
             max((plan.end[k] for k in g.chains[i]), default=g.start) for i in self.lanes
         ]
@@ -463,6 +466,8 @@ class TailSearch:
                 len(edit.assignments),
                 edit.order,
             )
+            if self.original.aggregate:
+                score = (*rank, len(edit.assignments), edit.order)
             if best is None or score < best[0]:
                 best = score, edit, result
         if best:
@@ -544,7 +549,7 @@ class TailSearch:
                             if source == dest and index == pos:
                                 continue
                             delta = self.edges_removed(prev, key, following) - old_edge
-                            if delta > max(0, self.original.whole - cur.whole):
+                            if not self.original.aggregate and delta > max(0, self.original.whole - cur.whole):
                                 continue
                             priority = (
                                 delta,
@@ -639,7 +644,7 @@ class TailSearch:
                     ):
                         continue
                     end, prep = self.finish_at(cur, key, dest, prev)
-                    if end >= cut and route[-1] in self.protected:
+                    if not self.original.aggregate and end >= cut and route[-1] in self.protected:
                         continue
                     impact = (
                         0 if next_key is None else max(0, end - cur.begin[next_key])
@@ -934,7 +939,7 @@ class TailSearch:
                 cur, edit, card = best
                 self.apply(edit, card)
                 actions.append({**edit.detail, "after": self.metrics(cur)})
-                if not score[0]:
+                if (self.strict(cur) if self.original.aggregate else not score[0]):
                     break
             self.g.apply(cur)
             self.phases.append(
@@ -955,6 +960,8 @@ class TailSearch:
         return None
 
     def strict(self, plan):
+        if self.original.aggregate:
+            return graph_rank(self.g, plan) > self.original.reference_rank
         if self.rank(plan, "card")[0]:
             return False
         return all(

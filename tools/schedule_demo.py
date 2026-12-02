@@ -20,6 +20,7 @@ def main():
     parser.add_argument('--output', type=Path)
     parser.add_argument('--strict', action='store_true')
     parser.add_argument('--algorithm', choices=('ga', 'greedy', 'search'), default='ga')
+    parser.add_argument('--objective', choices=('overall-mps', 'product-leximin'), default='overall-mps')
     parser.add_argument('--seed', type=int, default=20261201)
     parser.add_argument('--evaluation-budget', type=int)
     parser.add_argument('--population-size', type=int, default=5)
@@ -70,6 +71,7 @@ def main():
             if args.command == 'solve':
                 cross = args.ga_month_end_cross_policy or args.ga_month_end_polish
                 options = {'algorithm': args.algorithm, 'seed': args.seed, 'populationSize': args.population_size,
+                           'optimizationObjective': args.objective,
                            'gaRefinement': not args.no_ga_refinement,
                            'gaDeliveryProtection': not args.no_ga_delivery_protection,
                            'gaDualReference': args.ga_dual_reference or cross,

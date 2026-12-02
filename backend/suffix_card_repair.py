@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from cp_delivery import Edit, _apply_edit
 from cp_reassignment import DAY_MS, MINUTE_MS
+from schedule_ranking import graph_rank
 
 MAX_BOUND_POSITIONS = 120_000
 MAX_ROUTE_POSITIONS = 30_000
@@ -340,10 +341,11 @@ class SuffixCardRepair:
             self.rejected['cycle-or-frozen-resource'] += 1
             return None
         lost, last, delivery, routing_failures = self.search.assess(route_only)
-        if lost or self.late_victims(route_only) or delivery <= 0:
+        if not self.search.aggregate and (lost or self.late_victims(route_only) or delivery <= 0):
             self.rejected['route-or-neighbor-delivery'] += 1
             return None
         edit, chosen = seed
+        best = None
         for base in preferred:
             candidates = self.card_edits(base.resource, {base.following})
             card = next((item for item in candidates if item.nodes == base.nodes and item.card == base.card), None)
@@ -359,9 +361,11 @@ class SuffixCardRepair:
                     g.operations[node] = op
             self.count['jointCardGraphs'] += 1
             _, _, gain, failures = self.search.assess(candidate)
-            if candidate is not None and (self.late_victims(candidate) or gain <= 0):
+            if candidate is not None and self.search.aggregate and not self.search.improves(candidate):
+                failures.append('overall-objective')
+            if candidate is not None and not self.search.aggregate and (self.late_victims(candidate) or gain <= 0):
                 failures.append('route-or-neighbor-delivery')
-            if candidate is not None and any(op.kind == 'bake' and len(op.task['lots']) > 1 and
+            if candidate is not None and not self.search.aggregate and any(op.kind == 'bake' and len(op.task['lots']) > 1 and
                                              candidate.begin[key] != self.slots[key].begin for key, op in enumerate(g.operations)):
                 failures.append('shared-bake-start')
             self.rejected.update(failures)
@@ -372,8 +376,12 @@ class SuffixCardRepair:
                                      'reasons': routing_failures}
                 combined = Edit({i: list(g.chains[i]) for i in (edit.chains.keys() | (neighbor.chains.keys() if neighbor else set()))},
                                 {key:g.assigned[key] for key in (edit.assignments.keys() | (neighbor.assignments.keys() if neighbor else set()))}, {}, ())
-                return SuffixSelection(root, candidate, combined, card, self.diagnostics(root, chosen, card, neighbor))
-        return None
+                selection = SuffixSelection(root, candidate, combined, card, self.diagnostics(root, chosen, card, neighbor))
+                if not self.search.aggregate:
+                    return selection
+                if best is None or graph_rank(g, candidate) > graph_rank(g, best.plan):
+                    best = selection
+        return best
 
     def run(self):
         g = self.graph
@@ -405,11 +413,14 @@ class SuffixCardRepair:
             if plan is None:
                 self.rejected['cycle-or-frozen-resource'] += 1
                 continue
-            if plan.end[self.search.routes[root][-1]] >= g.cutoff:
+            if self.search.improves(plan):
+                _, last, gain, _ = self.search.assess(plan)
+                self.search.register(plan, [edit], root, last, gain)
+            if not self.search.aggregate and plan.end[self.search.routes[root][-1]] >= g.cutoff:
                 self.rejected['target-still-late'] += 1
                 continue
             victims = self.late_victims(plan)
-            if len(victims) > 1:
+            if not self.search.aggregate and len(victims) > 1:
                 self.rejected['multiple-delayed-neighbors'] += 1
                 continue
             proposals.append((len(victims), -sum(plan.completed.values()), plan.span, plan, edit, path, victims))

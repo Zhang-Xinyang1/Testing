@@ -538,12 +538,18 @@ def repair_borrow_grace(ctx, gap, *, budget=GRAPH_BUDGET, validate_joint=None):
                 for k in graph.chains[p.resource]
             ):
                 failures.append("fixed-cp-calendar-overlap")
-            if any(trial.end[old] >= graph.cutoff for old in old_month):
+            if not search.aggregate and any(trial.end[old] >= graph.cutoff for old in old_month):
                 failures.append("previous-month-lot-exit")
-            if p.scope != "fixed-wip" and p.witness["actualEnd"] > occupancy_end:
+            if not search.aggregate and p.scope != "fixed-wip" and p.witness["actualEnd"] > occupancy_end:
                 failures.append("calendar-end-boundary")
             metrics = _format_metrics(search, trial, last)
-            if not (
+            if search.aggregate:
+                from schedule_ranking import graph_rank
+
+                if not search.improves(trial) and not (p.scope == "fixed-wip" and
+                        graph_rank(graph, trial) == search.reference_rank):
+                    failures.append("overall-objective")
+            elif not (
                 gain > 0
                 or p.scope == "fixed-wip"
                 or trial.monthly < search.monthly
@@ -596,7 +602,7 @@ def repair_borrow_grace(ctx, gap, *, budget=GRAPH_BUDGET, validate_joint=None):
         if (
             p.scope == "same-queue"
             and trial is not None
-            and set(failures) <= {"no-protected-improvement", "end-boundary"}
+            and set(failures) <= {"no-protected-improvement", "end-boundary", "overall-objective"}
         ):
             for target in handoff_targets(graph, reference, trial, p.resource):
                 priority = (

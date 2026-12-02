@@ -41,7 +41,7 @@
       '<div class="hero-main"><div class="hero-title">MPS 对比</div>' +
         '<div class="hero-sub">Excel MPS 与算法月内完成量，单位 wafer。</div>' +
         '<div class="hero-tags"><span class="hero-tag">' + esc(d.meta.month || '') + '</span>' +
-          '<span class="hero-tag">' + esc(A.strategyName(r.options.strategy)) + '</span></div></div>' +
+          '<span class="hero-tag">' + esc(r.optimization && r.optimization.objective === 'overall-mps' ? '总体 MPS 优先' : A.strategyName(r.options.strategy)) + '</span></div></div>' +
       '<div class="hero-side"><div class="donut-wrap"><div class="donut" style="--deg:' + (target ? Math.min(1, completed / target) * 360 : 0).toFixed(1) + 'deg">' +
         '<div class="donut-center"><div><b>' + (target ? pct(completed / target, 1) : '—') + '</b><span>MPS 达成率</span></div></div></div></div></div></div>';
 
@@ -86,7 +86,9 @@
     if (d.meta.lotSizing === 'default-25-tail') html += '<div class="note-card">未提供实际 Lot 明细，当前按每产品 25 片满批加余数尾批生成 '+num(d.lots.length)+' 个 Lot。每 Lot 最多25片；真实拆分可不同。</div>';
     html += '<div class="note-card">MPS 的 PPN 以第一个 - 前为准，- 后厂家后缀忽略；同一 PPN 多行按 PPN 汇总 wafer，Platform 合并去重。</div>';
     if (r.metrics.unscheduledLots) html += '<div class="note-card">' + num(r.metrics.unscheduledLots) + ' lot 缺少可用资源，请检查机台和针卡。</div>';
-    html += '<div class="note-card">优化目标：产品 MPS 达成率均衡。最低产品达成率 '+pct(r.metrics.minProductRate,1)+'，产品达成率平均 '+pct(r.metrics.meanProductRate,1)+'。全厂总量达成率与产品均衡指标分别展示。</div>';
+    var overall = r.optimization && r.optimization.objective === 'overall-mps';
+    html += overall ? '<div class="note-card">先比较当月完整 Lot 的总出片量。总量相同再比较月内换线，然后比较全程换线。逐 PPN 损益供复核。</div>' :
+      '<div class="note-card">历史选解目标为产品 MPS 达成率均衡。最低产品达成率 '+pct(r.metrics.minProductRate,1)+'，产品达成率平均 '+pct(r.metrics.meanProductRate,1)+'。</div>';
     if (r.optimization && r.optimization.selected) {
       var opt = r.optimization;
       var cpStart = opt.cpStartRefinement;
@@ -101,10 +103,17 @@
       var originalPlan = (cpStart && cpStart.selected) || [exchange, secondRound, merge, deadline, deliveryRepair, finalCpRepair, finalSwap].some(function (stage) {
         return stage && stage.applied;
       }) ? '基准方案 · ' : '';
-      html += '<div class="note-card">已比较 '+num(opt.evaluations)+' 个候选排程。原方案 → 选中方案：最低产品达成率 '+pct(opt.baseline.minProductRate,1)+' → '+pct(opt.selected.minProductRate,1)+'；月内完成 '+num(opt.baseline.completedWafers)+' → '+num(opt.selected.completedWafers)+' wafer' +
+      if (overall) {
+        html += '<div class="note-card">已比较 ' + num(opt.evaluations) + ' 个 GA 候选 · ' + num(opt.totalDecodes) +
+          ' 次完整解码 · 最终月内完成 ' + num(opt.selected.completedWafers) + ' / ' + num(opt.selected.totalMps) +
+          ' 片 · 月内换线 ' + num(opt.selected.changeovers) + ' 次 · 全程换线 ' + num(opt.selected.wholeScheduleChangeovers) + ' 次。</div>';
+        html += overallTrialTable(r.trials || [], opt.overallComparison);
+      } else html += '<div class="note-card">已比较 '+num(opt.evaluations)+' 个候选排程。原方案 → 选中方案：最低产品达成率 '+pct(opt.baseline.minProductRate,1)+' → '+pct(opt.selected.minProductRate,1)+'；月内完成 '+num(opt.baseline.completedWafers)+' → '+num(opt.selected.completedWafers)+' wafer' +
         (Number.isFinite(opt.selected.changeovers) ? ' · 月内换线 '+num(opt.baseline.changeovers)+' → '+num(opt.selected.changeovers)+' 次' : '') +
         '。优先保障 MPS 达成，再比较换线次数。</div>';
       var selectedStage = {
+        'charged-trial': '总体排名的已解码候选',
+        'cp-block-reassignment': 'CP 同配方同针卡成组重排',
         'diagnostic-replay': 'GA 选解及诊断回放',
         'cp-start-refinement': 'CP 首工序定向试排',
         'cp-cross-platform-exchange': '跨机型联合移机',
@@ -121,10 +130,10 @@
         'borrow-joint-tail-repair': '借机顺延及末端联合修复'
       }[opt.selectedPlanStage];
       if (selectedStage) html += '<div class="note-card">最终采用至 ' + esc(selectedStage) + '。</div>';
-      if (opt.deliveryComparison) html += deliveryComparison(opt.deliveryComparison, opt.selectedTrial);
-      if (opt.monthEndComparison) html += deliveryComparison(opt.monthEndComparison, opt.selectedTrial);
-      if (opt.monthEndPolishComparison) html += deliveryComparison(opt.monthEndPolishComparison, opt.selectedTrial);
-      if (opt.cpReassignment && opt.cpReassignment.applied) {
+      if (!overall && opt.deliveryComparison) html += deliveryComparison(opt.deliveryComparison, opt.selectedTrial);
+      if (!overall && opt.monthEndComparison) html += deliveryComparison(opt.monthEndComparison, opt.selectedTrial);
+      if (!overall && opt.monthEndPolishComparison) html += deliveryComparison(opt.monthEndPolishComparison, opt.selectedTrial);
+      if (!overall && opt.cpReassignment && opt.cpReassignment.applied) {
         var cp = opt.cpReassignment;
         var graph = opt.cpGraphEvaluations;
         html += '<div class="note-card">' + originalPlan + 'CP 局部重排 · 选解时评估 ' + num(graph.candidates) +
@@ -133,7 +142,8 @@
           ' 次换线 · 全排程少 ' + num(cp.wholeScheduleSavings) + ' 次 · 回放局部计算 ' +
           cp.runtimeMs.toFixed(1) + ' ms。</div>';
       }
-      if (opt.cpBlockReassignment) {
+      if (overall) html += cpGraphStage('CP 同配方同针卡成组重排', opt.cpBlockReassignment);
+      if (!overall && opt.cpBlockReassignment) {
         var blocks = opt.cpBlockReassignment;
         var wip = blocks.wipProtection;
         if (blocks.skipReason) {
@@ -150,7 +160,7 @@
               ' 保留 ' + num(wip.bake.length) + ' 个 BAKE 在制 Lot 的腔体占用。' : '') + '</div>';
         }
       }
-      if (cpStart && cpStart.extraDecodes) {
+      if (!overall && cpStart && cpStart.extraDecodes) {
         var check = cpStart.comparison;
         var rejection = {
           'delivery-decreased': '存在产品或总量减产',
@@ -207,7 +217,7 @@
           html += '<div class="note-card">' + num(borrowGrace.unverifiedFixedWip.length) + ' 条固定在制缺少可核验的纯加工证据或不满足两片时限，保留原处理。</div>';
         }
       }
-      if (opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
+      if (!overall && opt.monthEndBudget && opt.monthEndBudget.skipReason === 'no-guided-product-incumbent') {
         html += '<div class="note-card">月末交付沿用常规 GA 的全部候选。分配预算时的领先方案尚无已验收的定向产品微调。</div>';
       }
     }
@@ -224,6 +234,25 @@
       : '未提供周目标，周图只展示每周完成量，不做目标对比。';
     html += '<details class="config-details"><summary>统计口径</summary><p class="note-card">差额 = 算法完成 − Excel MPS。在制单列，不计入算法完成量。完成时间包含 QTIME；' + weeklyNote + '缺口表示当前方案未达成。</p></details>';
     $('#view-mps').innerHTML = html;
+  }
+
+  function overallTrialTable(trials, comparison) {
+    var rows = trials.map(function (trial, index) { return {number:index + 1, trial:trial}; });
+    rows.sort(function (a, b) { return (a.trial.overallRank || Infinity) - (b.trial.overallRank || Infinity) || a.number - b.number; });
+    var html = '<details class="config-details"><summary>完整候选的总体排名</summary><div class="table-scroll"><table class="data-table">' +
+      '<thead><tr><th>排名</th><th>候选</th><th>月内片数</th><th>月内换线</th><th>全程换线</th></tr></thead><tbody>' + rows.map(function (row) {
+        var t = row.trial;
+        return '<tr><td>' + (t.overallRank ? num(t.overallRank) : '硬检未过') + '</td><td>' + num(row.number) +
+          '</td><td>' + num(t.completedWafers) + '</td><td>' + num(t.changeovers) + '</td><td>' +
+          num(t.wholeScheduleChangeovers) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+    if (comparison && comparison.comparison) {
+      var delta = comparison.comparison;
+      html += '<p>参考方案 → 总体方案 · 月内出片 ' + num(delta.referenceWafers) + ' → ' + num(delta.candidateWafers) +
+        ' · PPN 增 ' + num(delta.improvedProducts) + '、平 ' + num(delta.unchangedProducts) + '、减 ' +
+        num(delta.decreasedProducts) + '。逐项差异见诊断 JSON。</p>';
+    }
+    return html + '</details>';
   }
 
   function cpGraphStage(label, stage) {

@@ -9,6 +9,7 @@ from typing import NamedTuple
 from cp_delivery import Edit, _apply_edit, _cp1_edits
 from cp_exchange import _elapsed, _metrics
 from cp_reassignment import DAY_MS, MINUTE_MS, ScheduleGraph, _wip_protection
+from schedule_ranking import graph_rank, overall_mode
 
 DEFAULT_BUDGET = 288
 MAX_WORK = 4_000_000
@@ -27,6 +28,8 @@ class Slot(NamedTuple):
 class RepairSearch:
     def __init__(self, graph, reference, graph_budget, *, call_limit=None):
         self.graph, self.reference = graph, reference
+        self.aggregate = overall_mode(graph.ctx.get('options', {}))
+        self.reference_rank = graph_rank(graph, reference) if self.aggregate else None
         self.graph_budget = graph_budget
         self.call_limit = graph_budget if call_limit is None else call_limit
         self.baseline, self.monthly, self.whole, self.last = graph.original_score()
@@ -201,6 +204,8 @@ class RepairSearch:
         actual_last = max(result.end[r[-1]] for r in self.routes.values())
         delivery = sum(result.completed.values()) - sum(self.baseline.values())
         failures = []
+        if self.aggregate:
+            return lost, actual_last, delivery, failures
         if lost:
             failures.append('product-delivery')
         if result.monthly > self.monthly or result.whole > self.whole:
@@ -208,6 +213,9 @@ class RepairSearch:
         if result.span > self.reference.span or actual_last > self.last or self.last_resource_end(result) > self.resource_end:
             failures.append('end-boundary')
         return lost, actual_last, delivery, failures
+
+    def improves(self, result):
+        return self.aggregate and graph_rank(self.graph, result) > self.reference_rank
 
     def register(self, result, combined, root, actual_last, delivery):
         score = (-delivery, result.monthly, result.whole, actual_last, result.span, len(combined))
@@ -225,7 +233,7 @@ class RepairSearch:
         if result is None:
             return None
         if not failures:
-            if delivery > 0:
+            if self.improves(result) or (not self.aggregate and delivery > 0):
                 self.register(result, (prefix or []) + [edit], root, actual_last, delivery)
             elif result.monthly < self.monthly or result.whole < self.whole:
                 self.switch_only += 1
@@ -239,6 +247,8 @@ class RepairSearch:
     def priority(self, partial):
         plan, _, root, lost, end, gain = partial
         late = max(0, plan.end[self.routes[root][-1]] - self.graph.cutoff + 1)
+        if self.aggregate:
+            return (-gain, plan.monthly, plan.whole, late, end)
         return (bool(late), sum(lost.values()), max(0, plan.whole-self.whole) + max(0, plan.monthly-self.monthly),
                 late, max(0, end-self.last), -gain)
 
@@ -349,6 +359,8 @@ class RepairSearch:
 
     def is_deadline_bridge(self, partial):
         plan, _, root, lost, end, _ = partial
+        if self.aggregate:
+            return self.graph.cutoff <= plan.end[self.routes[root][-1]] < self.graph.cutoff + NEAR_DEADLINE_MS
         return (not lost and self.graph.cutoff <= plan.end[self.routes[root][-1]] < self.graph.cutoff + NEAR_DEADLINE_MS
                 and plan.monthly <= self.monthly and plan.whole <= self.whole and end <= self.last
                 and plan.span <= self.reference.span and self.last_resource_end(plan) <= self.resource_end)
@@ -387,15 +399,19 @@ def repair_lot_delivery(ctx, gap, *, budget=DEFAULT_BUDGET, continue_route=True,
     search = RepairSearch(graph, reference, cap, call_limit=call_limit)
     search_started = time.perf_counter()
     search.run()
-    if continue_route and search.best is None:
+    can_try_delivery = search.best is None or (search.aggregate and search.best[0][0] >= 0)
+    if continue_route and can_try_delivery:
         from late_route_repair import LateRouteRepair
 
         search.report['routeContinuation'] = LateRouteRepair(search).run()
     suffix = None
-    if suffix_card and search.best is None:
+    if suffix_card and (search.best is None or (search.aggregate and search.best[0][0] >= 0)):
         from suffix_card_repair import SuffixCardRepair
 
         suffix, search.report['suffixCardRepair'] = SuffixCardRepair(search).run()
+        if suffix is not None and search.aggregate and search.best is not None:
+            if graph_rank(graph, suffix.plan) <= graph_rank(graph, search.best[1]):
+                suffix = None
     report.update(search.report, evaluationBudget=cap, graphEvaluationsByPhase=dict(search.evaluations),
                   rejected=dict(search.rejected), protectedSwitchOnly=search.switch_only,
                   graphEvaluationMs=round(1000 * search.graph_seconds, 2),

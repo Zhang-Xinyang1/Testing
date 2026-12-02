@@ -23,6 +23,7 @@ from input_rules import (
 )
 
 from changeovers import machine_changeovers, summarize_changeovers, temperature_code, transition
+from schedule_ranking import OVERALL_MPS, PRODUCT_LEXIMIN, overall_mode, signed_changes
 
 MIN = 60000
 HOUR = 3600000
@@ -1583,6 +1584,8 @@ def run(data, options=None):
     data = normalize_platforms(data)
     data['wip'] = resolve_wip(data)
     options = dict(options or {})
+    if options.get('optimizationObjective', PRODUCT_LEXIMIN) not in (OVERALL_MPS, PRODUCT_LEXIMIN):
+        raise ValueError('optimizationObjective 须为 overall-mps 或 product-leximin')
     options['strategy'] = 'attainment'
     borrow_grace = options.get('borrowTwoWaferGrace', data.get('borrowTwoWaferGrace', False))
     if type(borrow_grace) is not bool:
@@ -1605,14 +1608,94 @@ def run(data, options=None):
         raise ValueError('BAKE 等待窗口须为 0 至 24 小时，最多 8 个候选值')
     windows = list(dict.fromkeys(windows))
     best = search_schedules(data, options, windows, simulate)
+    draft = best.pop('_overallDraft', None)
     decoded = best.pop('_decodedContext', None)
     if decoded is not None:
-        best = apply_cp_delivery_stages(best, decoded, options)
+        if overall_mode(options):
+            try:
+                best = apply_cp_delivery_stages(best, decoded, options)
+            except Exception as error:
+                best['optimization']['referenceStageFailure'] = type(error).__name__
+        else:
+            best = apply_cp_delivery_stages(best, decoded, options)
+    if overall_mode(options):
+        best = _select_overall_plan(data, best, draft, options)
     best['runMs'] = int((time.monotonic() - started) * 1000)
     best['changeovers']['inputSha256'] = input_fingerprint(data)
     best['runAt'] = datetime.now(timezone.utc).isoformat(
         timespec='milliseconds').replace('+00:00', 'Z')
     return make_json_safe(best)
+
+
+def _select_overall_plan(data, reference, draft, options):
+    from diagnostics import inspect_run
+    from optimizer import _compare_delivery, overall_objective, overall_summary
+
+    def audit(candidate):
+        findings, _ = inspect_run({'input': data, 'result': candidate})
+        return [item for item in findings if item['code'].startswith('R')]
+
+    reference_hard = audit(reference)
+    reference_objective = overall_objective(reference)
+    report = {'noAdditionalDecodes': True, 'referenceTrial': reference['optimization']['selectedTrial'],
+              'referenceStage': reference['optimization']['selectedPlanStage'],
+              'reference': overall_summary(reference), 'referenceRankKey': list(reference_objective),
+              'referenceHardViolations': reference_hard}
+    legacy_stages = ('cpCrossPlatformExchange', 'cpCrossPlatformSecondRound', 'cpSameMachineMerge',
+                     'cp1DeadlineRefinement', 'lotDeliveryRepair', 'lotFinalCpRepair',
+                     'lotSameProductFinalSwap', 'borrowTwoWaferGrace', 'cpBlockReassignment', 'cpReassignment')
+    report['referenceGraphStages'] = {
+        k: {field: stage[field] for field in ('applied', 'graphEvaluations', 'calibrationEvaluations',
+                                             'runtimeMs', 'jointTail') if field in stage}
+        for k in legacy_stages if (stage := reference['optimization'].get(k)) is not None
+    }
+    selected = reference
+    if draft:
+        candidate, ctx = dict(draft['result']), draft['decoded']
+        candidate.pop('_decodedContext', None)
+        policy = copy.deepcopy(draft['policy'])
+        for name in ('operationBias', 'monthEndRouteTailMs'):
+            if policy and name in policy:
+                policy[name] = [[*key, value] for key, value in policy[name].items()]
+        opt = {k: v for k, v in reference['optimization'].items() if k not in legacy_stages}
+        opt.update(selected=overall_summary(candidate), selectedTrial=draft['trial'], selectedPolicyParameters=policy,
+                   selectedPolicy=policy['name'] if policy else 'legacy', selectedPlanStage=draft['source'])
+        candidate.update(trials=reference['trials'], optimization=opt)
+        raw = dict(candidate, optimization=copy.deepcopy(opt))
+        if ctx is not None:
+            from cp_reassignment import reassign_cp
+
+            ctx['options'] = dict(ctx['options'], optimizationObjective=OVERALL_MPS)
+            try:
+                if options.get('gaCpBlocks', True) and opt['algorithm'] == 'ga':
+                    candidate, ctx = _apply_protected_cp_stage(candidate, ctx, 'cpBlockReassignment',
+                                                                'cp-block-reassignment', reassign_cp, blocks=True)
+                candidate = apply_cp_delivery_stages(candidate, ctx, options)
+            except Exception as error:
+                report.update(rawDraftFallback='post-processing-error', failedStageType=type(error).__name__)
+                candidate = raw
+        key = overall_objective(candidate)
+        hard = audit(candidate)
+        report.update(attemptedRefinementRankKey=list(key), attemptedRefinementHardViolations=hard)
+        if hard or key < draft['score']:
+            report.update(rawDraftFallback='post-processing-audit' if hard else 'post-processing-rank')
+            candidate, key, hard = raw, draft['score'], []
+        report.update(draftTrial=draft['trial'], draftSource=draft['source'], draftRankKey=list(draft['score']),
+                      refinedRankKey=list(key), refinedHardViolations=hard,
+                      comparison=_compare_delivery(reference, candidate, report['referenceTrial'], 'overall-mps'))
+        if not hard and (reference_hard or key > reference_objective):
+            selected = candidate
+    if selected is reference and reference_hard:
+        raise ValueError('可行候选未通过排程硬约束核验')
+    report['selected'] = 'overall-ranked' if selected is not reference else 'previous-release-reference'
+    if draft and selected is reference:
+        report['comparedGraphStages'] = {k: candidate['optimization'][k]
+                                         for k in legacy_stages if k in candidate['optimization']}
+    selected['optimization']['overallComparison'] = report
+    selected['optimization']['candidatePortfolioReference'] = '4dad300'
+    selected['optimization']['selected'] = overall_summary(selected)
+    selected['options'] = dict(selected['options'], optimizationObjective=OVERALL_MPS)
+    return selected
 
 
 def apply_cp_exchange(incumbent, decoded, options):
@@ -1658,7 +1741,8 @@ def apply_cp_delivery_stages(incumbent, decoded, options):
 
             prior = incumbent['optimization']['lotDeliveryRepair']
             used = prior['graphEvaluations'] + prior['calibrationEvaluations']
-            protected = [row['lotKey'] for row in prior.get('newMonthLots', ())] if prior['applied'] else ()
+            aggregate = overall_mode(decoded['options'])
+            protected = [row['lotKey'] for row in prior.get('newMonthLots', ())] if prior['applied'] and not aggregate else ()
             incumbent, decoded = _apply_protected_cp_stage(
                 incumbent, decoded, 'lotFinalCpRepair', 'lot-final-cp-tail-repair', repair_final_cp,
                 budget=DEFAULT_BUDGET - used, protected_lots=protected,
@@ -1671,7 +1755,7 @@ def apply_cp_delivery_stages(incumbent, decoded, options):
                 from same_product_final_swap import repair_same_product_swap
 
                 used = tail['sharedGraphCalls']
-                if tail['applied']:
+                if tail['applied'] and not aggregate:
                     protected = [*protected, *(row['lotKey'] for row in tail['newMonthLots'])]
                 incumbent, decoded = _apply_protected_cp_stage(
                     incumbent, decoded, 'lotSameProductFinalSwap', 'lot-same-product-final-cp-swap',
@@ -1724,6 +1808,15 @@ def _apply_protected_cp_stage(incumbent, decoded, report_key, stage, search, *, 
         report.update(applied=False, skipReason='final-audit-failed', trialAfter=report['after'], after=report['before'])
         return incumbent, decoded
     report['after']['preparationWindowMinutes'] = improved['metrics']['preparationWindowMinutes']
+    if overall_mode(working['options']):
+        original = {p['ppn']: p['predicted'] for p in incumbent['productStats']}
+        current = {p['ppn']: p['predicted'] for p in improved['productStats']}
+        report['deliveryDeltaByPpn'] = signed_changes(original, current)
+        a = {lot['key']: lot for lot in incumbent['lots'] if incumbent['start'] <= lot['complete'] < incumbent['monthEnd']}
+        b = {lot['key']: lot for lot in improved['lots'] if improved['start'] <= lot['complete'] < improved['monthEnd']}
+        for field, difference, rows in (('newMonthLots', b.keys() - a.keys(), b), ('lostMonthLots', a.keys() - b.keys(), a)):
+            report[field] = [{'lotKey': key, 'lotId': rows[key]['id'], 'ppn': rows[key]['prod'],
+                              'wafer': rows[key]['wafer'], 'complete': rows[key]['complete']} for key in sorted(difference)]
     improved.update(optimization=optimization, trials=incumbent['trials'])
     optimization.update(selected=summary(improved), selectedPlanStage=report.get('solutionStage', stage))
     return improved, working
@@ -1731,7 +1824,7 @@ def _apply_protected_cp_stage(incumbent, decoded, report_key, stage, search, *, 
 
 def _audit_protected_cp_candidate(incumbent, working, report):
     from diagnostics import inspect_run
-    from optimizer import _delivery_shortfalls, _schedule_ends, _whole_schedule_changeovers
+    from optimizer import _delivery_shortfalls, _schedule_ends, _whole_schedule_changeovers, overall_objective
 
     audit_started = time.perf_counter()
     improved = render_decoded_schedule(working, report['after']['occupiedThrough'], True)
@@ -1743,15 +1836,19 @@ def _audit_protected_cp_candidate(incumbent, working, report):
     report['hardViolations'] = hard
     before, after = _schedule_ends(incumbent), _schedule_ends(improved)
     types = {machine['id']: machine['type'] for machine in improved['machines']}
-    if (hard or _delivery_shortfalls(improved, incumbent) or
-            any(task['type'] != types[task['machine']] for task in improved['cpTasks']) or
-            any(after[key] > value for key, value in before.items()) or
+    if (hard or any(task['type'] != types.get(task['machine']) for task in improved['cpTasks']) or
+            improved['metrics']['completedWafers'] != report['after']['completedWafers'] or
+            improved['metrics']['changeovers'] != report['after']['changeovers'] or
+            _whole_schedule_changeovers(improved) != report['after']['wholeScheduleChangeovers']):
+        return None
+    if overall_mode(working['options']):
+        fixed_tie = report.get('selected', {}).get('searchScope') == 'fixed-wip'
+        current, prior = overall_objective(improved), overall_objective(incumbent)
+        return improved if current > prior or (fixed_tie and current == prior) else None
+    if (_delivery_shortfalls(improved, incumbent) or any(after[key] > value for key, value in before.items()) or
             improved['metrics']['completedWafers'] < incumbent['metrics']['completedWafers'] or
             improved['metrics']['changeovers'] > incumbent['metrics']['changeovers'] or
             _whole_schedule_changeovers(improved) > _whole_schedule_changeovers(incumbent) or
-            improved['metrics']['completedWafers'] != report['after']['completedWafers'] or
-            improved['metrics']['changeovers'] != report['after']['changeovers'] or
-            _whole_schedule_changeovers(improved) != report['after']['wholeScheduleChangeovers'] or
             improved['metrics']['unscheduledLots'] != incumbent['metrics']['unscheduledLots']):
         return None
     return improved

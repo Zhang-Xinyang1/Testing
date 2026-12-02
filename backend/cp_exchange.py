@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from changeovers import CHANGE_TYPES
 from cp_reassignment import DAY_MS, ScheduleGraph, _wip_protection
+from schedule_ranking import graph_rank, overall_mode
 
 
 MAX_GRAPH_NODE_VISITS = 6_000_000
@@ -229,6 +230,7 @@ class ExchangeNeighborhood:
         started = time.perf_counter()
         seen = set()
         buckets = defaultdict(list)
+        aggregate = overall_mode(self.graph.ctx.get('options', {}))
         for generator in (self.replacements(), self.linked(), self.consolidate()):
             for moves, distance, kind in islice(generator, generation_budget // 3):
                 report['generatedCombinations'] += 1
@@ -238,7 +240,7 @@ class ExchangeNeighborhood:
                 seen.add(key)
                 edits = self.edit(key)
                 gain = sum(self.original_changes[idx] - self.changes(idx, chain) for idx, chain in edits.items())
-                if gain >= 0:
+                if gain >= 0 or aggregate:
                     risk = self.calendar_penalty(edits, key)
                     buckets[kind].append((risk > 0, -gain, risk, distance, key))
         report['rankedCombinations'] = sum(map(len, buckets.values()))
@@ -316,6 +318,8 @@ def exchange_cp(ctx, gap, *, evaluation_budget=1600):
     if report['referenceGraph'] != report['before'] or unchanged.completed != credited:
         return dict(report, skipReason='reference-graph-mismatch', runtimeMs=_elapsed(started))
     original_lots = {lot['key']: lot['complete'] for lot, _ in graph.lot_routes}
+    aggregate = overall_mode(ctx.get('options', {}))
+    baseline_rank = graph_rank(graph, unchanged) if aggregate else None
     evaluation_budget = min(evaluation_budget, MAX_GRAPH_NODE_VISITS // max(1, len(graph.operations)))
     longest = max((len(line) for line in graph.chains[:len(graph.machines)]), default=0)
     generation_budget = min(18_000, max(750, evaluation_budget * 8), MAX_RANKING_NODE_VISITS // max(1, 4 * longest))
@@ -339,6 +343,16 @@ def exchange_cp(ctx, gap, *, evaluation_budget=1600):
             rejected['frozen-predecessor' if graph.fixed_predecessor_conflict else 'cyclic'] += 1
             continue
         end = max(candidate.end[route[-1]] for _, route in graph.lot_routes)
+        if aggregate:
+            score = graph_rank(graph, candidate)
+            if score <= baseline_rank:
+                rejected['overall-objective'] += 1
+            else:
+                report['protectedImprovements'] += 1
+                if best is None or score > best[0]:
+                    best = score, candidate, end, edits, moves
+                    report['winningEvaluation'] = report['graphEvaluations']
+            continue
         if any(candidate.completed[ppn] < wafers for ppn, wafers in credited.items()):
             rejected['product-delivery'] += 1
         elif candidate.monthly > monthly or candidate.whole > whole:

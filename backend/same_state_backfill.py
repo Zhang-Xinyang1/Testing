@@ -190,7 +190,7 @@ def backfill_candidates(search, targets, placement, counts):
             for receiver, vindex, victim, donor in slot.donors(feeder, anchor, target, {source, resource}):
                 for rindex, back, deadline, right in slot.returns(victim, {source, resource, receiver}):
                     edit = _edit(slot, target, index, feeder, donor, vindex, back, rindex, deadline=deadline, next_key=right)
-                    if edit.detail['estimatedWholeChangeoverDelta'] > 0:
+                    if not search.aggregate and edit.detail['estimatedWholeChangeoverDelta'] > 0:
                         counts['estimatedChangeoverRejected'] += 1
                         continue
                     rank = (lot['complete'], edit.detail['estimatedWholeChangeoverDelta'],

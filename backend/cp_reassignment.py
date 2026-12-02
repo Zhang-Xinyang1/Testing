@@ -8,6 +8,7 @@ from typing import NamedTuple
 from changeovers import CHANGE_TYPES, machine_changeovers, transition
 from input_rules import parse_datetime
 from platforms import card_type_allows, dedicated_card_types
+from schedule_ranking import graph_rank, overall_mode, rank
 
 MINUTE_MS = 60_000
 DAY_MS = 24 * 60 * MINUTE_MS
@@ -426,12 +427,14 @@ def reassign_cp(ctx, gap, *, blocks=False):
     completed, monthly, whole = original_completed, original_monthly, original_whole
     wafer_count = sum(completed.values())
     solution = None
+    aggregate = overall_mode(ctx.get('options', {}))
+    selected_rank = rank(wafer_count, monthly, whole, original_span, original_horizon)
     cap, visits = ((MAX_BLOCK_EVALUATIONS, MAX_BLOCK_NODE_VISITS) if blocks else (MAX_EVALUATIONS, MAX_NODE_VISITS))
     evaluation_budget = min(cap, visits // max(1, len(graph.operations)))
     report['evaluationBudget'] = evaluation_budget
 
     def evaluate():
-        nonlocal completed, monthly, whole, solution, wafer_count
+        nonlocal completed, monthly, whole, solution, wafer_count, selected_rank
         report['graphEvaluations'] += 1
         candidate = graph.calculate()
         if candidate is None:
@@ -439,13 +442,19 @@ def reassign_cp(ctx, gap, *, blocks=False):
             report[reason] += 1
             return False
         report['validGraphEvaluations'] += 1
-        if (candidate.monthly > monthly or candidate.whole > whole or candidate.span > original_horizon or
-                any(candidate.completed[ppn] < q for ppn, q in completed.items()) or
-                any(candidate.end[route[-1]] > original_span for _, route in graph.lot_routes)):
-            return False
         count = sum(candidate.completed.values())
-        if candidate.monthly == monthly and count <= wafer_count:
-            return False
+        if aggregate:
+            key = graph_rank(graph, candidate)
+            if key <= selected_rank:
+                return False
+            selected_rank = key
+        else:
+            if (candidate.monthly > monthly or candidate.whole > whole or candidate.span > original_horizon or
+                    any(candidate.completed[ppn] < q for ppn, q in completed.items()) or
+                    any(candidate.end[route[-1]] > original_span for _, route in graph.lot_routes)):
+                return False
+            if candidate.monthly == monthly and count <= wafer_count:
+                return False
         solution = candidate
         completed, monthly, whole = candidate.completed, candidate.monthly, candidate.whole
         wafer_count = count

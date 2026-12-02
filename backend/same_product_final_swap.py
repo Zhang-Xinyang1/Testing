@@ -10,6 +10,7 @@ from cp_delivery import Edit, _apply_edit
 from cp_exchange import _elapsed, _metrics
 from cp_reassignment import MINUTE_MS, ScheduleGraph, _wip_protection
 from lot_delivery_repair import RepairSearch
+from schedule_ranking import graph_rank
 
 MAX_PAIR_CHECKS = 768
 MAX_CANDIDATES = 4
@@ -290,7 +291,7 @@ def repair_same_product_swap(ctx, gap, *, budget, protected_lots=()):
             for finish, _, next_key in placed
             if next_key is not None and next_key not in keys
         ]
-        if any(value < 0 for value in slack):
+        if not search.aggregate and any(value < 0 for value in slack):
             continue
         score = (-gain, -min(slack, default=0), max(row[1] for row in placed), keys)
         certified.append((score, rows, keys, loc, placed))
@@ -307,13 +308,16 @@ def repair_same_product_swap(ctx, gap, *, budget, protected_lots=()):
     }
     ovens = [key for key, op in enumerate(graph.operations) if op.kind == "bake"]
     attempts = []
+    selected = None
     for _, rows, keys, loc, placed in islice(
         sorted(certified, key=lambda item: item[0]), budget
     ):
         edit = _swap(graph, keys, loc)
         plan = search.trial(edit, "same-product-final-cp-swap")
         _, last, gain, failures = search.assess(plan)
-        if plan is not None:
+        if plan is not None and search.aggregate and not search.improves(plan):
+            failures.append('overall-objective')
+        if plan is not None and not search.aggregate:
             if gain <= 0:
                 failures.append("no-month-delivery-gain")
             if any(
@@ -338,6 +342,13 @@ def repair_same_product_swap(ctx, gap, *, budget, protected_lots=()):
         attempts.append(attempt)
         if failures:
             continue
+        score = graph_rank(graph, plan)
+        if selected is None or score > selected[0]:
+            selected = score, keys, edit, plan, last, placed
+        if not search.aggregate:
+            break
+    if selected:
+        _, keys, edit, plan, last, placed = selected
         adjustments = []
         for key, estimated in zip(keys, placed):
             op = graph.operations[key]
@@ -400,7 +411,6 @@ def repair_same_product_swap(ctx, gap, *, budget, protected_lots=()):
         report["after"]["wholeSchedulePreparationMinutes"] = _preparation_minutes(
             graph, plan
         )
-        break
     report.update(
         graphEvaluations=search.report["graphEvaluations"],
         graphEvaluationMs=round(1000 * search.graph_seconds, 2),
