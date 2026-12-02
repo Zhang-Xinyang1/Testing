@@ -109,8 +109,9 @@ def main():
         parser.error('the selected restriction mode requires an incumbent source')
     if args.strict_reference and not args.strict_improve:
         parser.error('--strict-reference requires --strict-improve')
-    if args.resource_order_template and (args.mode != 'fixed-order-calendar' or args.cp_order_template):
-        parser.error('--resource-order-template requires --mode fixed-order-calendar and no CP template')
+    if args.resource_order_template and (args.cp_order_template or args.group_neighborhood or not (
+            args.mode == 'fixed-order-calendar' or (args.mode == 'neighborhood' and args.neighborhood_flexible_calendar))):
+        parser.error('--resource-order-template requires fixed-order-calendar or a flexible dateline neighborhood')
     if args.out.exists():
         parser.error('--out already exists')
     if args.progress_jsonl and args.progress_jsonl.exists():

@@ -87,6 +87,13 @@ class TestProofQueue(unittest.TestCase):
         self.assertEqual(wafers, projected['rank'][0])
         self.assertGreaterEqual(min(row['blockStart'] for row in projected['schedule']['cpTasks']
                                     if row['lotKey'] == 'LOT-000001'), parse_date(shifted['lots'][0][4]))
+        reopened = solve_exact(shifted, wall_seconds=8, hint=target, mode='neighborhood',
+                               neighborhood_flexible_calendar=True, neighborhood_size=1,
+                               resource_order_template=reference['schedule'])
+        self.assertEqual(reopened['templateReleaseImpactLots'], 1)
+        findings, wafers = inspect_run({'input': shifted, 'result': reopened['schedule']})
+        self.assertFalse([row for row in findings if row['code'].startswith('R')])
+        self.assertEqual(wafers, reopened['rank'][0])
         group = dict(kind='cp-machine-in', lotKey=task['lotKey'], opIndex=task['opIndex'],
                      machines=['DEMO-CP-01'])
         ranks = []

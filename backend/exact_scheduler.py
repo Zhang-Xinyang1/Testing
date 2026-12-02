@@ -759,6 +759,22 @@ def _rank_targets(score, grid):
     return int(score[0]), -int(score[1]), -int(score[2]), grid.at(-score[3]), grid.at(-score[4])
 
 
+def _donor_release_impacts(ctx, template):
+    block_starts = {(row['lotKey'], row['opIndex']): row['blockStart'] for row in template['cpTasks']}
+    impacted = []
+    for lot in ctx['lots']:
+        earliest, delay = lot['ready'], 0
+        for index, (step, _, amount) in enumerate(lot['ops']):
+            if step != 'QTIME1':
+                earliest = max(earliest, ctx['start'])
+            if step.startswith('CP') and (lot['key'], index) in block_starts:
+                delay = max(delay, earliest - block_starts[lot['key'], index])
+            earliest += _operation_duration(lot, step, amount)
+        if delay:
+            impacted.append((-delay, lot['key']))
+    return [key for _, key in sorted(impacted)]
+
+
 def _require_group_moves(model, cp, machines, group, minimum):
     if not minimum:
         return
@@ -825,8 +841,9 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('严格改进基准须指定目标层级')
     if cp_order_template and not fixed_order:
         raise ValueError('CP 次序候选只适用于固定顺序模式')
-    if resource_order_template is not None and (mode != 'fixed-order-calendar' or cp_order_template):
-        raise ValueError('资源模板须使用活动日历固定顺序模式，且不能叠加 CP 次序模板')
+    if resource_order_template is not None and (cp_order_template or group_neighborhood
+            or not (mode == 'fixed-order-calendar' or (mode == 'neighborhood' and neighborhood_flexible_calendar))):
+        raise ValueError('资源模板须使用固定顺序或定向邻域的活动日历模式')
     if partition and (mode != 'full' or not (all_monthly or strict_improve)):
         raise ValueError('证明分支只适用于全量完工或严格改进的完整模型')
     partition_choices = [parse_branch(branch) for branch in partition]
@@ -906,8 +923,11 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     model = _ScheduleModel(filter_hints=all_monthly)
     cp_movable, bake_movable, windows, group = None, None, None, None
     retimable, group_minimum = set(), 0
+    release_impacts = (_donor_release_impacts(ctx, resource_order_template)
+                       if resource_order_template is not None else [])
     if mode == 'neighborhood':
         focus = list(required_monthly_lots)
+        focus.extend(release_impacts[neighborhood_offset:neighborhood_offset + neighborhood_size])
         group_receivers = False
         if group_neighborhood is not None:
             group_neighborhood = dict(group_neighborhood)
@@ -918,11 +938,11 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 target_count=neighborhood_size, **group_neighborhood)
             focus.extend(group.target_lots)
         cp_movable, bake_movable = neighborhood_operations(
-            hint, neighborhood_size, neighborhood_offset, focus, neighborhood_fill_on_time)
+            timing_hint, neighborhood_size, neighborhood_offset, focus, neighborhood_fill_on_time)
         if group is not None:
             cp_movable |= group.cp_keys
             retimable = group_retiming_operations(hint, group, cp_movable, group_receivers)
-        windows = _timing_windows(hint, cp_movable | bake_movable, grid, neighborhood_window_hours,
+        windows = _timing_windows(timing_hint, cp_movable | bake_movable, grid, neighborhood_window_hours,
                                   retimable)
     has_neighborhood_windows = windows is not None
     mandatory_monthly = set(required_monthly_lots)
@@ -1134,6 +1154,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 resourceOrderTemplate=resource_order_template is not None,
                 resourceTemplateInputSha256=(resource_order_template.get('changeovers', {}).get('inputSha256')
                                              if resource_order_template is not None else None),
+                templateReleaseImpactLots=len(release_impacts),
                 renderSeconds=monotonic()-render_started, totalSeconds=monotonic()-started,
                 calendarPolicy=('flexible-windows' if calendar is not None else
                                 'production-nominal-plus-incumbent-grace' if grace else 'production-nominal'),
