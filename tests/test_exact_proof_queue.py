@@ -46,6 +46,20 @@ class TestProofQueue(unittest.TestCase):
         self.assertIsNone(classify(dict(result, stages=[dict(objective='monthlyChangeovers', status='UNKNOWN')]),
                                    path, self.settings))
 
+    def test_prefix_proof_results_are_bound_to_their_cover_and_witnesses_need_replay(self):
+        path = [dict(decision=dict(kind='lot-in-month', lotKey='DEMO'), positive=True)]
+        settings = dict(self.settings, modelDomain='prefix', allMonthly=False, prefixMonthlyWindows=True,
+                        objective='completedWafers', cpEncoding='lazy', bakeEncoding='sorted')
+        replay = dict(proofPartition=path, modelTimeQuantumUs=1000, cpEncoding='lazy', bakeEncoding='sorted',
+                      boundScope='extendible-production-prefix-with-accepted-calendars', strictTarget=4,
+                      timing=dict(monthlyWindows={}), prefix=None,
+                      stage=dict(objective='completedWafers', status='INFEASIBLE'))
+        self.assertEqual(classify(replay, path, settings), 'model-infeasible')
+        self.assertIsNone(classify(replay, [], settings))
+        self.assertIsNone(classify(dict(replay, strictTarget=None), path, settings))
+        witness = dict(replay, stage=dict(objective='completedWafers', status='FEASIBLE'), prefix={'lots': []})
+        self.assertEqual(classify(witness, path, settings), 'prefix-witness')
+
     def test_both_start_branches_on_a_coarse_grid(self):
         try:
             from exact_scheduler import solve_exact

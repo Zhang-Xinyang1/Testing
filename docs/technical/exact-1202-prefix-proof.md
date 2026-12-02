@@ -23,3 +23,5 @@ CP 从准备开始计资源前缀，BAKE 从开炉计资源前缀。保留截至
 `--bake-encoding sorted` 将略去的 BAKE 工序放在最后的非活动位置。真实工序仍按同配方、同开炉时点最多四道组合，沿用原放行、冷却和炉腔日历。池化可选模型与排序可选模型的小例已比较所有目标相关的工序和占用投影。
 
 `--proof-partition` 读取由 `lot-in-month` 决策与布尔方向组成的 JSON 路径。给同一 Lot 创建月内及跨月两叶，其并集覆盖父域。在任一叶中，其他迟批仍允许保留工艺前缀；同一严格目标的全域不可行须覆盖全部叶。
+
+使用 `tools/exact_proof_queue.py` 初始化时可选 `--model-domain prefix --prefix-monthly-windows --bake-encoding sorted --cp-encoding lazy`。队列固定原输入、选项、严格基准及共同的时基，按互补 Lot 月内状态拆叶，记录每一份模型摘要、状态和日志。`--prefix-completion-seconds` 为可行前缀单列完整续排预算，取得完整排程后仍按原冻结独立验收。队列中全部叶的模型证据还须经过原业务覆盖审核。

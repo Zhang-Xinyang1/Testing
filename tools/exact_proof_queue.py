@@ -31,7 +31,8 @@ def digest(path):
 
 def source_identity():
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    sources = sorted((*ROOT.glob('backend/*.py'), ROOT / 'tools/exact_schedule.py', Path(__file__).resolve()))
+    sources = sorted((*ROOT.glob('backend/*.py'), ROOT / 'tools/exact_schedule.py',
+                      ROOT / 'tools/exact_prefix.py', Path(__file__).resolve()))
     return {'revision': revision, 'python': sys.version, 'ortools': version('ortools'),
             'sourceSha256': {path.relative_to(ROOT).as_posix(): digest(path) for path in sources}}
 
@@ -76,11 +77,14 @@ def show(db):
     settings = decode(db.execute('SELECT value FROM settings').fetchone()[0])
     if any(leaf['outcome'] == 'verified-witness' for leaf in leaves):
         outcome = 'witness-awaits-independent-review'
+    elif any(leaf['outcome'] == 'prefix-witness' for leaf in leaves):
+        outcome = 'prefix-witness-awaits-full-replay-and-independent-review'
     elif all(leaf['outcome'] == 'model-infeasible' for leaf in leaves):
         outcome = 'modeled-domain-infeasible-awaits-coverage-and-independent-review'
     else:
         outcome = 'open'
-    return dict(outcome=outcome, objective=settings['objective'], allMonthly=settings['allMonthly'], leaves=leaves)
+    return dict(outcome=outcome, objective=settings['objective'], allMonthly=settings['allMonthly'],
+                modelDomain=settings.get('modelDomain', 'full'), leaves=leaves)
 
 
 def initialize(db, settings):
@@ -101,6 +105,8 @@ def split(db, node, decision):
         settings = decode(db.execute('SELECT value FROM settings').fetchone()[0])
         if settings.get('lotSymmetry'):
             raise ValueError('A lot symmetry root cannot be split by a Lot identity; start a separate queue')
+        if settings.get('modelDomain') == 'prefix' and decision['kind'] != 'lot-in-month':
+            raise ValueError('A month-prefix queue may only split by a Lot month indicator')
         row = db.execute('SELECT path, split, outcome FROM nodes WHERE id = ?', (node,)).fetchone()
         if row is None or row[1] is not None or row[2] is not None:
             raise ValueError('Only a pending leaf can be split')
@@ -163,8 +169,7 @@ def _run_guarded(command, log, limit_bytes):
 
 
 def classify(result, path, settings):
-    if (result.get('mode') != 'full' or result.get('proofPartition') != path
-            or result.get('allMonthly') != settings['allMonthly']
+    if (result.get('proofPartition') != path
             or result.get('modelTimeQuantumUs') != settings['timeQuantumUs']
             or result.get('cpEncoding', 'explicit') != settings.get('cpEncoding', 'explicit')
             or result.get('bakeEncoding', 'explicit') != settings.get('bakeEncoding', 'explicit')
@@ -172,6 +177,20 @@ def classify(result, path, settings):
             or result.get('lotSymmetry', False) != settings.get('lotSymmetry', False)
             or result.get('lazyPhysicalArcs', False) != settings.get('lazyPhysicalArcs', False)
             or result.get('lazyLinkRoundBudget') != settings.get('lazyLinkSeconds')):
+        return None
+    if settings.get('modelDomain') == 'prefix':
+        stage = result.get('stage', {})
+        if (result.get('boundScope') != 'extendible-production-prefix-with-accepted-calendars'
+                or stage.get('objective') != settings['objective'] or type(result.get('strictTarget')) is not int
+                or (result.get('timing', {}).get('monthlyWindows') is not None)
+                != settings.get('prefixMonthlyWindows', False)):
+            return None
+        if stage.get('status') == 'INFEASIBLE' and result.get('prefix') is None:
+            return 'model-infeasible'
+        if stage.get('status') in ('FEASIBLE', 'OPTIMAL') and result.get('prefix') is not None:
+            return 'prefix-witness'
+        return None
+    if result.get('mode') != 'full' or result.get('allMonthly') != settings['allMonthly']:
         return None
     challenge = result.get('strictImprovement')
     expected = settings['objective'] or 'completedWafers'
@@ -187,6 +206,45 @@ def classify(result, path, settings):
             and audit.get('hardViolations') == [] and audit.get('completedWafers') == result['rank'][0]):
         return 'verified-witness'
     return None
+
+
+def _proof_command(settings, predicates, result_path, events, wall_seconds):
+    prefix = settings.get('modelDomain') == 'prefix'
+    tool = 'exact_prefix.py' if prefix else 'exact_schedule.py'
+    command = [sys.executable, '-B', str(ROOT / 'tools' / tool), settings['input']['path'],
+               '--out', str(result_path), '--wall-seconds', str(wall_seconds),
+               '--time-quantum-us', str(settings['timeQuantumUs']), '--proof-partition', str(predicates),
+               '--cp-encoding', settings.get('cpEncoding', 'explicit'),
+               '--bake-encoding', settings.get('bakeEncoding', 'explicit'), '--progress-jsonl', str(events)]
+    for item in ('options', 'hint'):
+        if settings.get(item):
+            command.extend(('--' + item, settings[item]['path']))
+    if prefix:
+        reference = settings.get('strict-reference') or settings['hint']
+        command.extend(('--strict-reference', reference['path'], '--objective', settings['objective']))
+        if settings.get('prefixMonthlyWindows'):
+            command.append('--monthly-windows')
+        if settings.get('prefixCompletionSeconds') is not None:
+            command.extend(('--complete-out', str(result_path.parent / 'complete.json.gz'),
+                            '--completion-seconds', str(settings['prefixCompletionSeconds'])))
+    else:
+        command.extend(('--mode', 'full', '--workers', '1', '--capacity-cuts', settings['capacityCuts'],
+                        '--record-model-digest', '--solver-presolve', settings.get('solverPresolve', 'auto')))
+        if settings.get('strict-reference'):
+            command.extend(('--strict-reference', settings['strict-reference']['path']))
+        if settings['objective']:
+            command.extend(('--strict-improve', settings['objective']))
+        if settings['allMonthly']:
+            command.append('--all-monthly')
+        if settings.get('compactCards'):
+            command.append('--compact-cards')
+        if settings.get('lotSymmetry'):
+            command.append('--lot-symmetry')
+    if settings.get('lazyLinkSeconds') is not None:
+        command.extend(('--lazy-link-seconds', str(settings['lazyLinkSeconds'])))
+    if settings.get('lazyPhysicalArcs'):
+        command.append('--lazy-physical-arcs')
+    return command
 
 
 def run_leaf(db, directory, node, wall_seconds, private_gib):
@@ -210,32 +268,11 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
         predicates, result_path, log, events = (output / name for name in (
             'partition.json', 'result.json.gz', 'solver.log', 'events.jsonl'))
         atomic_json(predicates, path)
-        command = [sys.executable, '-B', str(ROOT / 'tools/exact_schedule.py'), settings['input']['path'],
-                   '--out', str(result_path), '--mode', 'full', '--wall-seconds', str(wall_seconds),
-                   '--workers', '1', '--time-quantum-us', str(settings['timeQuantumUs']),
-                   '--capacity-cuts', settings['capacityCuts'], '--proof-partition', str(predicates),
-                   '--cp-encoding', settings.get('cpEncoding', 'explicit'), '--record-model-digest',
-                   '--bake-encoding', settings.get('bakeEncoding', 'explicit'),
-                   '--solver-presolve', settings.get('solverPresolve', 'auto'), '--progress-jsonl', str(events)]
-        for item in ('options', 'hint', 'strict-reference'):
-            if settings.get(item):
-                command.extend(('--' + item, settings[item]['path']))
-        if settings['objective']:
-            command.extend(('--strict-improve', settings['objective']))
-        if settings['allMonthly']:
-            command.append('--all-monthly')
-        if settings.get('compactCards'):
-            command.append('--compact-cards')
-        if settings.get('lotSymmetry'):
-            command.append('--lot-symmetry')
-        if settings.get('lazyLinkSeconds') is not None:
-            command.extend(('--lazy-link-seconds', str(settings['lazyLinkSeconds'])))
-        if settings.get('lazyPhysicalArcs'):
-            command.append('--lazy-physical-arcs')
+        command = _proof_command(settings, predicates, result_path, events, wall_seconds)
         detail = dict(node=node, command=command, wallBudgetSeconds=wall_seconds, maxPrivateGiB=private_gib,
                       frozenSettings=settings, reproducedCode=actual_code, partitionSha256=digest(predicates))
         refinement_path = None
-        if settings.get('cpEncoding') == 'lazy':
+        if settings.get('cpEncoding') == 'lazy' and settings.get('modelDomain') != 'prefix':
             refinement_path = directory / 'cp-refinements.json'
             command.extend(('--cp-refinements', str(refinement_path)))
             if refinement_path.is_file():
@@ -256,10 +293,16 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
             with gzip.open(result_path, 'rt', encoding='utf-8') as stream:
                 result = json.load(stream)
             outcome = classify(result, path, settings)
-            detail.update(resultSha256=digest(result_path), stages=result.get('stages'),
+            detail.update(resultSha256=digest(result_path), stages=result.get('stages', [result.get('stage')]),
                           strictImprovement=result.get('strictImprovement'), actualQuantumUs=result.get('modelTimeQuantumUs'),
                           sourceTimeQuantumUs=result.get('sourceTimeQuantumUs'),
                           inputSha256=result.get('inputSha256'), score=result.get('score'))
+            if settings.get('modelDomain') == 'prefix':
+                detail.update(assumedPrefix=result.get('assumedPrefix'), strictTarget=result.get('strictTarget'),
+                              completion=result.get('completion'), timing=result.get('timing'))
+                complete_path = result_path.parent / 'complete.json.gz'
+                if complete_path.is_file():
+                    detail['completeSha256'] = digest(complete_path)
         detail['outcome'] = outcome or 'open'
         atomic_json(output / 'attempt.json', detail)
         db.execute('INSERT INTO attempts VALUES (?, ?, ?)', (attempt, node, json.dumps(detail)))
@@ -278,6 +321,9 @@ def main():
     creation.add_argument('--hint', type=Path)
     creation.add_argument('--strict-reference', type=Path)
     creation.add_argument('--objective', choices=OBJECTIVES)
+    creation.add_argument('--model-domain', choices=('full', 'prefix'), default='full')
+    creation.add_argument('--prefix-monthly-windows', action='store_true')
+    creation.add_argument('--prefix-completion-seconds', type=float)
     creation.add_argument('--all-monthly', action='store_true')
     creation.add_argument('--time-quantum-us', type=int, required=True)
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
@@ -307,6 +353,16 @@ def main():
             parser.error('--strict-reference requires --objective')
         if args.time_quantum_us <= 0:
             parser.error('the fixed time quantum must be positive')
+        if args.model_domain == 'prefix' and (args.objective not in OBJECTIVES[:2] or args.all_monthly
+                or args.cp_encoding == 'sorted' or args.bake_encoding == 'explicit'
+                or args.compact_cards or args.lot_symmetry or args.capacity_cuts != 'none'
+                or args.solver_presolve != 'auto'):
+            parser.error('prefix proofs require one of the first two scores and supported prefix encodings')
+        if args.prefix_monthly_windows and args.model_domain != 'prefix':
+            parser.error('prefix time windows require --model-domain prefix')
+        if args.prefix_completion_seconds is not None and (args.model_domain != 'prefix'
+                or not isfinite(args.prefix_completion_seconds) or args.prefix_completion_seconds <= 0):
+            parser.error('prefix completion requires a positive finite budget and --model-domain prefix')
         if args.cp_encoding == 'lazy' and args.capacity_cuts != 'none' and not args.all_monthly:
             parser.error('capacity cuts with lazy CP require --all-monthly')
         if args.compact_cards and args.objective not in (None, 'completedWafers', 'monthlyChangeovers'):
@@ -318,6 +374,8 @@ def main():
             parser.error('physical CP refinement requires lazy encoding')
         settings = dict(input=identity(args.input), options=identity(args.options), hint=identity(args.hint),
                         objective=args.objective, allMonthly=args.all_monthly, timeQuantumUs=args.time_quantum_us,
+                        modelDomain=args.model_domain, prefixMonthlyWindows=args.prefix_monthly_windows,
+                        prefixCompletionSeconds=args.prefix_completion_seconds,
                         capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding,
                         bakeEncoding=args.bake_encoding,
                         compactCards=args.compact_cards,
