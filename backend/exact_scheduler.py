@@ -584,7 +584,7 @@ def _add_solution_hint(model, solver):
         model.add_hint(model.get_int_var_from_proto_index(index), value)
 
 
-def _solve_lazy_stage(model, solver, name, lazy_cp, progress, record_model_digest, stop_at_valid):
+def _solve_lazy_stage(model, solver, name, lazy_cp, progress, record_model_digest, stop_at_valid, save_refinements):
     deadline = monotonic() + solver.parameters.max_time_in_seconds
     rounds = []
     while True:
@@ -602,14 +602,19 @@ def _solve_lazy_stage(model, solver, name, lazy_cp, progress, record_model_diges
             progress(dict(result, event='relaxation-round', objective=name, round=len(rounds)))
         if not missing:
             return status, witness, rounds
-        if monotonic() >= deadline:
+        if monotonic() >= deadline and save_refinements is None:
             return cp_model.UNKNOWN, witness, rounds
         lazy_cp.refine(solver)
+        if save_refinements is not None:
+            save_refinements(lazy_cp.refinement_snapshot())
+        if monotonic() >= deadline:
+            return cp_model.UNKNOWN, witness, rounds
         _add_solution_hint(model, solver)
 
 
 def _solution_stages(model, objectives, deadline, workers, seed, progress, scope,
-                     primary_upper, lightly_preprocess, challenge, all_monthly, record_model_digest, lazy_cp):
+                     primary_upper, lightly_preprocess, challenge, all_monthly, record_model_digest, lazy_cp,
+                     save_refinements, solver_presolve):
     first_index = OBJECTIVES.index(challenge) if challenge else 0
     stages, best, proven_prefix = [], None, first_index == 0
     if lightly_preprocess and not challenge and not all_monthly and lazy_cp is None:
@@ -661,7 +666,7 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             # Give CP-SAT a repair attempt before unrestricted search.
             solver.parameters.repair_hint = True
             solver.parameters.hint_conflict_limit = 5000
-        if lightly_preprocess and lazy_cp is None:
+        if solver_presolve is False or (solver_presolve is None and lightly_preprocess):
             # Avoid expanding the large predecessor-domain arrays during
             # presolve before CP-SAT has a chance to register the warm start.
             solver.parameters.cp_model_presolve = False
@@ -675,7 +680,7 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             status = solver.solve(model, witness)
         else:
             status, witness, rounds = _solve_lazy_stage(model, solver, name, lazy_cp, progress,
-                                                        record_model_digest, name == challenge)
+                                                        record_model_digest, name == challenge, save_refinements)
             model_digest = rounds[-1]['modelProtoSha256']
         row = dict(objective=name, status=solver.status_name(status), wallSeconds=monotonic()-started,
                    solverWallSeconds=(solver.wall_time if rounds is None else sum(r['wallSeconds'] for r in rounds)),
@@ -773,7 +778,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 time_quantum_us=None, group_neighborhood=None,
                 neighborhood_flexible_calendar=False, all_monthly=False,
                 neighborhood_fill_on_time=False, cp_order_template=None,
-                partition=(), capacity_cut_mode='none', record_model_digest=False, cp_encoding='explicit'):
+                partition=(), capacity_cut_mode='none', record_model_digest=False, cp_encoding='explicit',
+                cp_refinements=(), save_refinements=None, solver_presolve=None):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -793,6 +799,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if cp_encoding not in ('explicit', 'lazy') or (cp_encoding == 'lazy' and (
             mode != 'full' or not (all_monthly or strict_improve) or capacity_cut_mode != 'none')):
         raise ValueError('按需加载 CP 前驱适用于无冗余工作量行的完整全月或严格改进模型')
+    if (cp_refinements or save_refinements is not None) and cp_encoding != 'lazy':
+        raise ValueError('CP 前驱补边档案只适用于按需加载模型')
+    if solver_presolve is not None and type(solver_presolve) is not bool:
+        raise ValueError('预处理选项须为布尔值')
     if (neighborhood_window_hours is not None or group_neighborhood is not None
             or neighborhood_flexible_calendar or neighborhood_fill_on_time) and mode != 'neighborhood':
         raise ValueError('工序时间窗和机群改派只适用于精确邻域')
@@ -881,6 +891,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         cp = lazy_cp = add_lazy_cp_resources(
             model, cp_ops, ctx['machines'], data, grid.at, grid.duration, grid.at(ctx['monthEnd']),
             hint=resource_hint, calendar_intervals=calendar_intervals, lazy_uniqueness=True)
+        lazy_cp.replay_refinements(cp_refinements)
     else:
         cp = add_cp_resources(model, cp_ops, ctx['machines'], data, grid.at, grid.duration,
                               grid.at(ctx['monthEnd']), hint=resource_hint,
@@ -976,7 +987,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     solver, stages = _solution_stages(model, objectives, deadline, workers,
                                      int(options.get('seed', 0)), progress, scope, primary_upper,
                                      hint is not None and not restricted and len(cp_ops) >= 256,
-                                     strict_improve, all_monthly, record_model_digest, lazy_cp)
+                                     strict_improve, all_monthly, record_model_digest, lazy_cp,
+                                     save_refinements, solver_presolve)
     schedule, rank = None, None
     render_started = monotonic()
     if solver is not None:
@@ -1022,6 +1034,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 allMonthly=all_monthly,
                 proofPartition=list(partition),
                 cpEncoding=cp_encoding,
+                requestedSolverPresolve=solver_presolve,
                 routeWindowOperations=len(route_bounds.timing_windows) if route_bounds is not None else 0,
                 routeInfeasibleLots=len(route_bounds.infeasible_lots) if route_bounds is not None else 0,
                 capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,

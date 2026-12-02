@@ -8,6 +8,7 @@ from importlib.metadata import version
 import json
 from math import isfinite
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -206,7 +207,7 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
                    '--workers', '1', '--time-quantum-us', str(settings['timeQuantumUs']),
                    '--capacity-cuts', settings['capacityCuts'], '--proof-partition', str(predicates),
                    '--cp-encoding', settings.get('cpEncoding', 'explicit'), '--record-model-digest',
-                   '--progress-jsonl', str(events)]
+                   '--solver-presolve', settings.get('solverPresolve', 'auto'), '--progress-jsonl', str(events)]
         for item in ('options', 'hint'):
             if settings[item]:
                 command.extend(('--' + item, settings[item]['path']))
@@ -216,11 +217,23 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
             command.append('--all-monthly')
         detail = dict(node=node, command=command, wallBudgetSeconds=wall_seconds, maxPrivateGiB=private_gib,
                       frozenSettings=settings, reproducedCode=actual_code, partitionSha256=digest(predicates))
+        refinement_path = None
+        if settings.get('cpEncoding') == 'lazy':
+            refinement_path = directory / 'cp-refinements.json'
+            command.extend(('--cp-refinements', str(refinement_path)))
+            if refinement_path.is_file():
+                input_snapshot = output / 'cp-refinements-before.json'
+                shutil.copyfile(refinement_path, input_snapshot)
+                detail['inputRefinementsSha256'] = digest(input_snapshot)
         atomic_json(output / 'request.json', detail)
         returncode, peak, stopped = _run_guarded(command, log, int(private_gib * 1024**3))
         detail.update(returnCode=returncode, peakPrivateBytes=peak, stoppedForMemory=stopped, logSha256=digest(log))
         if events.is_file():
             detail['eventsSha256'] = digest(events)
+        if refinement_path is not None and refinement_path.is_file():
+            output_snapshot = output / 'cp-refinements-after.json'
+            shutil.copyfile(refinement_path, output_snapshot)
+            detail['outputRefinementsSha256'] = digest(output_snapshot)
         outcome = None
         if not stopped and returncode in (0, 2) and result_path.is_file():
             with gzip.open(result_path, 'rt', encoding='utf-8') as stream:
@@ -250,6 +263,7 @@ def main():
     creation.add_argument('--time-quantum-us', type=int, required=True)
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
     creation.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='explicit')
+    creation.add_argument('--solver-presolve', choices=('auto', 'on', 'off'), default='auto')
     division = commands.add_parser('split')
     division.add_argument('node')
     division.add_argument('--decision', type=Path, required=True)
@@ -271,7 +285,8 @@ def main():
             parser.error('lazy CP encoding requires --capacity-cuts none')
         settings = dict(input=identity(args.input), options=identity(args.options), hint=identity(args.hint),
                         objective=args.objective, allMonthly=args.all_monthly, timeQuantumUs=args.time_quantum_us,
-                        capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding, code=source_identity())
+                        capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding,
+                        solverPresolve=args.solver_presolve, code=source_identity())
         queue.mkdir(parents=True)
     elif not (queue / 'queue.sqlite3').is_file():
         parser.error('the requested proof queue does not exist')

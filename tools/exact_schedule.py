@@ -62,6 +62,8 @@ def main():
                         help='redundant CP capacity constraints for full monthly completion')
     parser.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='explicit',
                         help='build all CP predecessor links or materialize them during full proof search')
+    parser.add_argument('--cp-refinements', type=Path, help='read and update a CP predecessor refinement snapshot')
+    parser.add_argument('--solver-presolve', choices=('auto', 'on', 'off'), default='auto')
     parser.add_argument('--cp-order-template', type=Path,
                         help='optional JSON rows of lotKey, opIndex and proposed machine, card or order marker')
     parser.add_argument('--neighborhood-size', type=int, default=6)
@@ -102,6 +104,8 @@ def main():
         parser.error('--progress-jsonl already exists')
     if args.progress_jsonl:
         args.progress_jsonl.parent.mkdir(parents=True, exist_ok=True)
+    if args.cp_refinements and args.cp_encoding != 'lazy':
+        parser.error('--cp-refinements requires --cp-encoding lazy')
     group = None
     if args.group_neighborhood:
         bottleneck, bridge, relief = args.group_chain or ('CP-A', 'CP-C', 'CP-B')
@@ -149,12 +153,22 @@ def main():
                 parser.error('duplicate operation in the CP order template')
             template[key] = row
     partition = _read(args.proof_partition) if args.proof_partition else []
+    refinements = (_read(args.cp_refinements)['arcs']
+                   if args.cp_refinements and args.cp_refinements.is_file() else ())
     prepared = monotonic()
     remaining = args.wall_seconds - (prepared - started)
 
     def progress(event):
         with args.progress_jsonl.open('a', encoding='utf-8') as stream:
             stream.write(json.dumps(dict(event, elapsedSeconds=monotonic() - started)) + '\n')
+
+    def save_refinements(arcs):
+        args.cp_refinements.parent.mkdir(parents=True, exist_ok=True)
+        staged = args.cp_refinements.with_name(args.cp_refinements.name + '.tmp')
+        writer = gzip.open if args.cp_refinements.suffix == '.gz' else open
+        with writer(staged, 'wt', encoding='utf-8') as stream:
+            json.dump({'arcs': arcs}, stream)
+        staged.replace(args.cp_refinements)
 
     if remaining > 0:
         response = solve_exact(data, options, wall_seconds=remaining, workers=args.workers,
@@ -169,7 +183,10 @@ def main():
                                neighborhood_fill_on_time=args.neighborhood_fill_on_time,
                                cp_order_template=template, partition=partition,
                                capacity_cut_mode=args.capacity_cuts, record_model_digest=args.record_model_digest,
-                               cp_encoding=args.cp_encoding, progress=progress if args.progress_jsonl else None)
+                               cp_encoding=args.cp_encoding, progress=progress if args.progress_jsonl else None,
+                               cp_refinements=refinements,
+                               save_refinements=save_refinements if args.cp_refinements else None,
+                               solver_presolve={'auto': None, 'on': True, 'off': False}[args.solver_presolve])
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')

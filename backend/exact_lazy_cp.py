@@ -51,6 +51,20 @@ class LazyCpResources:
     def linked_arcs(self):
         return len(self._linked)
 
+    def refinement_snapshot(self):
+        return list(self._linked)
+
+    def replay_refinements(self, arcs):
+        nodes = self._cp._nodes
+        for index, previous in arcs:
+            if not all(type(code) is int and 0 <= code < len(nodes) for code in (index, previous)):
+                raise ValueError('Invalid CP predecessor arc in refinement snapshot')
+            value = nodes[index].predecessor
+            domain = (value, value) if isinstance(value, int) else value.proto.domain
+            if not any(left <= previous <= right for left, right in zip(domain[::2], domain[1::2])):
+                raise ValueError('CP predecessor arc is outside the current exact predecessor domain')
+            self._link(index, previous)
+
     def machine_assignment(self, lot_key, op_index):
         return self._cp.machine_assignment(lot_key, op_index)
 
