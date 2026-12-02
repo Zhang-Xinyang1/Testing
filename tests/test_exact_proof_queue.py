@@ -71,6 +71,22 @@ class TestProofQueue(unittest.TestCase):
             self.assertEqual(op['start'] < decision['timestampMs'], positive)
             values.append(result['rank'])
         self.assertEqual(max(values), reference['rank'])
+        shifted = json.loads(json.dumps(fixture))
+        shifted['lots'][0][4] = '2026-09-02 00:00:00'
+        target = solve_exact(shifted, wall_seconds=8)['schedule']
+        projected = solve_exact(shifted, wall_seconds=8, hint=target, mode='fixed-order-calendar',
+                                resource_order_template=reference['schedule'])
+        self.assertIsNotNone(projected['schedule'])
+        self.assertEqual(projected['inputSha256'], target['changeovers']['inputSha256'])
+        self.assertEqual(projected['resourceTemplateInputSha256'], reference['inputSha256'])
+        from diagnostics import inspect_run
+        from scheduler import parse_date
+
+        findings, wafers = inspect_run({'input': shifted, 'result': projected['schedule']})
+        self.assertFalse([row for row in findings if row['code'].startswith('R')])
+        self.assertEqual(wafers, projected['rank'][0])
+        self.assertGreaterEqual(min(row['blockStart'] for row in projected['schedule']['cpTasks']
+                                    if row['lotKey'] == 'LOT-000001'), parse_date(shifted['lots'][0][4]))
         group = dict(kind='cp-machine-in', lotKey=task['lotKey'], opIndex=task['opIndex'],
                      machines=['DEMO-CP-01'])
         ranks = []
@@ -108,6 +124,10 @@ class TestProofQueue(unittest.TestCase):
                            cp_encoding='lazy')
         self.assertEqual(cold['strictImprovement'], challenge['strictImprovement'])
         self.assertEqual(cold['hintedVariables'], 0)
+        linked = solve_exact(fixture, wall_seconds=8, all_monthly=True, cp_encoding='lazy', lazy_link_seconds=2,
+                             cp_refinements=snapshots[-1])
+        self.assertEqual(linked['rank'][0], reference['rank'][0])
+        self.assertEqual([(row['status'], row['bound']) for row in linked['stages']], [('FEASIBLE', None)])
         fixture['recipes'][0]['cards'].append('CARD-A-ALIAS')
         fixture['cardSetupMinutes']['CARD-A-ALIAS'] = fixture['cardSetupMinutes']['CARD-A']
         compact = solve_exact(fixture, wall_seconds=8, all_monthly=True, cp_encoding='lazy',

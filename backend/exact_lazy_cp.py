@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from ortools.sat.python import cp_model
+
 from changeovers import REFERENCE_MINUTES
 from exact_cp_resources import (CpResources, _Node, _any_difference, _base_nodes,
                                 _bounds, _encode_card_choices, _fixed_intervals,
@@ -53,6 +55,11 @@ class LazyCpResources:
 
     def refinement_snapshot(self):
         return list(self._linked)
+
+    def active_link_count(self):
+        terms = [self._model.get_bool_var_from_proto_index(index) if index >= 0 else 1
+                 for index in self._linked.values()]
+        return cp_model.LinearExpr.Sum(terms)
 
     def replay_refinements(self, arcs):
         nodes = self._cp._nodes

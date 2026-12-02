@@ -63,12 +63,16 @@ def main():
     parser.add_argument('--cp-encoding', choices=('explicit', 'lazy'), default='explicit',
                         help='build all CP predecessor links or materialize them during full proof search')
     parser.add_argument('--cp-refinements', type=Path, help='read and update a CP predecessor refinement snapshot')
+    parser.add_argument('--lazy-link-seconds', type=float,
+                        help='seek a full witness by favoring active linked CP predecessors within each round')
     parser.add_argument('--bake-encoding', choices=('explicit', 'pooled', 'sorted'), default='explicit')
     parser.add_argument('--compact-cards', action='store_true',
                         help='reduce equivalent CP card models for a full primary or strict monthly-changeover solve')
     parser.add_argument('--solver-presolve', choices=('auto', 'on', 'off', 'light'), default='auto')
     parser.add_argument('--cp-order-template', type=Path,
                         help='optional JSON rows of lotKey, opIndex and proposed machine, card or order marker')
+    parser.add_argument('--resource-order-template', type=Path,
+                        help='optional donor schedule for CP order, BAKE batches and chamber order')
     parser.add_argument('--neighborhood-size', type=int, default=6)
     parser.add_argument('--neighborhood-offset', type=int, default=0)
     parser.add_argument('--neighborhood-window-hours', type=int)
@@ -105,6 +109,8 @@ def main():
         parser.error('the selected restriction mode requires an incumbent source')
     if args.strict_reference and not args.strict_improve:
         parser.error('--strict-reference requires --strict-improve')
+    if args.resource_order_template and (args.mode != 'fixed-order-calendar' or args.cp_order_template):
+        parser.error('--resource-order-template requires --mode fixed-order-calendar and no CP template')
     if args.out.exists():
         parser.error('--out already exists')
     if args.progress_jsonl and args.progress_jsonl.exists():
@@ -165,6 +171,12 @@ def main():
             if key in template:
                 parser.error('duplicate operation in the CP order template')
             template[key] = row
+    resource_template = None
+    if args.resource_order_template:
+        template_payload = _read(args.resource_order_template)
+        resource_template = template_payload.get('schedule', template_payload)
+        if not isinstance(resource_template, dict):
+            parser.error('the resource order template file contains no solution')
     partition = _read(args.proof_partition) if args.proof_partition else []
     refinements = ([tuple(pair) for pair in _read(args.cp_refinements)['arcs']]
                    if args.cp_refinements and args.cp_refinements.is_file() else [])
@@ -202,7 +214,8 @@ def main():
                                solver_presolve={'auto': None, 'on': True, 'off': False, 'light': 'light'}[
                                    args.solver_presolve],
                                bake_encoding=args.bake_encoding, compact_cards=args.compact_cards,
-                               strict_reference=strict_reference)
+                               strict_reference=strict_reference, lazy_link_seconds=args.lazy_link_seconds,
+                               resource_order_template=resource_template)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')

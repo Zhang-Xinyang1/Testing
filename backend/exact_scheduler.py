@@ -550,13 +550,14 @@ def _render(ctx, routes, cp, bake, solver, grid, phases, elapsed, grace, calenda
 
 
 class _FirstSolution(cp_model.CpSolverSolutionCallback):
-    def __init__(self, name, progress, lazy_cp=None, stop_at_valid=False):
+    def __init__(self, name, progress, lazy_cp=None, stop_at_valid=False, prefer_links=False):
         super().__init__()
         self.name = name
         self.progress = progress
         self.first_wall = None
         self.lazy_cp = lazy_cp
         self.stop_at_valid = stop_at_valid
+        self.prefer_links = prefer_links
 
     def on_solution_callback(self):
         if self.first_wall is None:
@@ -565,8 +566,11 @@ class _FirstSolution(cp_model.CpSolverSolutionCallback):
                 self.progress(dict(event=('first-relaxation-solution' if self.lazy_cp else 'first-feasible'),
                                    objective=self.name,
                                    solverWallSeconds=self.first_wall))
-        if self.lazy_cp is not None and (self.stop_at_valid or self.lazy_cp.missing_arcs(self)):
-            self.stop_search()
+        if self.lazy_cp is not None:
+            missing = self.lazy_cp.missing_arcs(self)
+            should_stop = not missing if self.prefer_links else self.stop_at_valid or bool(missing)
+            if should_stop:
+                self.stop_search()
 
 
 class _ScheduleModel(cp_model.CpModel):
@@ -589,23 +593,33 @@ def _add_solution_hint(model, solver):
         model.add_hint(model.get_int_var_from_proto_index(index), value)
 
 
-def _solve_lazy_stage(model, solver, name, lazy_cp, progress, record_model_digest, stop_at_valid, save_refinements):
+def _solve_lazy_stage(model, solver, name, lazy_cp, progress, record_model_digest, stop_at_valid, save_refinements,
+                      link_seconds):
     deadline = monotonic() + solver.parameters.max_time_in_seconds
     rounds = []
     while True:
         round_budget = max(0.001, deadline - monotonic())
+        if link_seconds is not None:
+            model.maximize(lazy_cp.active_link_count())
+            round_budget = min(round_budget, link_seconds)
         solver.parameters.max_time_in_seconds = round_budget
-        witness = _FirstSolution(name, progress, lazy_cp, stop_at_valid)
+        witness = _FirstSolution(name, progress, lazy_cp, stop_at_valid, prefer_links=link_seconds is not None)
         model_digest = (sha256(model.proto.SerializeToString(deterministic=True)).hexdigest()
                         if record_model_digest else None)
         status = solver.solve(model, witness)
         missing = (lazy_cp.missing_arcs(solver) if status in (cp_model.OPTIMAL, cp_model.FEASIBLE) else [])
         result = dict(status=solver.status_name(status), wallSeconds=solver.wall_time, branches=solver.num_branches,
                       missingArcs=len(missing), linkedArcs=lazy_cp.linked_arcs, modelProtoSha256=model_digest)
+        if link_seconds is not None:
+            result['searchObjective'] = 'linkedCpPredecessors'
+            if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                result['activeLinks'] = solver.objective_value
         rounds.append(result)
         if progress is not None:
             progress(dict(result, event='relaxation-round', objective=name, round=len(rounds)))
         if not missing:
+            if link_seconds is not None and status == cp_model.OPTIMAL:
+                status = cp_model.FEASIBLE
             return status, witness, rounds
         if monotonic() >= deadline and save_refinements is None:
             return cp_model.UNKNOWN, witness, rounds
@@ -619,7 +633,7 @@ def _solve_lazy_stage(model, solver, name, lazy_cp, progress, record_model_diges
 
 def _solution_stages(model, objectives, deadline, workers, seed, progress, scope,
                      primary_upper, lightly_preprocess, challenge, all_monthly, record_model_digest, lazy_cp,
-                     save_refinements, solver_presolve, single_objective):
+                     save_refinements, solver_presolve, single_objective, lazy_link_seconds):
     first_index = OBJECTIVES.index(challenge) if challenge else 0
     stages, best, proven_prefix = [], None, first_index == 0
     if lightly_preprocess and not challenge and not all_monthly and lazy_cp is None and not single_objective:
@@ -690,7 +704,8 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             status = solver.solve(model, witness)
         else:
             status, witness, rounds = _solve_lazy_stage(model, solver, name, lazy_cp, progress,
-                                                        record_model_digest, name == challenge, save_refinements)
+                                                        record_model_digest, name == challenge, save_refinements,
+                                                        lazy_link_seconds)
             model_digest = rounds[-1]['modelProtoSha256']
         row = dict(objective=name, status=solver.status_name(status), wallSeconds=monotonic()-started,
                    solverWallSeconds=(solver.wall_time if rounds is None else sum(r['wallSeconds'] for r in rounds)),
@@ -704,6 +719,8 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             row.update(relaxationRounds=rounds, linkedCpArcs=lazy_cp.linked_arcs)
             if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                 row['firstFeasibleSeconds'] = row['wallSeconds']
+        if lazy_link_seconds is not None:
+            row['searchObjective'] = 'linkedCpPredecessors'
         if solver.parameters.repair_hint:
             row['hintRepairConflicts'] = solver.parameters.hint_conflict_limit
         if model_digest is not None:
@@ -714,7 +731,7 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             best = solver
             achieved = solver.value(expression)
             bound = solver.best_objective_bound
-            if (index == 0 and bound < achieved) or (index > 0 and bound > achieved):
+            if lazy_link_seconds is not None or (index == 0 and bound < achieved) or (index > 0 and bound > achieved):
                 bound = None
             row.update(value=achieved, bound=bound)
             model.add(expression == achieved)
@@ -792,7 +809,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 neighborhood_fill_on_time=False, cp_order_template=None,
                 partition=(), capacity_cut_mode='none', record_model_digest=False, cp_encoding='explicit',
                 cp_refinements=(), save_refinements=None, solver_presolve=None, bake_encoding='explicit',
-                compact_cards=False, strict_reference=None):
+                compact_cards=False, strict_reference=None, lazy_link_seconds=None,
+                resource_order_template=None):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -807,6 +825,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('严格改进基准须指定目标层级')
     if cp_order_template and not fixed_order:
         raise ValueError('CP 次序候选只适用于固定顺序模式')
+    if resource_order_template is not None and (mode != 'fixed-order-calendar' or cp_order_template):
+        raise ValueError('资源模板须使用活动日历固定顺序模式，且不能叠加 CP 次序模板')
     if partition and (mode != 'full' or not (all_monthly or strict_improve)):
         raise ValueError('证明分支只适用于全量完工或严格改进的完整模型')
     partition_choices = [parse_branch(branch) for branch in partition]
@@ -817,6 +837,9 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('按需加载 CP 前驱适用于无冗余工作量行的完整全月或严格改进模型')
     if (cp_refinements or save_refinements is not None) and cp_encoding != 'lazy':
         raise ValueError('CP 前驱补边档案只适用于按需加载模型')
+    if lazy_link_seconds is not None and (cp_encoding != 'lazy' or not isfinite(lazy_link_seconds)
+            or lazy_link_seconds <= 0):
+        raise ValueError('前驱链接搜索需要按需前驱模式及正的单轮预算')
     if solver_presolve is not None and type(solver_presolve) is not bool and solver_presolve != 'light':
         raise ValueError('无效的求解器预处理选项')
     if bake_encoding not in ('explicit', 'pooled', 'sorted') or (bake_encoding != 'explicit' and mode != 'full'):
@@ -836,6 +859,13 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('严格改进基准的冻结输入指纹不符')
     challenge_rank = overall_objective(strict_reference if strict_reference is not None else hint) if strict_improve else None
     resource_hint = hint
+    if resource_order_template is not None:
+        for name, row_keys in (('cpTasks', ('lotKey', 'opIndex')), ('lots', ('key',))):
+            target = {tuple(row[key] for key in row_keys) for row in hint[name]}
+            source = [tuple(row[key] for key in row_keys) for row in resource_order_template[name]]
+            if len(source) != len(target) or set(source) != target:
+                raise ValueError('资源模板与目标输入的工序或 Lot 行不一致')
+        resource_hint = resource_order_template
     if cp_order_template:
         keys = {(task['lotKey'], task['opIndex']) for task in hint['cpTasks']}
         if cp_order_template.keys() - keys or any(
@@ -871,7 +901,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         card_stats = dict(candidateModels=len({card for cards in reduction.cards_by_recipe.values() for card in cards}),
                           removedModels=len(reduction.removed_cards), sourceAnchors=len(reduction.anchors))
     endpoints = (-challenge_rank[3], -challenge_rank[4]) if challenge_rank is not None else ()
-    grid, horizon = _time_domain(ctx, time_quantum_us, hint, cp_order_template, endpoints)
+    timing_hint = resource_hint if resource_order_template is not None else hint
+    grid, horizon = _time_domain(ctx, time_quantum_us, timing_hint, cp_order_template, endpoints)
     model = _ScheduleModel(filter_hints=all_monthly)
     cp_movable, bake_movable, windows, group = None, None, None, None
     retimable, group_minimum = set(), 0
@@ -916,7 +947,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if mode in ('full', 'fixed-order-calendar') or neighborhood_flexible_calendar:
         fixed_cp_machines = ({(task['lotKey'], task['opIndex']): task['machine']
                               for task in resource_hint['cpTasks']} if fixed else None)
-        calendar = add_flexible_calendars(ctx, model, routes, grid, horizon, hint,
+        calendar = add_flexible_calendars(ctx, model, routes, grid, horizon, timing_hint,
                                           fixed_cp_machines=fixed_cp_machines)
         calendar_intervals = calendar.cp_intervals
         bake_intervals = calendar.bake_intervals
@@ -969,7 +1000,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                           pooledOptions=bake.pooled_options)
     else:
         bake = add_bake_resources(model, bake_ops, ctx['chambers'], grid.at, grid.duration,
-                                  horizon, hint=hint, lock_incumbent_batches=fixed,
+                                  horizon, hint=timing_hint, lock_incumbent_batches=fixed,
                                   lock_incumbent_order=fixed_order,
                                   calendar_intervals=bake_intervals, movable_keys=bake_movable)
     bake_seconds = monotonic() - started - case_seconds - cp_seconds
@@ -984,12 +1015,13 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     encoding_seconds = model.hint_seconds
     modeling_seconds = monotonic() - started - encoding_seconds
     assumed_prefix, strict_target = None, None
-    if hint is not None:
-        _hint_timings(model, routes, monthly, grid, ctx['monthEnd'], hint)
-        score = overall_objective(hint)
+    if timing_hint is not None:
+        _hint_timings(model, routes, monthly, grid, ctx['monthEnd'], timing_hint)
+        score = overall_objective(timing_hint)
         model.add_hint(finish, grid.at(-score[3]))
         model.add_hint(occupied, grid.at(-score[4]))
-        if not strict_improve and (mode != 'nominal-calendar' or not any(row.get('grace') for row in hint['borrows'])):
+        if (not strict_improve and resource_order_template is None
+                and (mode != 'nominal-calendar' or not any(row.get('grace') for row in hint['borrows']))):
             _incumbent_floor(model, objectives, _rank_targets(score, grid))
     if strict_improve:
         tier = OBJECTIVES.index(strict_improve)
@@ -1032,6 +1064,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         scope += '-with-all-lots-in-month'
     if cp_order_template:
         scope += '-with-selected-cp-order'
+    if resource_order_template is not None:
+        scope += '-with-resource-order-template'
     if partition:
         scope += '-proof-partition'
     if grid.quantum > 1:
@@ -1040,7 +1074,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                                      int(options.get('seed', 0)), progress, scope, primary_upper,
                                      hint is not None and not restricted and len(cp_ops) >= 256,
                                      strict_improve, all_monthly, record_model_digest, lazy_cp,
-                                     save_refinements, solver_presolve, compact_cards)
+                                     save_refinements, solver_presolve, compact_cards or lazy_link_seconds is not None,
+                                     lazy_link_seconds)
     schedule, rank = None, None
     render_started = monotonic()
     if solver is not None:
@@ -1091,10 +1126,14 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 bakePools=bake_stats,
                 cardDominance=card_stats,
                 requestedSolverPresolve=solver_presolve,
+                lazyLinkRoundBudget=lazy_link_seconds,
                 routeWindowOperations=len(route_bounds.timing_windows) if route_bounds is not None else 0,
                 routeInfeasibleLots=len(route_bounds.infeasible_lots) if route_bounds is not None else 0,
                 capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
                 cpOrderTemplateOperations=len(cp_order_template or ()),
+                resourceOrderTemplate=resource_order_template is not None,
+                resourceTemplateInputSha256=(resource_order_template.get('changeovers', {}).get('inputSha256')
+                                             if resource_order_template is not None else None),
                 renderSeconds=monotonic()-render_started, totalSeconds=monotonic()-started,
                 calendarPolicy=('flexible-windows' if calendar is not None else
                                 'production-nominal-plus-incumbent-grace' if grace else 'production-nominal'),
