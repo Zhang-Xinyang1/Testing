@@ -935,7 +935,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
             or neighborhood_flexible_calendar or neighborhood_fill_on_time) and mode != 'neighborhood':
         raise ValueError('工序时间窗和机群改派只适用于精确邻域')
     if neighborhood_selection is not None and (mode != 'neighborhood' or not neighborhood_flexible_calendar
-            or resource_order_template is not None or group_neighborhood is not None):
+            or group_neighborhood is not None):
         raise ValueError('显式工序或预约选择须使用活动日历邻域')
     selection = parse_neighborhood_selection(neighborhood_selection) if neighborhood_selection is not None else {}
     if not isfinite(wall_seconds) or wall_seconds <= 0 or workers < 1:

@@ -117,6 +117,11 @@ class TestProofQueue(unittest.TestCase):
         findings, wafers = inspect_run({'input': shifted, 'result': reopened['schedule']})
         self.assertFalse([row for row in findings if row['code'].startswith('R')])
         self.assertEqual(wafers, reopened['rank'][0])
+        selected = solve_exact(shifted, wall_seconds=8, hint=target, mode='neighborhood',
+                               neighborhood_flexible_calendar=True,
+                               resource_order_template=reference['schedule'],
+                               neighborhood_selection={'cp': [], 'bake': [], 'pmIds': [], 'borrowIds': []})
+        self.assertEqual(selected['rank'], projected['rank'])
         group = dict(kind='cp-machine-in', lotKey=task['lotKey'], opIndex=task['opIndex'],
                      machines=['DEMO-CP-01'])
         ranks = []
