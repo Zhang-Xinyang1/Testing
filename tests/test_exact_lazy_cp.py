@@ -135,6 +135,23 @@ def _prefix_optimum():
 
 
 class ExactLazyCpTest(unittest.TestCase):
+    def test_monthly_recipe_entries_bound_without_cp_predecessor_links(self):
+        for prior_recipe, expected in [('R', 1), (None, 0)]:
+            with self.subTest(prior_recipe=prior_recipe):
+                before = {'start': '2026-08-31T23:58:00+08:00', 'end': '2026-09-01T00:02:00+08:00',
+                          'recipe': prior_recipe, 'card': 'F'}
+                machines = [_machine(name, 'R', 'F', [(-2, 2, before)]) for name in ('M1', 'M2')]
+                for options, lower in [({}, 0), ({'all_operations_monthly': True}, expected)]:
+                    builder = partial(add_lazy_cp_resources, lazy_uniqueness=True, **options)
+                    model, cp, ops = _build(builder, machines, [('U', 'S', 8)], 220, 210)
+                    model.minimize(cp.monthly_changes)
+                    master = _solver()
+                    self.assertEqual(master.solve(model), cp_model.OPTIMAL)
+                    self.assertEqual(master.value(cp.monthly_changes), lower)
+                    status, solver, _ = _close(model, cp)
+                    self.assertEqual(status, cp_model.OPTIMAL)
+                    self.assertEqual(solver.value(cp.monthly_changes), expected)
+
     def test_optional_monthly_prefix_matches_explicit_and_independent_enumeration(self):
         before = {'start': '2026-08-31T23:58:00+08:00', 'end': '2026-09-01T00:02:00+08:00',
                   'recipe': 'R', 'card': 'C'}

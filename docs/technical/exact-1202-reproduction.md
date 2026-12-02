@@ -49,7 +49,7 @@ python tools/exact_proof_queue.py --queue $proofDir run root/1 --wall-seconds 30
 python tools/exact_proof_queue.py --queue $proofDir status
 ```
 
-`--capacity-cuts` 可选 `processing` 或 `setup`，在完整全月模型中追加工作量约束。默认省略这些冗余行，以降低内存占用。
+`--capacity-cuts` 可选 `processing` 或 `setup`，在完整全月模型中追加工作量约束。按需 CP 编码启用此选项时，还会复用占用区间的机台选择，限制各机月内首次出现的已知配方。默认省略这些冗余行，以降低内存占用。
 
 `--cp-encoding lazy` 可用于完整全月或严格改进检验。它保留机台、卡、真实占用区间、所有日历和 BAKE，并按各轮候选所选的 CP 前驱补充约束。只有全部选中前驱已按原规则链接的解才可导出排程。中间主模型是松弛域，松弛域不可行可以排除同范围内的原问题。逐轮状态和模型摘要在阶段记录中保留，`--progress-jsonl` 可以在结果文件产生前持续写出事件。`--cp-refinements` 保存各轮累计前驱边，下次可读取后继续求解。证明队列会为同一组互补条件共享这些条件约束，并随每次尝试固定保存前后快照。
 

@@ -1,5 +1,6 @@
 """A CP master that links predecessor attributes only for requested arcs."""
 
+from collections import defaultdict
 from dataclasses import dataclass
 
 from ortools.sat.python import cp_model
@@ -43,6 +44,7 @@ class LazyCpResources:
     _plan_start: int
     _linked: dict
     _claims: dict | None
+    monthly_recipe_rows: int
 
     @property
     def monthly_changes(self):
@@ -230,7 +232,7 @@ def _candidates(index, nodes, masks, eligible, ends_min, keys, plan_start):
     return result
 
 
-def _calendar_intervals(model, machines, nodes, choices, to_ticks, appointment_vars, known):
+def _calendar_intervals(model, machines, nodes, choices, to_ticks, appointment_vars, known, recipe_entries):
     calendars = [_fixed_intervals(model, machine, to_ticks, appointment_vars) for machine in machines]
     for index, allowed in choices.items():
         node = nodes[index]
@@ -251,9 +253,61 @@ def _calendar_intervals(model, machines, nodes, choices, to_ticks, appointment_v
                 if task is not None and node.present is None:
                     _hint(model, selected, int(task['machine_index'] == machine))
             calendars[machine].append(_interval(model, node.block_start, node.end, selected, size))
+            if recipe_entries is not None:
+                if not node.recipe or node.present is not None:
+                    raise ValueError('Monthly recipe cuts require mandatory CP operations with known recipes')
+                recipe_entries[machine, node.recipe].append((
+                    1 if selected is None else selected,
+                    int(task['machine_index'] == machine) if task is not None else None,
+                ))
     for calendar in calendars:
         if len(calendar) > 1:
             model.add_no_overlap(calendar)
+
+
+def _add_monthly_recipe_bound(model, fixed, nodes, entries, plan_start, month_end, monthly_changes):
+    # Count distinct known recipes introduced by each machine's monthly events.
+    # A recipe first seen in the month needs a known-to-known change, except
+    # for the first counted-period event and after unknown fixed WIP recipes.
+    by_machine = defaultdict(dict)
+    for (machine, recipe), assignments in entries.items():
+        by_machine[machine][recipe] = assignments
+    required = []
+    for machine in sorted(set(fixed) | set(by_machine)):
+        observed = [nodes[index] for start, index in fixed.get(machine, ()) if start < month_end]
+        before = {node.recipe for node in observed if node.start < plan_start and node.recipe}
+        after = {node.recipe for node in observed if node.start >= plan_start and node.recipe} - before
+        free = int(not any(node.start < plan_start for node in observed)) + sum(not node.recipe for node in observed)
+        constant, seen, hinted_count, complete_hint = len(after) - free, [], 0, True
+        for recipe, assignments in sorted(by_machine.get(machine, {}).items()):
+            if recipe in before or recipe in after:
+                continue
+            if any(isinstance(selected, int) for selected, _ in assignments):
+                constant += 1
+                continue
+            visited = model.new_bool_var('lazy_cp_monthly_recipe')
+            model.add_max_equality(visited, [selected for selected, _ in assignments])
+            hints = [value for _, value in assignments]
+            if None in hints:
+                complete_hint = False
+            else:
+                used = int(any(hints))
+                _hint(model, visited, used)
+                hinted_count += used
+            seen.append(visited)
+        if constant + len(seen) <= 0:
+            continue
+        if not seen:
+            required.append(constant)
+            continue
+        counted = model.new_int_var(max(0, constant), constant + len(seen), 'lazy_cp_monthly_recipe_bound')
+        model.add(counted >= constant + sum(seen))
+        if complete_hint:
+            _hint(model, counted, max(0, constant + hinted_count))
+        required.append(counted)
+    if required:
+        model.add(monthly_changes >= sum(required))
+    return len(required)
 
 
 def _transition_state(model, node, plan_start, month_end, cards, setup, card_setup, hint_node, hint_prior,
@@ -318,14 +372,15 @@ def _transition_state(model, node, plan_start, month_end, cards, setup, card_set
 
 def add_lazy_cp_resources(model, operations, machines, data, to_ticks, duration_ticks,
                           month_end, *, hint=None, calendar_intervals=None, seed_hint_arcs=True,
-                          lazy_uniqueness=False, machine_domains=None):
+                          lazy_uniqueness=False, machine_domains=None, all_operations_monthly=False):
     """Build a relaxed master for CP operations using machine NoOverlap.
 
     This keeps predecessor domains and their global permutation. In place of
     dense Elements, each used arc gets conditional machine, clock and state
     links. ``lazy_uniqueness`` also enforces predecessor uniqueness only
     among materialized arcs, avoiding eager permutation expansion. Call
-    ``refine`` after solving. No appointment or CP duration changes.
+    ``refine`` after solving. With ``all_operations_monthly``, the calling
+    model must require all production CP start times to be in the month.
     """
     plan_start, nodes, fixed = _base_nodes(machines, data, to_ticks)
     machine_ids = {machine['id']: idx for idx, machine in enumerate(machines)}
@@ -411,9 +466,12 @@ def add_lazy_cp_resources(model, operations, machines, data, to_ticks, duration_
         whole.append(all_time)
     if len(nodes) > 1 and not lazy_uniqueness:
         model.add_all_different(node.predecessor for node in nodes)
-    _calendar_intervals(model, machines, nodes, choices, to_ticks, calendar_intervals or {}, known)
+    entries = defaultdict(list) if all_operations_monthly else None
+    _calendar_intervals(model, machines, nodes, choices, to_ticks, calendar_intervals or {}, known, entries)
     cp = CpResources(sum(monthly), sum(whole), machines, cards, nodes, lookup, card_minutes, duration_ticks)
-    lazy = LazyCpResources(model, cp, incoming, plan_start, {}, {} if lazy_uniqueness else None)
+    recipe_rows = (_add_monthly_recipe_bound(model, fixed, nodes, entries, plan_start, month_end, cp.monthly_changes)
+                   if entries is not None else 0)
+    lazy = LazyCpResources(model, cp, incoming, plan_start, {}, {} if lazy_uniqueness else None, recipe_rows)
     for index, previous, selected in seeds:
         lazy._link(index, previous, selected)
     return lazy

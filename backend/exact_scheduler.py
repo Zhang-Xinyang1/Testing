@@ -905,8 +905,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if capacity_cut_mode not in ('none', 'processing', 'setup'):
         raise ValueError('无效的机群工作量约束选项')
     if cp_encoding not in ('explicit', 'lazy') or (cp_encoding == 'lazy' and (
-            mode != 'full' or not (all_monthly or strict_improve) or capacity_cut_mode != 'none')):
-        raise ValueError('按需加载 CP 前驱适用于无冗余工作量行的完整全月或严格改进模型')
+            mode != 'full' or not (all_monthly or strict_improve))):
+        raise ValueError('按需加载 CP 前驱适用于完整全月或严格改进模型')
+    if cp_encoding == 'lazy' and capacity_cut_mode != 'none' and not all_monthly:
+        raise ValueError('按需加载模型的机群工作量约束要求完整全月求解')
     if (cp_refinements or save_refinements is not None) and cp_encoding != 'lazy':
         raise ValueError('CP 前驱补边档案只适用于按需加载模型')
     if lazy_link_seconds is not None and (cp_encoding != 'lazy' or not isfinite(lazy_link_seconds)
@@ -995,6 +997,11 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                            for field in ('start', 'end', 'blockStart') if field in task)
     timing_hint = resource_hint if resource_order_template is not None else hint
     grid, horizon = _time_domain(ctx, time_quantum_us, timing_hint, cp_order_template, endpoints)
+    clock_thresholds = [decision['timestampMs'] for decision, _ in partition_choices
+                        if decision['kind'] == 'cp-start-before']
+    if strict_improve in OBJECTIVES[3:]:
+        clock_thresholds.extend(endpoints[:OBJECTIVES.index(strict_improve) - 2])
+    anchor_quantum = reduce(gcd, (_micros(value - grid.origin) for value in clock_thresholds), grid.constant_quantum)
     model = _ScheduleModel(filter_hints=all_monthly)
     cp_movable, bake_movable, windows, group = None, None, None, None
     retimable, group_minimum = set(), 0
@@ -1070,6 +1077,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         cp = lazy_cp = add_lazy_cp_resources(
             model, cp_ops, ctx['machines'], cp_data, grid.at, grid.duration, grid.at(ctx['monthEnd']),
             hint=cp_hint, calendar_intervals=calendar_intervals, lazy_uniqueness=True,
+            all_operations_monthly=all_monthly and capacity_cut_mode != 'none',
             machine_domains=cp_machine_domains(partition_choices, (m['id'] for m in ctx['machines'])))
         lazy_cp.replay_refinements(cp_refinements)
     else:
@@ -1154,9 +1162,11 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                       constraintCount=len(model.proto.constraints),
                       activeVariables=active_vars, hintedVariables=hint_vars,
                       modelTimeQuantumUs=grid.quantum, sourceTimeQuantumUs=grid.constant_quantum,
+                      timeAnchorQuantumUs=anchor_quantum,
                       bakeOccupiedEndCandidates=len(bake_end_candidates),
                       lotSymmetryGroups=len(lot_classes), lotOrderingRows=symmetry_rows,
                       capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
+                      monthlyRecipeBoundMachines=lazy_cp.monthly_recipe_rows if lazy_cp is not None else 0,
                       bakePools=bake_stats, cardDominance=card_stats))
     scope = {'full': 'all-production-decisions-with-preplaced-cancellation-status',
              'nominal-calendar': 'fixed-production-calendar',
@@ -1219,7 +1229,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 actual_group_moves[' → '.join(move)] += 1
     return dict(schedule=schedule, stages=stages, rank=rank, mode=mode,
                 engine='OR-Tools CP-SAT ' + ortools_version, modelTimeQuantumUs=grid.quantum,
-                sourceTimeQuantumUs=grid.constant_quantum,
+                sourceTimeQuantumUs=grid.constant_quantum, timeAnchorQuantumUs=anchor_quantum,
                 horizonTicks=horizon, wallBudget=wall_seconds, workers=workers, inputSha256=fingerprint,
                 variableCount=len(model.proto.variables), constraintCount=len(model.proto.constraints),
                 caseSeconds=case_seconds, cpModelSeconds=cp_seconds, bakeModelSeconds=bake_seconds,
@@ -1259,6 +1269,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 routeWindowOperations=len(route_bounds.timing_windows) if route_bounds is not None else 0,
                 routeInfeasibleLots=len(route_bounds.infeasible_lots) if route_bounds is not None else 0,
                 capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
+                monthlyRecipeBoundMachines=lazy_cp.monthly_recipe_rows if lazy_cp is not None else 0,
                 cpOrderTemplateOperations=len(cp_order_template or ()),
                 resourceOrderTemplate=resource_order_template is not None,
                 fixedTemplateOperations=len(retained),

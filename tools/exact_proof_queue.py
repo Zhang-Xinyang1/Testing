@@ -307,8 +307,8 @@ def main():
             parser.error('--strict-reference requires --objective')
         if args.time_quantum_us <= 0:
             parser.error('the fixed time quantum must be positive')
-        if args.cp_encoding == 'lazy' and args.capacity_cuts != 'none':
-            parser.error('lazy CP encoding requires --capacity-cuts none')
+        if args.cp_encoding == 'lazy' and args.capacity_cuts != 'none' and not args.all_monthly:
+            parser.error('capacity cuts with lazy CP require --all-monthly')
         if args.compact_cards and args.objective not in (None, 'completedWafers', 'monthlyChangeovers'):
             parser.error('card reduction requires a primary or strict monthly-changeover solve')
         if args.lazy_link_seconds is not None and (args.cp_encoding != 'lazy'

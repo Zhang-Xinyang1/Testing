@@ -65,6 +65,7 @@ class TestProofQueue(unittest.TestCase):
             result = solve_exact(fixture, wall_seconds=8, all_monthly=True,
                                  partition=[dict(decision=decision, positive=positive)])
             self.assertEqual(result['modelTimeQuantumUs'], reference['modelTimeQuantumUs'])
+            self.assertEqual(result['timeAnchorQuantumUs'], 1000)
             self.assertIsNotNone(result['schedule'])
             op = next(row for row in result['schedule']['cpTasks']
                       if (row['lotKey'], row['opIndex']) == (task['lotKey'], task['opIndex']))
@@ -122,6 +123,13 @@ class TestProofQueue(unittest.TestCase):
         self.assertTrue(all(len(row['modelProtoSha256']) == 64 for row in refined['stages']))
         self.assertTrue(snapshots)
         self.assertEqual([len(snapshot) for snapshot in snapshots], sorted(map(len, snapshots)))
+        for kind in ('processing', 'setup'):
+            with self.subTest(capacity_cuts=kind):
+                strengthened = solve_exact(fixture, wall_seconds=8, all_monthly=True, cp_encoding='lazy',
+                                           hint=reference['schedule'], capacity_cut_mode=kind)
+                self.assertEqual(strengthened['rank'], reference['rank'])
+                self.assertGreater(strengthened['monthlyRecipeBoundMachines'], 0)
+                self.assertGreater(strengthened['capacityCuts']['machine_rows'], 0)
         replay = solve_exact(fixture, wall_seconds=8, all_monthly=True, cp_encoding='lazy',
                              cp_refinements=snapshots[-1], bake_encoding='pooled', solver_presolve='light')
         self.assertEqual(replay['rank'], reference['rank'])
