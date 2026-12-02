@@ -1,7 +1,7 @@
 """Break interchangeable row identities in a full production search."""
 
 from collections import defaultdict
-from itertools import pairwise
+from itertools import groupby, pairwise
 import json
 from math import isfinite
 
@@ -48,6 +48,30 @@ def template_release_classes(ctx):
     return _classes(ctx, same_release=False)
 
 
+def release_order_classes(ctx):
+    """Group CP-first interchangeable Lots into buckets with equal releases.
+
+    Earlier labels can take earlier complete physical trajectories because
+    their only differing lower bound is the Lot release at the first CP.
+    The caller must use a domain without constraints on specific Lot keys.
+    """
+    lots = {lot['key']: lot for lot in ctx['lots']}
+    result = []
+    for candidates in template_release_classes(ctx):
+        if not lots[candidates[0]]['ops'][0][0].startswith('CP'):
+            continue
+        releases = sorted((parse_datetime(lots[key]['release']), key) for key in candidates)
+        buckets = tuple(tuple(key for _, key in group)
+                        for _, group in groupby(releases, key=lambda item: item[0]))
+        if len(buckets) < 2:
+            continue
+        ready = [{lots[key]['ready'] for key in keys} for keys in buckets]
+        if any(len(clocks) != 1 for clocks in ready) or any(max(left) > min(right) for left, right in pairwise(ready)):
+            continue
+        result.append(buckets)
+    return tuple(sorted(result))
+
+
 def _classes(ctx, *, same_release):
     data = ctx['data']
     bound_keys, bound_ids = set(), set()
@@ -85,6 +109,40 @@ def add_lot_ordering(model, routes, classes):
         for earlier, later in pairwise(starts):
             model.add(earlier <= later)
             count += 1
+    return count
+
+
+def add_release_ordering(model, routes, classes, *, absent_at=None):
+    """Order full first CP blocks or adjacent release envelopes in a prefix.
+
+    In a prefix, absent_at is a clock strictly later than any retained first
+    CP block. Each adjacent pair of buckets constrains its earlier maximum
+    to its later minimum after mapping absent Lots to that clock. Pairwise
+    implications express these envelopes using the existing variables,
+    so canonical source hints need no auxiliary values.
+    """
+    count = 0
+    for buckets in classes:
+        first = [[routes[key][0] for key in keys] for keys in buckets]
+        if absent_at is None:
+            for earlier, later in pairwise(op for bucket in first for op in bucket):
+                model.add(earlier.block_start <= later.block_start)
+                count += 1
+            continue
+        for early_bucket, later_bucket in pairwise(first):
+            for earlier in early_bucket:
+                for later in later_bucket:
+                    retained = later.present
+                    if earlier.present is not None:
+                        if retained is None:
+                            model.add(earlier.present == 1)
+                        else:
+                            model.add_implication(retained, earlier.present)
+                        count += 1
+                    ordering = model.add(earlier.block_start <= later.block_start)
+                    if retained is not None:
+                        ordering.only_enforce_if(retained)
+                    count += 1
     return count
 
 
