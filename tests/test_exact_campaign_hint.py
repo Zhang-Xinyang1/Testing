@@ -59,6 +59,31 @@ class ExactCampaignHintTest(unittest.TestCase):
         self.assertEqual(simulate(data, options, policy),
                          simulate(data, options, dict(policy, _campaignCpTypes={})))
 
+    def test_optional_operation_bias_changes_the_candidate_order(self):
+        data = _campaign_input()
+        first = data['lots'][0]
+        second = list(first)
+        second[0] = 'SECOND'
+        data['lots'] = [first, second]
+        data['mps'] = [dict(data['mps'][0], mps=2)]
+        default = generate_campaign_hint(data, profile='directional-campaign')
+        targeted = generate_campaign_hint(data, profile='directional-campaign',
+                                          operation_bias={('LOT-000002', 0): -3})
+        self.assertEqual(default['cpTasks'][0]['lotKey'], 'LOT-000001')
+        self.assertEqual(targeted['cpTasks'][0]['lotKey'], 'LOT-000002')
+        self.assertEqual(targeted['campaignHint']['targetedOperations'], 1)
+        self.assertEqual(targeted['changeovers']['inputSha256'], input_fingerprint(data))
+
+    def test_delayed_priority_leaves_the_earlier_candidates_unmodified(self):
+        data = _campaign_input()
+        default = generate_campaign_hint(data, max_decodes=2)
+        targeted = generate_campaign_hint(data, max_decodes=4, priority_after_decodes=2,
+                                          operation_bias={('LOT-000001', 0): -3})
+        original = default['campaignHint']['trials']
+        trials = targeted['campaignHint']['trials']
+        self.assertEqual([row['score'] for row in original], [row['score'] for row in trials[:2]])
+        self.assertEqual([row['priorityScale'] for row in trials], [None, None, .5, 1])
+
 
 if __name__ == '__main__':
     unittest.main()

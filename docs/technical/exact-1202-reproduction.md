@@ -16,6 +16,7 @@ python -m venv .exact-venv
 | `full` | 放开工序时刻、CP 机台与针卡、机台序列、BAKE 炉批与腔位，以及生产允许移动的 PM 和借机。保留生产预排的取消状态，允许满足固定在制纯加工证据的预约恢复。 |
 | `nominal-calendar` | 放开工序时刻、CP 和 BAKE 决策。日历锁定在生产预排结果。 |
 | `fixed-order` | 沿用初解的 CP 机台、针卡与顺序，以及 BAKE 成员、腔位与顺序。CP-SAT 调整工序时刻。已有的借机余两片例外必须保持有效。 |
+| `fixed-order-calendar` | 保留 CP、BAKE 的资源顺序和分配。CP-SAT 调整工序时刻及可移动 PM、借机和适用的余两片例外。 |
 | `fixed-assignments` | 固定 CP 机台与针卡和 BAKE 成员与腔位，放开序列和时刻。借机规则同 `fixed-order`。 |
 | `neighborhood` | 从已核验排程选择月界附近的 Lot 和相邻工序，放开选中 CP 工序的机台、针卡和顺序，以及选中 BAKE 批次的成员、炉腔和顺序。其余工序保留原分配和相对顺序。可选的 `--neighborhood-window-hours` 还固定未选中资源工序时刻，并限制选中工序的时间窗。 |
 
@@ -26,6 +27,10 @@ python -m venv .exact-venv
 CP-SAT 对大规模完整热启动先尝试在完整约束内验证固定提示值，记录为 `incumbentValidation`，该阶段只证明该排程可行。之后的目标阶段不固定提示。每层界适用于该行 `boundScope` 及此前固定的目标值。只有 `previousObjectivesProven` 为真时，前层才已在相应范围内证明最优。没有原生目标界时，主目标另记一条忽略资源冲突和准备时间的路线最早完工上界。
 
 `--strict-improve` 可检验一个目标层能否严格改善。更高优先级的目标固定为所给排程的值。可重复指定 `--require-monthly-lot`，按源行键要求目标 Lot 在月内完成。返回不可行时，证明限于所声明的模式、时间窗、指定 Lot 和固定的前置目标。
+
+`--all-monthly` 要求全部可计分 Lot 在严格月界前完工，并按路线后缀工时反推每道工序的最晚时刻。若独立复算确认达到了绝对可计分片数，主目标的可行值和上界相等。邻域的 `--neighborhood-flexible-calendar` 可放开生产允许移动的 PM 和借机，`--neighborhood-fill-on-time` 可在晚交 Lot 数不够时纳入月界前的候选 Lot。未发现可行表时，仍按实际模型和时基区分受限不可行与限时未知。
+
+固定顺序模式可在 `--hint` 之外用 `--cp-order-template` 传入候选 CP 次序。输入是带 `lotKey`、`opIndex` 和可选 `machine`、`card`、数值 `start` 的记录列表。给定的 `start` 用来表示同机次序，实际开工及占用仍由模型求解。提供模板的实验界限于该顺序。
 
 ## 冻结场景复验
 
@@ -50,3 +55,5 @@ $py = '.\.exact-venv\Scripts\python.exe'
 `tools/exact_bound.py` 运行独立的月内完工片数上界。 `--keep-accepted-borrows` 进一步保留所有已被生产预排接受的借机承诺，计算该前提下的容量上界。两种上界分别记录范围。
 
 Recipe 初解根据产品路线、机台资格、配方与针卡状态和负荷生成。默认可从当前输入识别瓶颈、桥接与接收组。指定 `--campaign-profile` 时仅运行相应策略的一次解码。匹配实验可用 `tools/run_exact_experiment.py --temperature campaign --mode fixed-order`。实验分别记录原始初解与 CP-SAT 返回的五项评分。
+
+保留本地复验记录时，可用实验入口的 `--campaign-priority LOT_KEY OP_INDEX BIAS` 重跑一个定向 Recipe 初解。工序位置从 0 开始，负偏置在其他条件相同的候选中优先调度该工序。生成的排程仍按生产规则和原始输入指纹复验。

@@ -6,7 +6,7 @@ from bisect import bisect_left
 from scheduler import HOUR
 
 
-def neighborhood_operations(schedule, size, offset=0, required_lots=()):
+def neighborhood_operations(schedule, size, offset=0, required_lots=(), fill_on_time=False):
     """Return unlocked CP operations and whole BAKE batches near late Lots."""
     if size < 1 or offset < 0:
         raise ValueError('邻域大小须为正，偏移量须非负')
@@ -20,6 +20,10 @@ def neighborhood_operations(schedule, size, offset=0, required_lots=()):
     if required - lots.keys():
         raise ValueError('所指定 Lot 在提示排程中缺少完整路线')
     ordinary = [lot['key'] for lot in selected if lot['key'] not in required]
+    if fill_on_time and late and len(ordinary) + len(required) < size:
+        on_time = sorted((lot for lot in lots.values() if lot['complete'] < end),
+                         key=lambda lot: (-lot['complete'], lot['key']))
+        ordinary.extend(lot['key'] for lot in on_time if lot['key'] not in required)
     focal = required | set(ordinary[:max(0, size - len(required))])
 
     cp_keys = {(task['lotKey'], task['opIndex'])

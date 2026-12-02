@@ -234,12 +234,20 @@ def _score(schedule):
 
 
 def generate_campaign_hint(data, options=None, *, max_decodes=6, wall_seconds=None, profile=None,
-                           bottleneck=None, bridge=None, relief=None, progress=None):
+                           bottleneck=None, bridge=None, relief=None, progress=None,
+                           operation_bias=None, priority_after_decodes=0):
     """Decode fresh candidates and return the best complete, audited schedule."""
-    if type(max_decodes) is not int or not 1 <= max_decodes <= 20:
-        raise ValueError('Campaign decode budget must be an integer from 1 to 20')
+    if type(max_decodes) is not int or not 1 <= max_decodes <= 32:
+        raise ValueError('Campaign decode budget must be an integer from 1 to 32')
     if wall_seconds is not None and (not isfinite(wall_seconds) or wall_seconds <= 0):
         raise ValueError('Campaign wall budget must be positive and finite')
+    operation_bias = dict(operation_bias or {})
+    if any(type(index) is not int or index < 0 or not isinstance(key, str) or not isfinite(value)
+           for (key, index), value in operation_bias.items()):
+        raise ValueError('Invalid lot row key, operation index or dispatch bias')
+    if (type(priority_after_decodes) is not int or not 0 <= priority_after_decodes < max_decodes
+            or (priority_after_decodes and (not operation_bias or profile is not None))):
+        raise ValueError('Delayed campaign priority needs target operations and an unpinned profile')
     known = {trial.name: trial for trial in TRIALS}
     if profile is not None and profile not in known:
         raise ValueError('Unknown campaign profile: ' + profile)
@@ -289,7 +297,19 @@ def generate_campaign_hint(data, options=None, *, max_decodes=6, wall_seconds=No
             allocation = 'refinement'
         else:
             break
-        identity = (label, window, policy.get('holdHours'))
+        bias_scale = None
+        if operation_bias and index >= priority_after_decodes:
+            if priority_after_decodes and best is not None:
+                policy = dict(best_policy)
+                window = best_window
+                label, allocation = 'targeted-campaign-refinement', 'refinement'
+            offset = index - priority_after_decodes
+            bias_scale = (0.5, 1, 2, 4)[offset % 4] if priority_after_decodes else 1
+            if priority_after_decodes and offset >= 4:
+                policy['holdHours'] = (0, .25, .5, 1)[(offset - 4) % 4]
+            policy['operationBias'] = dict(policy.get('operationBias', {})) | {
+                key: bias * bias_scale for key, bias in operation_bias.items()}
+        identity = (label, window, policy.get('holdHours'), bias_scale)
         if identity in seen:
             continue
         seen.add(identity)
@@ -308,7 +328,7 @@ def generate_campaign_hint(data, options=None, *, max_decodes=6, wall_seconds=No
         row = dict(profile=label, allocation=allocation, bakeWindowHours=window, score=score,
                    decodeSeconds=decoded-decode_started, productionAuditSeconds=monotonic()-decoded,
                    assignedCpOperations=dict(assignments), plannedCpAssignments=len(policy['_campaignCpTypes']),
-                   hardViolations=hard, completeVerified=ok)
+                   hardViolations=hard, completeVerified=ok, priorityScale=bias_scale)
         attempts.append(row)
         if ok and (best is None or overall_objective(schedule) > overall_objective(best)):
             best, best_policy, best_window, best_index = schedule, policy, window, len(attempts)
@@ -324,6 +344,8 @@ def generate_campaign_hint(data, options=None, *, max_decodes=6, wall_seconds=No
     best['campaignHint'] = dict(direction=list(direction), candidateDecodes=len(attempts), chosenTrial=best_index,
                                 wallSeconds=elapsed, cpuSeconds=process_time()-started_cpu,
                                 preparationSeconds=prepared-started, requestedDecodeBudget=max_decodes,
+                                targetedOperations=len(operation_bias),
+                                priorityAfterDecodes=priority_after_decodes,
                                 wallBudget=wall_seconds, withinWallBudget=wall_seconds is None or elapsed <= wall_seconds,
                                 trials=attempts)
     return make_json_safe(best)

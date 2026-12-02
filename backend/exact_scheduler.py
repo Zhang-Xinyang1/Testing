@@ -1,8 +1,9 @@
 """CP-SAT route model and production result rendering for offline experiments."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import reduce
+from itertools import combinations
 from math import gcd, isfinite
 from time import monotonic
 
@@ -13,9 +14,11 @@ from borrow_rules import grace_evidence, observed_cp_task, observed_lots
 from changeovers import REFERENCE_MINUTES, temperature_code
 from exact_bake_resources import add_bake_resources
 from exact_calendar import add_flexible_calendars
+from exact_capacity_cuts import add_cp_capacity_cuts
 from exact_cp_resources import add_cp_resources
 from exact_group_neighborhood import directional_group_neighborhood
 from exact_neighborhood import group_retiming_operations, neighborhood_operations
+from exact_route_bounds import derive_monthly_route_bounds
 from input_rules import flow_product, resolve_wip, row_key
 from optimizer import overall_objective
 from platforms import card_type_allows, dedicated_card_types, normalize_platforms
@@ -26,7 +29,8 @@ from scheduler import (DAY, HOUR, MIN, _parse_route, groups, initialize_resource
 
 OBJECTIVES = ('completedWafers', 'monthlyChangeovers', 'wholeChangeovers',
               'lastLot', 'occupiedThrough')
-MODES = ('full', 'nominal-calendar', 'fixed-order', 'fixed-assignments', 'neighborhood')
+MODES = ('full', 'nominal-calendar', 'fixed-order', 'fixed-order-calendar',
+         'fixed-assignments', 'neighborhood')
 
 
 def _micros(milliseconds):
@@ -177,7 +181,7 @@ def _operation_duration(lot, step, amount):
     raise ValueError('无效工序：' + step)
 
 
-def _time_domain(ctx, time_quantum_us=None, hint=None):
+def _time_domain(ctx, time_quantum_us=None, hint=None, cp_order_template=None):
     data = ctx['data']
     instants = [ctx['start'], ctx['monthEnd']]
     instants.extend(lot['ready'] for lot in ctx['lots'])
@@ -207,6 +211,8 @@ def _time_domain(ctx, time_quantum_us=None, hint=None):
         grid_instants.extend(row[field] for row in rows
                              for field in ('blockStart', 'start', 'end', 'release', 'processStart')
                              if isinstance(row.get(field), (int, float)) and isfinite(row[field]))
+    if cp_order_template:
+        grid_instants.extend(row['start'] for row in cp_order_template.values() if 'start' in row)
     grid = TimeGrid(ctx['start'], grid_instants, durations + [
         _operation_duration(lot, step, amount)
         for lot in ctx['lots'] for step, _, amount in lot['ops']])
@@ -326,12 +332,14 @@ def _monthly_indicator(model, reference, month_end, name, allow_negative=False):
     return inside
 
 
-def _route_operations(model, ctx, grid, horizon, timing_windows=None):
+def _route_operations(model, ctx, grid, horizon, timing_windows=None, all_monthly=False):
     routes, monthly = {}, {}
     month_end = grid.at(ctx['monthEnd'])
     timing_windows = timing_windows or {}
     for lot in ctx['lots']:
         if lot.get('unscheduledReason'):
+            if all_monthly:
+                model.add(False)
             continue
         key = lot['key']
         previous = earliest = grid.at(lot['ready'])
@@ -345,15 +353,22 @@ def _route_operations(model, ctx, grid, horizon, timing_windows=None):
             if step != 'QTIME1':
                 earliest = max(0, earliest)
             window = timing_windows.get((key, index), ())
-            latest_start = horizon - tail - duration
+            route_end = month_end - 1 if all_monthly else horizon
+            latest_start = max(earliest, route_end - tail - duration)
             start_low, start_high = ((max(earliest, window[2]), min(latest_start, window[3]))
                                      if window else (earliest, latest_start))
+            if start_low > start_high:
+                model.add(False)
+                start_high = start_low
             start = model.new_int_var(start_low, start_high, name + '_start')
             end = model.new_int_var(start_low + duration, start_high + duration, name + '_end')
             model.add(end == start + duration)
             if step.startswith('CP'):
                 block_low, block_high = ((max(earliest, window[0]), min(start_high, window[1]))
                                          if window else (earliest, start_high))
+                if block_low > block_high:
+                    model.add(False)
+                    block_high = block_low
                 block = model.new_int_var(block_low, block_high, name + '_prep')
                 model.add(block <= start)
                 model.add(block >= previous)
@@ -369,6 +384,8 @@ def _route_operations(model, ctx, grid, horizon, timing_windows=None):
         routes[key] = route
         monthly[key] = _monthly_indicator(model, previous, month_end, key + '_in_month',
                                           allow_negative=earliest < 0)
+        if all_monthly:
+            model.add(monthly[key] == 1)
     return routes, monthly
 
 
@@ -390,6 +407,16 @@ def _timing_windows(hint, movable, grid, hours, retimable=()):
             slack = radius if key in movable else retained_radius if key in retimable else 0
             limits[key] = (block-slack, block+slack, start-slack, start+slack)
     return limits
+
+
+def _intersect_timing_windows(left, right):
+    windows = dict(left or {})
+    for key, item in right.items():
+        old = windows.get(key)
+        windows[key] = item if old is None else (
+            max(old[0], item[0]), min(old[1], item[1]),
+            max(old[2], item[2]), min(old[3], item[3]))
+    return windows
 
 
 def _hint_timings(model, routes, monthly, grid, month_end, hint):
@@ -527,21 +554,24 @@ class _FirstSolution(cp_model.CpSolverSolutionCallback):
 
 
 class _ScheduleModel(cp_model.CpModel):
-    def __init__(self):
+    def __init__(self, filter_hints=False):
         super().__init__()
         self.hint_seconds = 0.0
+        self.filter_hints = filter_hints
 
     def add_hint(self, var, value):
         started = monotonic()
-        super().add_hint(var, value)
+        if not self.filter_hints or any(low <= value <= high for low, high in zip(
+                var.proto.domain[::2], var.proto.domain[1::2])):
+            super().add_hint(var, value)
         self.hint_seconds += monotonic() - started
 
 
 def _solution_stages(model, objectives, deadline, workers, seed, progress, scope,
-                     primary_upper, lightly_preprocess, challenge):
+                     primary_upper, lightly_preprocess, challenge, all_monthly):
     first_index = OBJECTIVES.index(challenge) if challenge else 0
     stages, best, proven_prefix = [], None, first_index == 0
-    if lightly_preprocess and not challenge:
+    if lightly_preprocess and not challenge and not all_monthly:
         model.maximize(objectives[0])
         available = deadline - monotonic()
         if available > 3:
@@ -575,10 +605,15 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             model.minimize(expression)
         solver = cp_model.CpSolver()
         solver.parameters.max_time_in_seconds = (
-            available if challenge and index == first_index
+            available if (challenge or all_monthly) and index == first_index
             else available * fractions[index] / sum(fractions[index:]))
         solver.parameters.num_workers = workers
         solver.parameters.random_seed = seed
+        if all_monthly and index == first_index and model.proto.solution_hint.vars:
+            # The incumbent can be missing only a few on-time Lots.
+            # Give CP-SAT a repair attempt before unrestricted search.
+            solver.parameters.repair_hint = True
+            solver.parameters.hint_conflict_limit = 5000
         if lightly_preprocess:
             # Avoid expanding the large predecessor-domain arrays during
             # presolve before CP-SAT has a chance to register the warm start.
@@ -593,6 +628,8 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
                    branches=solver.num_branches, previousObjectivesProven=proven_prefix,
                    boundScope=scope, firstFeasibleSeconds=witness.first_wall,
                    solverPresolve=not lightly_preprocess, solutionInfo=solver.solution_info())
+        if solver.parameters.repair_hint:
+            row['hintRepairConflicts'] = solver.parameters.hint_conflict_limit
         if index == 0:
             row['calendarFreeUpperBound'] = primary_upper
         if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -674,17 +711,23 @@ def _incumbent_floor(model, objectives, limits):
 def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode='full',
                 progress=None, neighborhood_size=6, neighborhood_offset=0,
                 neighborhood_window_hours=None, strict_improve=None, required_monthly_lots=(),
-                time_quantum_us=None, group_neighborhood=None):
+                time_quantum_us=None, group_neighborhood=None,
+                neighborhood_flexible_calendar=False, all_monthly=False,
+                neighborhood_fill_on_time=False, cp_order_template=None):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
-    fixed = mode in ('fixed-order', 'fixed-assignments')
+    fixed_order = mode in ('fixed-order', 'fixed-order-calendar')
+    fixed = fixed_order or mode == 'fixed-assignments'
     restricted = fixed or mode == 'neighborhood'
     if mode not in MODES or (restricted and hint is None):
         raise ValueError('无效求解模式，限制模式需要同一冻结输入的已验收排程')
     if strict_improve is not None and (strict_improve not in OBJECTIVES or hint is None):
         raise ValueError('严格改进检验需要已有排程及有效的目标层级')
-    if (neighborhood_window_hours is not None or group_neighborhood is not None) and mode != 'neighborhood':
+    if cp_order_template and not fixed_order:
+        raise ValueError('CP 次序候选只适用于固定顺序模式')
+    if (neighborhood_window_hours is not None or group_neighborhood is not None
+            or neighborhood_flexible_calendar or neighborhood_fill_on_time) and mode != 'neighborhood':
         raise ValueError('工序时间窗和机群改派只适用于精确邻域')
     if not isfinite(wall_seconds) or wall_seconds <= 0 or workers < 1:
         raise ValueError('求解预算与工作线程数必须为正')
@@ -694,12 +737,31 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     fingerprint = input_fingerprint(data)
     if hint is not None and hint.get('changeovers', {}).get('inputSha256') != fingerprint:
         raise ValueError('热启动排程的冻结输入指纹不符')
+    resource_hint = hint
+    if cp_order_template:
+        keys = {(task['lotKey'], task['opIndex']) for task in hint['cpTasks']}
+        if cp_order_template.keys() - keys or any(
+                set(row) - {'machine', 'card', 'start'} for row in cp_order_template.values()):
+            raise ValueError('CP 次序候选包含未知工序或字段')
+        if any(type(row['start']) not in (int, float) or not isfinite(row['start'])
+               for row in cp_order_template.values() if 'start' in row):
+            raise ValueError('CP 次序候选时刻须为有限的毫秒数')
+        if mode == 'fixed-order':
+            for record in hint['borrows']:
+                grace = record.get('grace')
+                if grace and grace.get('evidenceSource') == 'scheduled-cp':
+                    template = cp_order_template.get((grace['lotKey'], grace['opIndex']), {})
+                    if template.get('machine', record['eqp']) != record['eqp']:
+                        raise ValueError('锁定日历时，次序候选须保留借机例外的证据机台')
+        resource_hint = dict(hint, cpTasks=[
+            dict(task, **cp_order_template.get((task['lotKey'], task['opIndex']), {}))
+            for task in hint['cpTasks']])
     ctx = _production_calendar(data, options)
     if options.get('borrowTwoWaferGrace', data.get('borrowTwoWaferGrace', False)):
         options['borrowTwoWaferGrace'] = True
     _load_lots(ctx)
-    grid, horizon = _time_domain(ctx, time_quantum_us, hint)
-    model = _ScheduleModel()
+    grid, horizon = _time_domain(ctx, time_quantum_us, hint, cp_order_template)
+    model = _ScheduleModel(filter_hints=all_monthly)
     cp_movable, bake_movable, windows, group = None, None, None, None
     retimable, group_minimum = set(), 0
     if mode == 'neighborhood':
@@ -714,13 +776,19 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 target_count=neighborhood_size, **group_neighborhood)
             focus.extend(group.target_lots)
         cp_movable, bake_movable = neighborhood_operations(
-            hint, neighborhood_size, neighborhood_offset, focus)
+            hint, neighborhood_size, neighborhood_offset, focus, neighborhood_fill_on_time)
         if group is not None:
             cp_movable |= group.cp_keys
             retimable = group_retiming_operations(hint, group, cp_movable, group_receivers)
         windows = _timing_windows(hint, cp_movable | bake_movable, grid, neighborhood_window_hours,
                                   retimable)
-    routes, monthly = _route_operations(model, ctx, grid, horizon, windows)
+    has_neighborhood_windows = windows is not None
+    route_bounds = derive_monthly_route_bounds(ctx, grid) if all_monthly else None
+    if route_bounds is not None:
+        windows = _intersect_timing_windows(windows, route_bounds.timing_windows)
+        if route_bounds.infeasible_lots:
+            model.add(False)
+    routes, monthly = _route_operations(model, ctx, grid, horizon, windows, all_monthly)
     for key in dict.fromkeys(required_monthly_lots):
         if key not in monthly:
             raise ValueError('指定 Lot 缺少可排的完整路线：' + key)
@@ -730,8 +798,11 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         cp_ops.extend(op for op in route if op.step.startswith('CP'))
         bake_ops.extend(op for op in route if op.step == 'BAKE')
     calendar, bake_intervals, grace = None, None, []
-    if mode == 'full':
-        calendar = add_flexible_calendars(ctx, model, routes, grid, horizon, hint)
+    if mode in ('full', 'fixed-order-calendar') or neighborhood_flexible_calendar:
+        fixed_cp_machines = ({(task['lotKey'], task['opIndex']): task['machine']
+                              for task in resource_hint['cpTasks']} if fixed else None)
+        calendar = add_flexible_calendars(ctx, model, routes, grid, horizon, hint,
+                                          fixed_cp_machines=fixed_cp_machines)
         calendar_intervals = calendar.cp_intervals
         bake_intervals = calendar.bake_intervals
     else:
@@ -739,18 +810,31 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
             ctx, model, routes, grid, hint if restricted else None)
     case_seconds = monotonic() - started
     cp = add_cp_resources(model, cp_ops, ctx['machines'], data, grid.at, grid.duration,
-                          grid.at(ctx['monthEnd']), hint=hint,
+                          grid.at(ctx['monthEnd']), hint=resource_hint,
                           lock_incumbent_assignments=fixed,
-                          lock_incumbent_order=mode == 'fixed-order',
+                          lock_incumbent_order=fixed_order,
                           calendar_intervals=calendar_intervals, movable_keys=cp_movable)
     if calendar is not None:
         calendar.bind_cp(cp)
+    capacity_cuts = None
+    if all_monthly and mode == 'full':
+        cutoff = grid.at(ctx['monthEnd'])
+        week = grid.duration(7 * DAY)
+        windows_for_capacity = tuple(combinations([*range(0, cutoff, week), cutoff], 2))
+        quantities = {lot['key']: lot['wafer'] for lot in ctx['lots']}
+        processing_ticks = {(op.lot_key, op.op_index): grid.duration(op.minutes * MIN * quantities[op.lot_key])
+                            for op in cp_ops}
+        maximum_card_setup = max([REFERENCE_MINUTES] + list((data.get('cardSetupMinutes') or {}).values()))
+        capacity_cuts = add_cp_capacity_cuts(
+            model, cp, cp_ops, ctx['machines'], grid.at, 0, cutoff, processing_ticks=processing_ticks,
+            calendar_intervals=calendar_intervals, hint=hint, group_windows=windows_for_capacity,
+            max_setup_ticks=grid.duration((REFERENCE_MINUTES + maximum_card_setup) * MIN))
     if group is not None:
         _require_group_moves(model, cp, ctx['machines'], group, group_minimum)
     cp_seconds = monotonic() - started - case_seconds
     bake = add_bake_resources(model, bake_ops, ctx['chambers'], grid.at, grid.duration,
                               horizon, hint=hint, lock_incumbent_batches=fixed,
-                              lock_incumbent_order=mode == 'fixed-order',
+                              lock_incumbent_order=fixed_order,
                               calendar_intervals=bake_intervals, movable_keys=bake_movable)
     bake_seconds = monotonic() - started - case_seconds - cp_seconds
     finish = model.new_int_var(0, horizon, 'last_lot')
@@ -789,12 +873,14 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         progress(dict(event='model', modelSeconds=modeling_seconds, hintSeconds=hint_seconds,
                       variableCount=len(model.proto.variables),
                       constraintCount=len(model.proto.constraints),
-                      activeVariables=active_vars, hintedVariables=hint_vars))
+                      activeVariables=active_vars, hintedVariables=hint_vars,
+                      capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None))
     scope = {'full': 'all-production-decisions-with-preplaced-cancellation-status',
              'nominal-calendar': 'fixed-production-calendar',
              'fixed-order': 'fixed-assignments-batches-and-orders',
+             'fixed-order-calendar': 'fixed-assignments-batches-and-orders-with-movable-appointments',
              'fixed-assignments': 'fixed-assignments-and-batches',
-             'neighborhood': ('selected-operations-and-time-windows' if windows is not None
+             'neighborhood': ('selected-operations-and-time-windows' if has_neighborhood_windows
                               else 'selected-cp-and-bake-operations')}[mode]
     if required_monthly_lots:
         scope += '-with-required-lots'
@@ -802,12 +888,18 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         scope += '-with-group-chains'
         if group_minimum:
             scope += '-with-required-transfers'
+    if neighborhood_flexible_calendar:
+        scope += '-with-movable-appointments'
+    if all_monthly:
+        scope += '-with-all-lots-in-month'
+    if cp_order_template:
+        scope += '-with-selected-cp-order'
     if grid.quantum > 1:
         scope += '-on-%dus-grid' % grid.quantum
     solver, stages = _solution_stages(model, objectives, deadline, workers,
                                      int(options.get('seed', 0)), progress, scope, primary_upper,
                                      hint is not None and not restricted and len(cp_ops) >= 256,
-                                     strict_improve)
+                                     strict_improve, all_monthly)
     schedule, rank = None, None
     render_started = monotonic()
     if solver is not None:
@@ -838,6 +930,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 neighborhood=({'size': neighborhood_size, 'offset': neighborhood_offset,
                                'movableCp': len(cp_movable), 'movableBake': len(bake_movable),
                                'windowHours': neighborhood_window_hours,
+                               'fillFromOnTimeLots': neighborhood_fill_on_time,
                                'groupChain': (dict(group.report, retimingOperations=len(retimable),
                                                    retimingReceivingLots=group_receivers,
                                                    minimumMovesPerHop=group_minimum,
@@ -849,6 +942,11 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                                     'status': stages[0]['status'] if stages else 'NOT_RUN'}
                                    if strict_improve else None),
                 requiredMonthlyLots=list(required_monthly_lots),
+                allMonthly=all_monthly,
+                routeWindowOperations=len(route_bounds.timing_windows) if route_bounds is not None else 0,
+                routeInfeasibleLots=len(route_bounds.infeasible_lots) if route_bounds is not None else 0,
+                capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
+                cpOrderTemplateOperations=len(cp_order_template or ()),
                 renderSeconds=monotonic()-render_started, totalSeconds=monotonic()-started,
                 calendarPolicy=('flexible-windows' if calendar is not None else
                                 'production-nominal-plus-incumbent-grace' if grace else 'production-nominal'),

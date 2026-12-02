@@ -52,9 +52,16 @@ def main():
     parser.add_argument('--wall-seconds', type=float, required=True)
     parser.add_argument('--time-quantum-us', type=int,
                         help='refine the time grid by a common divisor, 1 enables whole microseconds')
+    parser.add_argument('--all-monthly', action='store_true',
+                        help='seek a feasible plan completing every scoreable Lot before month end')
+    parser.add_argument('--cp-order-template', type=Path,
+                        help='optional JSON rows of lotKey, opIndex and proposed machine, card or order marker')
     parser.add_argument('--neighborhood-size', type=int, default=6)
     parser.add_argument('--neighborhood-offset', type=int, default=0)
     parser.add_argument('--neighborhood-window-hours', type=int)
+    parser.add_argument('--neighborhood-flexible-calendar', action='store_true')
+    parser.add_argument('--neighborhood-fill-on-time', action='store_true',
+                        help='fill a neighborhood with near-cutoff on-time Lots when necessary')
     parser.add_argument('--group-neighborhood', choices=('wait', 'deadline', 'spread'))
     parser.add_argument('--group-chain', nargs=3, metavar=('BOTTLENECK', 'BRIDGE', 'RELIEF'))
     parser.add_argument('--group-size', type=int, default=24)
@@ -77,7 +84,8 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.wall_seconds) or args.wall_seconds <= 0 or args.workers < 1:
         parser.error('wall-seconds and workers must be positive')
-    if (args.mode in ('fixed-order', 'fixed-assignments', 'neighborhood') or args.strict_improve) and not (
+    if (args.mode in ('fixed-order', 'fixed-order-calendar', 'fixed-assignments', 'neighborhood')
+            or args.strict_improve) and not (
             args.hint or args.generate_hint or args.generate_ga_hint or args.generate_campaign_hint):
         parser.error('the selected restriction mode requires an incumbent source')
     if args.out.exists():
@@ -119,6 +127,16 @@ def main():
                                       bridge=bridge, relief=relief)
         source = 'fresh-recipe-campaign'
     prepared = monotonic()
+    template = None
+    if args.cp_order_template:
+        template = {}
+        for received in _read(args.cp_order_template):
+            row = dict(received)
+            key = row.pop('lotKey'), row.pop('opIndex')
+            if key in template:
+                parser.error('duplicate operation in the CP order template')
+            template[key] = row
+        prepared = monotonic()
     remaining = args.wall_seconds - (prepared - started)
     if remaining > 0:
         response = solve_exact(data, options, wall_seconds=remaining, workers=args.workers,
@@ -127,7 +145,11 @@ def main():
                                neighborhood_window_hours=args.neighborhood_window_hours,
                                strict_improve=args.strict_improve,
                                required_monthly_lots=args.require_monthly_lot,
-                               time_quantum_us=args.time_quantum_us, group_neighborhood=group)
+                               time_quantum_us=args.time_quantum_us, group_neighborhood=group,
+                               neighborhood_flexible_calendar=args.neighborhood_flexible_calendar,
+                               all_monthly=args.all_monthly,
+                               neighborhood_fill_on_time=args.neighborhood_fill_on_time,
+                               cp_order_template=template)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')

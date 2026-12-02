@@ -98,6 +98,34 @@ class ExactCalendarTest(unittest.TestCase):
         self.assertTrue(all(batch['end'] == parse_date(START) + 28 * HOUR
                             for batch in schedule['batches']))
 
+    def test_local_calendar_can_open_a_nominal_borrow_window(self):
+        data = data_for({'P': [['CP1', 'R', 24]]}, [('P', 20, '2026-09-01 04:00:00')],
+                        borrow=[dict(eqp='CP-A', date='2026-09-01', hours=13)])
+        data['meta']['days'] = 1
+        initial = solve_exact(data, wall_seconds=10, mode='nominal-calendar')
+        self.assertEqual(initial['rank'][0], 0)
+        improved = solve_exact(data, wall_seconds=10, mode='neighborhood',
+                               hint=initial['schedule'], neighborhood_window_hours=24,
+                               neighborhood_flexible_calendar=True, all_monthly=True)
+        self.assertEqual(improved['rank'][0], 20)
+        self.assertIn('with-movable-appointments', improved['boundScope'])
+        findings, wafers = inspect_run(dict(input=data, result=improved['schedule']))
+        self.assertEqual(wafers, 20)
+        self.assertFalse([row for row in findings if row['code'].startswith('R')], findings)
+
+    def test_fixed_order_can_release_the_calendar_and_all_clocks(self):
+        data = borrow_grace_fixture()
+        nominal = solve_exact(data, wall_seconds=10, mode='nominal-calendar')
+        updated = solve_exact(data, {'borrowTwoWaferGrace': True}, wall_seconds=10,
+                              mode='fixed-order-calendar', hint=nominal['schedule'])
+        self.assertTrue(updated['optimal'], updated['stages'])
+        self.assertIn('with-movable-appointments', updated['boundScope'])
+        self.assertTrue(updated['schedule']['borrows'][0].get('grace'))
+        fixtures = dict(input=data, result=updated['schedule'])
+        findings, wafers = inspect_run(fixtures)
+        self.assertEqual(wafers, updated['rank'][0])
+        self.assertFalse([row for row in findings if row['code'].startswith('R')], findings)
+
 
 if __name__ == '__main__':
     unittest.main()

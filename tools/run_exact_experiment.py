@@ -375,7 +375,9 @@ def solve_candidate(args, name, temperature, output, row, data, digest, options,
                     hint = generate_campaign_hint(
                         data, options, max_decodes=args.campaign_decodes,
                         wall_seconds=row["budgetSeconds"] * 0.65, profile=args.campaign_profile,
-                        bottleneck=bottleneck, bridge=bridge, relief=relief, progress=progress)
+                        bottleneck=bottleneck, bridge=bridge, relief=relief, progress=progress,
+                        operation_bias=args.campaign_priorities,
+                        priority_after_decodes=args.campaign_priority_after)
                     row["campaignIncumbent"] = hint.get("campaignHint")
                 row["productionHintWallSeconds"] = time.perf_counter() - started
                 row["productionHintCpuSeconds"] = time.process_time() - cpu
@@ -395,13 +397,19 @@ def solve_candidate(args, name, temperature, output, row, data, digest, options,
             if args.mode == "neighborhood":
                 search_options.update(neighborhood_size=args.neighborhood_size,
                                       neighborhood_offset=args.neighborhood_offset,
-                                      neighborhood_window_hours=args.neighborhood_window_hours)
+                                      neighborhood_window_hours=args.neighborhood_window_hours,
+                                      neighborhood_flexible_calendar=args.neighborhood_flexible_calendar,
+                                      neighborhood_fill_on_time=args.neighborhood_fill_on_time)
             if "groupNeighborhood" in row:
                 search_options["group_neighborhood"] = row["groupNeighborhood"]
             if args.strict_improve:
                 search_options["strict_improve"] = args.strict_improve
             if args.require_monthly_lot:
                 search_options["required_monthly_lots"] = args.require_monthly_lot
+            if args.all_monthly:
+                search_options["all_monthly"] = True
+            if args.time_quantum_us is not None:
+                search_options["time_quantum_us"] = args.time_quantum_us
             return solve_exact(
                 data, options, wall_seconds=budget, workers=args.workers,
                 hint=hint, mode=args.mode, progress=progress, **search_options,
@@ -449,7 +457,9 @@ def run_candidate(args, name, temperature, case_dir, version, data, digest, opti
     }
     if args.mode == "neighborhood":
         row.update(neighborhoodSize=args.neighborhood_size, neighborhoodOffset=args.neighborhood_offset,
-                   neighborhoodWindowHours=args.neighborhood_window_hours)
+                   neighborhoodWindowHours=args.neighborhood_window_hours,
+                   neighborhoodFlexibleCalendar=args.neighborhood_flexible_calendar,
+                   neighborhoodFillOnTime=args.neighborhood_fill_on_time)
     if args.group_neighborhood:
         bottleneck, bridge, relief = args.group_chain or ("CP-A", "CP-C", "CP-B")
         row["groupNeighborhood"] = {
@@ -466,6 +476,13 @@ def run_candidate(args, name, temperature, case_dir, version, data, digest, opti
         row["strictImprove"] = args.strict_improve
     if args.require_monthly_lot:
         row["requiredMonthlyLots"] = args.require_monthly_lot
+    if args.all_monthly:
+        row["allMonthly"] = True
+    if args.time_quantum_us is not None:
+        row["requestedTimeQuantumUs"] = args.time_quantum_us
+    if args.campaign_priority:
+        row["campaignOperationPriority"] = args.campaign_priority
+        row["campaignPriorityAfterDecodes"] = args.campaign_priority_after
     write_json(output / "options.json", options)
     try:
         if args.affinity == "reference":
@@ -530,16 +547,22 @@ def main():
     parser.add_argument("--temperature", choices=("cold", "warm", "both", "hybrid", "campaign"), default="both")
     parser.add_argument("--campaign-decodes", type=int, default=6)
     parser.add_argument("--campaign-profile")
+    parser.add_argument("--campaign-priority", nargs=3, action="append", default=[],
+                        metavar=("LOT_KEY", "OP_INDEX", "BIAS"))
+    parser.add_argument("--campaign-priority-after", type=int, default=0)
     hint_source = parser.add_mutually_exclusive_group()
     hint_source.add_argument("--hint-dir", type=Path, help="use verified warm schedules from a prior experiment directory")
     hint_source.add_argument("--incumbent-archive", type=Path,
                              help="use the best archived schedule with the same input fingerprint")
     parser.add_argument("--mode",
-                        choices=("full", "nominal-calendar", "fixed-assignments", "fixed-order", "neighborhood"),
+                        choices=("full", "nominal-calendar", "fixed-assignments", "fixed-order",
+                                 "fixed-order-calendar", "neighborhood"),
                         default="full")
     parser.add_argument("--neighborhood-size", type=int)
     parser.add_argument("--neighborhood-offset", type=int)
     parser.add_argument("--neighborhood-window-hours", type=int)
+    parser.add_argument("--neighborhood-flexible-calendar", action="store_true")
+    parser.add_argument("--neighborhood-fill-on-time", action="store_true")
     parser.add_argument("--group-neighborhood", choices=("wait", "deadline", "spread"))
     parser.add_argument("--group-chain", nargs=3, metavar=("BOTTLENECK", "BRIDGE", "RELIEF"))
     parser.add_argument("--group-size", type=int, default=24)
@@ -550,6 +573,10 @@ def main():
     parser.add_argument("--strict-improve", choices=OBJECTIVES, help="require a strict improvement in one objective")
     parser.add_argument("--require-monthly-lot", action="append", default=[], metavar="LOT_KEY",
                         help="require a particular lot to complete strictly before month end; repeatable")
+    parser.add_argument("--all-monthly", action="store_true",
+                        help="require all scoreable Lots to complete strictly before month end")
+    parser.add_argument("--time-quantum-us", type=int,
+                        help="refine the inferred time grid by its common divisor with this integer")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--affinity", choices=("reference", "unrestricted"), default="reference")
     parser.add_argument("--logical-core", type=int)
@@ -565,6 +592,8 @@ def main():
         parser.error("--extended-seconds requires --budget extended")
     if args.workers <= 0:
         parser.error("--workers must be positive")
+    if args.time_quantum_us is not None and args.time_quantum_us <= 0:
+        parser.error("--time-quantum-us must be positive")
     audit_only = args.calibrate or args.audit_schedule is not None
     if (args.hint_dir or args.incumbent_archive) and (audit_only or args.temperature not in ("warm", "both")):
         parser.error("--hint-dir and --incumbent-archive require a warm run")
@@ -576,7 +605,16 @@ def main():
         parser.error("--audit-schedule requires exactly one --case")
     if args.campaign_decodes <= 0:
         parser.error("campaign decodes must be positive")
-    if args.mode in ("fixed-order", "fixed-assignments") and args.temperature not in (
+    if args.campaign_priority and args.temperature != "campaign":
+        parser.error("--campaign-priority requires --temperature campaign")
+    if args.campaign_priority_after and (not args.campaign_priority or args.campaign_profile):
+        parser.error("--campaign-priority-after requires priority targets and a profile portfolio")
+    try:
+        args.campaign_priorities = {(key, int(index)): float(bias)
+                                    for key, index, bias in args.campaign_priority}
+    except ValueError:
+        parser.error("campaign priority requires an integer operation index and a numeric bias")
+    if args.mode in ("fixed-order", "fixed-order-calendar", "fixed-assignments") and args.temperature not in (
             "warm", "hybrid", "campaign") and not audit_only:
         parser.error("fixed modes require a warm, hybrid or campaign start")
     if args.mode == "neighborhood":
@@ -591,8 +629,9 @@ def main():
         hours = args.neighborhood_window_hours
         if hours is not None and hours <= 0:
             parser.error("neighborhood time window must be a positive integer")
-    elif any(value is not None for value in
-             (args.neighborhood_size, args.neighborhood_offset, args.neighborhood_window_hours)):
+    elif (args.neighborhood_flexible_calendar or args.neighborhood_fill_on_time
+          or any(value is not None for value in (args.neighborhood_size, args.neighborhood_offset,
+                                                 args.neighborhood_window_hours))):
         parser.error("neighborhood options require --mode neighborhood")
     if args.group_neighborhood:
         if args.mode != "neighborhood":

@@ -139,7 +139,7 @@ def _add_maintenance(calendar, pm_hint):
         calendar.maintenance.append(_Maintenance(record, start))
 
 
-def _operations_by_machine(ctx, routes, grid):
+def _operations_by_machine(ctx, routes, grid, fixed_cp_machines):
     data = ctx['data']
     forbidden = {(row['eqp'], row['recipe']) for row in data.get('constraints', ())}
     cards = {row['recipe']: row['cards'] for row in data.get('recipes', ())}
@@ -161,7 +161,11 @@ def _operations_by_machine(ctx, routes, grid):
                                    if (machine, op.recipe) not in forbidden and any(
                                        card_type_allows(restrictions, card, group)
                                        for card in cards.get(op.recipe, ()))]
-            if compatible[key]:
+            machines = compatible[key]
+            if fixed_cp_machines is not None:
+                assigned = fixed_cp_machines.get((op.lot_key, op.op_index))
+                machines = [assigned] if assigned in machines else []
+            if machines:
                 end = op.end.proto.domain
                 per_wafer = grid.duration(op.minutes * MIN)
                 # A fixed processing duration makes start < nominal identical
@@ -169,7 +173,7 @@ def _operations_by_machine(ctx, routes, grid):
                 grace_end = min(2 * per_wafer, quantities[op.lot_key] * per_wafer - 1)
                 window = _ProcessingWindow(op, op.start.proto.domain[0], end[0], end[-1],
                                            grace_end)
-                for machine in compatible[key]:
+                for machine in machines:
                     result[machine].append(window)
     return result
 
@@ -278,14 +282,15 @@ def _add_borrow(calendar, record, operations, hint, horizon):
         model.add_hint(start, grid.at(hint['start']))
 
 
-def add_flexible_calendars(ctx, model, routes, grid, horizon, hint=None):
+def add_flexible_calendars(ctx, model, routes, grid, horizon, hint=None, *, fixed_cp_machines=None):
     """Replace movable nominal blocks with shared production-window intervals."""
     calendar = FlexibleCalendars(model, ctx, grid, defaultdict(list), defaultdict(list), [], [])
     pm_hint = {record['id']: record for record in (hint or {}).get('pmRecords', ())}
     borrow_hint = {record['id']: record for record in (hint or {}).get('borrows', ())}
     _add_maintenance(calendar, pm_hint)
     grace = ctx['options'].get('borrowTwoWaferGrace', False)
-    operations = _operations_by_machine(ctx, routes, grid) if grace else defaultdict(list)
+    operations = (_operations_by_machine(ctx, routes, grid, fixed_cp_machines)
+                  if grace else defaultdict(list))
     fixed_wip = defaultdict(list)
     if grace:
         data = ctx['data']

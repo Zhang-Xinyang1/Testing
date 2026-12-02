@@ -143,6 +143,32 @@ class ExactSchedulerTest(unittest.TestCase):
         self.assertEqual(result['rank'][0], 2)
         self.assertGreater(result['rank'][3], -lot['complete'])
 
+    def test_all_monthly_accepts_cooldown_across_the_strict_fence(self):
+        data = data_for({'A': [['BAKE', '210C24H', 24]]},
+                        [('A', 2, '2026-09-01 21:00:00')])
+        finished = solve_exact(data, wall_seconds=10, all_monthly=True)
+        origin = parse_date(START)
+        self.assertEqual(finished['rank'], (2, 0, 0, -(origin + 47 * HOUR), -(origin + 49 * HOUR)))
+        self.assertTrue(finished['optimal'])
+        data['lots'][0][4] = '2026-09-01 22:00:00'
+        boundary = solve_exact(data, wall_seconds=10, all_monthly=True)
+        self.assertIsNone(boundary['schedule'])
+        self.assertEqual(boundary['stages'][0]['status'], 'INFEASIBLE')
+
+    def test_fixed_order_template_changes_the_resource_and_recomputes_timing(self):
+        data = data_for({'A': [['CP1', 'R', 15]]}, [('A', 2, START)])
+        data['eqp'].append(dict(data['eqp'][0], id='CP-B'))
+        hint = self.run_case(data)['schedule']
+        initial = hint['cpTasks'][0]
+        other = 'CP-B' if initial['machine'] == 'CP-A' else 'CP-A'
+        template = {('LOT-000001', 0): {'machine': other, 'start': initial['start'] + HOUR}}
+        result = solve_exact(data, wall_seconds=10, hint=hint, mode='fixed-order-calendar',
+                             cp_order_template=template)
+        actual = result['schedule']['cpTasks'][0]
+        self.assertEqual(actual['machine'], other)
+        self.assertEqual(actual['start'], initial['start'])
+        self.assertEqual(result['rank'][0], 2)
+
 
 if __name__ == '__main__':
     unittest.main()
