@@ -25,9 +25,11 @@ class ExactTypeProfileTests(unittest.TestCase):
         cp = SimpleNamespace(machine_indices={str(i): i for i in range(4)}, machine_assignment=lambda lot, _: owners[lot])
         operations = [SimpleNamespace(lot_key=lot, op_index=0, present=None, recipe='R') for lot in owners]
         details = add_monthly_type_profiles(model, cp, operations, machines, ('A', 'C'), {'R': [1, 2, 3]},
-                                            installed={'0': 'R', '1': 'X', '2': 'X', '3': 'X'})
+                                            installed={'0': 'R', '1': 'X', '2': 'X', '3': 'X'},
+                                            owner_hints=[{'recipe': 'R', 'machineType': 'C', 'machine': '2'}])
         self.assertTrue(details['typeIntroductionsUseEntireBudget'])
         self.assertEqual(details['sharedTypeMachineVariables'], 1)
+        self.assertEqual(details['hintedTypeOwners'], 1)
         a, b = owners.values()
         solver = cp_model.CpSolver()
         solver.parameters.num_workers = 1

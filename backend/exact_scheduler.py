@@ -877,7 +877,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 release_order_symmetry=False,
                 lazy_physical_arcs=False, fixed_template_operations=(), template_suffix_start_floor=None,
                 monthly_changeover_cap=None, monthly_type_regions=(), monthly_type_card_capacity=False,
-                monthly_type_prefix_idle=None, cp_reorder_machines=()):
+                monthly_type_prefix_idle=None, profile_owner_hints=None, cp_reorder_machines=()):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -905,6 +905,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('配方机型容量筛选需要完整全月换线门槛及两个区域')
     if monthly_type_card_capacity and not monthly_type_regions:
         raise ValueError('机型针卡容量筛选需要两个机型容量区域')
+    if profile_owner_hints is not None and not monthly_type_regions:
+        raise ValueError('机型实体机提示需要完整的联合机型覆盖')
     if cp_order_template and not fixed_order:
         raise ValueError('CP 次序候选只适用于固定顺序模式')
     cp_reorder_machines = tuple(dict.fromkeys(cp_reorder_machines))
@@ -1126,6 +1128,15 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         if monthly_type_card_capacity:
             cover, card_capacity = prune_typed_card_profiles(data, complete_cover, cover,
                                                             prefix_idle_anchor=monthly_type_prefix_idle)
+        owner_hints = ()
+        if profile_owner_hints is not None:
+            from exact_joint_profile_identity import require_joint_profile
+
+            if (not isinstance(profile_owner_hints, dict)
+                    or not isinstance(profile_owner_hints.get('suggestedOwners'), list) or installed is None):
+                raise ValueError('机型实体机提示需要饱和覆盖与可复算的候选列表')
+            require_joint_profile(cover, profile_owner_hints.get('profile'))
+            owner_hints = profile_owner_hints['suggestedOwners']
         type_cover = {'status': cover['status'], 'capacityMs': cover['regionCapacityUpperMs'],
                       'baseIntroductions': cover['baseIntroductions'], 'jointStatus': cover.get('jointStatus'),
                       'jointProfilesBeforePartition': cover.get('partitionJointProfilesBefore'),
@@ -1168,7 +1179,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         type_cover.update(add_monthly_type_profiles(model, cp, cp_ops, ctx['machines'], cover['typeOrder'],
                                                    cover['supportedTypeMasks'], installed=installed,
                                                    introduction_cap=monthly_changeover_cap if installed is not None else None,
-                                                   joint=joint))
+                                                   joint=joint, owner_hints=owner_hints))
     add_partition_constraints(model, partition_choices, routes, monthly, cp, grid)
     capacity_cuts = None
     if all_monthly and mode == 'full' and capacity_cut_mode != 'none':
@@ -1366,6 +1377,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 monthlyTypeCoverRegions=[list(region) for region in monthly_type_regions],
                 monthlyTypeCardCapacity=monthly_type_card_capacity,
                 monthlyTypePrefixIdle=list(monthly_type_prefix_idle) if monthly_type_prefix_idle is not None else None,
+                profileOwnerHints=profile_owner_hints is not None,
                 monthlyTypeCover=type_cover,
                 proofPartition=list(partition),
                 primaryOnly=primary_only,

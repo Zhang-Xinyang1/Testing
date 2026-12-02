@@ -63,6 +63,8 @@ def main():
                         help='exclude saturated profiles by actual typed card coverage and original capacity')
     parser.add_argument('--monthly-type-prefix-idle', nargs=2, metavar=('TYPE', 'RECIPE'),
                         help='strengthen saturated profile coverage for a carried recipe')
+    parser.add_argument('--profile-owner-hints', type=Path,
+                        help='optional suggested CP machine owners for a verified saturated profile')
     parser.add_argument('--proof-partition', type=Path, help='JSON complementary decision path for a proof leaf')
     parser.add_argument('--record-model-digest', action='store_true',
                         help='hash the actual CP-SAT proto before each objective solve')
@@ -252,6 +254,7 @@ def main():
                                monthly_type_regions=[item.split(',') for item in args.monthly_type_region],
                                monthly_type_card_capacity=args.monthly_type_card_capacity,
                                monthly_type_prefix_idle=args.monthly_type_prefix_idle,
+                               profile_owner_hints=_read(args.profile_owner_hints) if args.profile_owner_hints else None,
                                cp_reorder_machines=args.reorder_cp_machine)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,

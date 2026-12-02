@@ -105,7 +105,7 @@ def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle
 
 
 def add_monthly_type_profiles(model, cp, operations, machines, type_order, supported,
-                              installed=None, introduction_cap=None, joint=None):
+                              installed=None, introduction_cap=None, joint=None, owner_hints=()):
     """Restrict the set of production types, independent of machine order."""
     type_index = {kind: index for index, kind in enumerate(type_order)}
     machine_types = {cp.machine_indices[machine['id']]: type_index[machine['type']]
@@ -187,7 +187,18 @@ def add_monthly_type_profiles(model, cp, operations, machines, type_order, suppo
             model.add_allowed_assignments([footprints[recipe] for recipe in order], rows)
         elif not rows:
             model.add(False)
+    hinted = set()
+    for item in owner_hints:
+        if not isinstance(item, dict) or set(item) != {'recipe', 'machineType', 'machine'}:
+            raise ValueError('A CP owner hint must name a recipe, type and machine')
+        key = item['recipe'], type_index.get(item['machineType'])
+        machine = cp.machine_indices.get(item['machine'])
+        if key in hinted or key not in new_owners or machine_types.get(machine) != key[1]:
+            raise ValueError('A CP owner hint must uniquely name an eligible new type owner')
+        model.add_hint(new_owners[key], machine)
+        hinted.add(key)
     return {'recipes': len(supported), 'machineTypeSelectors': selectors,
             'supportedProfiles': sum(len(profiles) for profiles in supported.values()),
             'jointProfiles': len(joint[1]) if joint is not None else None,
+            'hintedTypeOwners': len(hinted),
             'typeIntroductionsUseEntireBudget': installed is not None, 'sharedTypeMachineVariables': len(new_owners)}

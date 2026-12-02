@@ -205,6 +205,8 @@ def classify(result, path, settings):
         return None
     if result.get('monthlyTypePrefixIdle') != settings.get('monthlyTypePrefixIdle'):
         return None
+    if result.get('profileOwnerHints', False) != bool(settings.get('profile-owner-hints')):
+        return None
     challenge = result.get('strictImprovement')
     expected = 'monthlyChangeovers' if cap is not None else settings['objective'] or 'completedWafers'
     if settings['objective'] and (not challenge or challenge.get('objective') != expected):
@@ -229,7 +231,7 @@ def _proof_command(settings, predicates, result_path, events, wall_seconds):
                '--time-quantum-us', str(settings['timeQuantumUs']), '--proof-partition', str(predicates),
                '--cp-encoding', settings.get('cpEncoding', 'explicit'),
                '--bake-encoding', settings.get('bakeEncoding', 'explicit'), '--progress-jsonl', str(events)]
-    for item in ('options', 'hint'):
+    for item in ('options', 'hint', 'profile-owner-hints'):
         if settings.get(item):
             command.extend(('--' + item, settings[item]['path']))
     if prefix:
@@ -277,7 +279,7 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
         actual_code = source_identity()
         if any(actual_code[key] != settings['code'][key] for key in ('sourceSha256', 'python', 'ortools')):
             raise ValueError('Proof queue source files or runtime changed')
-        for item in ('input', 'options', 'hint', 'strict-reference'):
+        for item in ('input', 'options', 'hint', 'strict-reference', 'profile-owner-hints'):
             frozen = settings.get(item)
             if frozen and identity(Path(frozen['path'])) != frozen:
                 raise ValueError('Frozen proof artifact changed: ' + item)
@@ -355,6 +357,7 @@ def main():
     creation.add_argument('--monthly-type-region', action='append', default=[])
     creation.add_argument('--monthly-type-card-capacity', action='store_true')
     creation.add_argument('--monthly-type-prefix-idle', nargs=2, metavar=('TYPE', 'RECIPE'))
+    creation.add_argument('--profile-owner-hints', type=Path)
     creation.add_argument('--time-quantum-us', type=int, required=True)
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
     creation.add_argument('--cp-encoding', choices=('explicit', 'lazy', 'sorted'), default='explicit')
@@ -391,6 +394,8 @@ def main():
             parser.error('exactly two type regions can strengthen a monthly changeover cap')
         if (args.monthly_type_card_capacity or args.monthly_type_prefix_idle) and not args.monthly_type_region:
             parser.error('typed card capacity requires the full joint type-cover options')
+        if args.profile_owner_hints and not args.monthly_type_region:
+            parser.error('owner hints require the full joint type-cover options')
         if args.model_domain == 'prefix' and (args.objective not in OBJECTIVES[:2] or args.all_monthly
                 or args.cp_encoding == 'sorted' or args.bake_encoding == 'explicit'
                 or args.compact_cards or args.capacity_cuts != 'none'
@@ -427,6 +432,7 @@ def main():
                         lazyPhysicalArcs=args.lazy_physical_arcs,
                         solverPresolve=args.solver_presolve, code=source_identity())
         settings['strict-reference'] = identity(args.strict_reference)
+        settings['profile-owner-hints'] = identity(args.profile_owner_hints)
         queue.mkdir(parents=True)
     elif not (queue / 'queue.sqlite3').is_file():
         parser.error('the requested proof queue does not exist')
