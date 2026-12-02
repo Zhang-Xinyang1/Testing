@@ -58,6 +58,9 @@
       var hours = function (v) { return (v / A.HOUR).toFixed(1) + ' h'; };
       html += '<div class="note-card">CP 利用率 ' + pct(utilization.rate) + ' · 纯加工 ' +
         hours(utilization.productionMs) + ' / 统计分母 ' + hours(utilization.denominatorMs) +
+        (utilization.fixedWipProductionMs > 0 ? ' · 含固定在制纯加工 ' + num(utilization.fixedWipProductionMs / 60000) + ' 分钟' : '') +
+        (utilization.unverifiedWipCount > 0 ? ' · ' + num(utilization.unverifiedWipCount) + ' 条固定在制缺有效纯加工区间，占用 ' +
+          num(utilization.unverifiedWipOccupancyMs / 60000) + ' 分钟未计生产工时' : '') +
         ' · 记录宕机 ' + (utilization.downtimeSourceProvided ? hours(utilization.downtimeMs) : '未提供') +
         ' · 非 RUN ' + hours(utilization.unavailableMs) + ' · PM ' + hours(utilization.maintenanceMs) +
         ' · BAKE 加工 ' + pct(r.metrics.bakeUtil) + ' · ' +

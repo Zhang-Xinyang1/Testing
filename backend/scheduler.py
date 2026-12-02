@@ -15,6 +15,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from functools import cmp_to_key, lru_cache
+from itertools import chain
 from platforms import card_type_allows, dedicated_card_types, normalize_platforms, split_platforms
 from input_rules import (
     base_ppn, flow_product, ordered_plans, parse_datetime, resolve_wip, row_key,
@@ -1147,23 +1148,60 @@ def changeover_opportunity(machine, chosen, queues, recipe_cards, forbidden, now
     return {'status': status, 'candidate': candidate, 'blockers': dict(blockers)}
 
 
-def utilization_record(processing, downtime, maintenance, start, end):
-    def covered(spans):
-        merged = []
-        for begin, finish in sorted((max(start, a), min(end, b)) for a, b in spans):
-            if begin >= finish:
-                continue
-            if merged and begin <= merged[-1][1]:
-                merged[-1] = merged[-1][0], max(merged[-1][1], finish)
-            else:
-                merged.append((begin, finish))
-        return sum(b - a for a, b in merged)
+def _covered_ms(spans, start, end):
+    total, covered_through = 0, start
+    for begin, finish in sorted(spans):
+        begin, finish = max(covered_through, begin), min(end, finish)
+        if begin < finish:
+            total += finish - begin
+            covered_through = finish
+    return total
 
+
+def utilization_record(processing, downtime, maintenance, start, end):
     elapsed = end - start
-    produced = covered(processing)
+    produced = _covered_ms(processing, start, end)
     return {'start': start, 'end': end, 'productionMs': produced, 'denominatorMs': elapsed,
-            'downtimeMs': covered(downtime), 'maintenanceMs': covered(maintenance),
+            'downtimeMs': _covered_ms(downtime, start, end),
+            'maintenanceMs': _covered_ms(maintenance, start, end),
             'rate': produced / elapsed if elapsed else None}
+
+
+def _cp_utilization(machine, start, end):
+    fixed, unverified = [], []
+    for wip in machine['wip']:
+        begin, finish = parse_date(wip['start']), parse_date(wip['end'])
+        if max(begin, start) >= min(finish, end):
+            continue
+        try:
+            pure_start, pure_end = (parse_date(str(wip.get(key) or '')) for key in ('pureStart', 'pureEnd'))
+        except (ValueError, OverflowError):
+            pure_start = pure_end = None
+        if pure_start is not None and pure_end is not None and begin <= pure_start < pure_end <= finish:
+            fixed.append((pure_start, pure_end))
+        else:
+            unverified.append((begin, finish))
+    scheduled = ((task['start'], task['end']) for task in machine['tasks'])
+    stats = utilization_record(chain(scheduled, fixed), machine['downtime'], machine['pm'], start, end)
+    wip_ms = _covered_ms(fixed, start, end)
+    stats.update(fixedWipProductionMs=wip_ms, scheduledProductionMs=stats['productionMs'] - wip_ms,
+                 unverifiedWipCount=len(unverified), unverifiedWipOccupancyMs=_covered_ms(unverified, start, end),
+                 unavailableMs=0 if machine['available'] else stats['denominatorMs'])
+    return stats
+
+
+def _mps_utilization_end(lots, planned, month_end):
+    remaining = {ppn: count for ppn, count in planned.items() if count > 0}
+    for lot in sorted(lots, key=lambda lot: lot['complete']):
+        ppn = lot['prod']
+        if ppn not in remaining:
+            continue
+        remaining[ppn] -= lot['wafer']
+        if remaining[ppn] <= 0:
+            del remaining[ppn]
+            if not remaining:
+                return lot['complete']
+    return month_end
 
 
 def finalize(ctx):
@@ -1172,18 +1210,22 @@ def finalize(ctx):
     total_lots = len(ctx['lots'])
     import_report = ctx['data'].get('importDiagnostics') or {}
     target_wafers = sum(m['mps'] for m in ctx['data'].get('mps') or [])
-    completed_wafers = wafers(
-        [lot for lot in ctx['lots'] if start <= lot['complete'] < month_end])
+    monthly_lots = [lot for lot in ctx['lots'] if start <= lot['complete'] < month_end]
+    completed_wafers = wafers(monthly_lots)
     wip_keys = {w['lotKey'] for w in ctx['wip']}
     wip_wafers = sum(row[3] for index, row in enumerate(ctx['data'].get('lots') or [])
                      if row_key(index) in wip_keys)
 
     utilization_start, utilization_end = start, month_end
-    if target_wafers > 0 and completed_wafers == target_wafers:
-        utilization_end = max(lot['complete'] for lot in ctx['lots'] if lot['complete'] < month_end)
+    window_source = 'month-end'
+    if target_wafers > 0 and completed_wafers >= target_wafers:
+        utilization_end = _mps_utilization_end(monthly_lots, ctx['prodMps'], month_end)
+        if utilization_end < month_end:
+            window_source = 'mps-attained'
     window = ctx['data'].get('utilizationWindow')
     if window:
         utilization_start, utilization_end = (parse_date(window[key]) for key in ('start', 'end'))
+        window_source = 'configured'
     utilization_ms = utilization_end - utilization_start
 
     def utilization(resources):
@@ -1191,9 +1233,7 @@ def finalize(ctx):
                 / (len(resources) * utilization_ms)) if resources and utilization_ms else None
 
     for machine in ctx['machines']:
-        stats = utilization_record(((t['start'], t['end']) for t in machine['tasks']),
-                                   machine['downtime'], machine['pm'], utilization_start, utilization_end)
-        stats['unavailableMs'] = 0 if machine['available'] else utilization_ms
+        stats = _cp_utilization(machine, utilization_start, utilization_end)
         machine['utilizationDetails'] = stats
         machine['utilizationProdMs'] = stats['productionMs']
         machine['utilization'] = stats['rate']
@@ -1362,9 +1402,12 @@ def finalize(ctx):
                         / len(ctx['batches'])) if ctx['batches'] else 0
 
     cp_utilization = {key: sum(m['utilizationDetails'][key] for m in ctx['machines'])
-                      for key in ('productionMs', 'denominatorMs', 'downtimeMs', 'maintenanceMs', 'unavailableMs')}
+                      for key in ('productionMs', 'denominatorMs', 'downtimeMs', 'maintenanceMs', 'unavailableMs',
+                                  'fixedWipProductionMs', 'scheduledProductionMs', 'unverifiedWipCount',
+                                  'unverifiedWipOccupancyMs')}
     cp_utilization.update(start=utilization_start, end=utilization_end, rate=utilization(ctx['machines']),
-                          downtimeSourceProvided='downtime' in ctx['data'])
+                          downtimeSourceProvided='downtime' in ctx['data'], windowSource=window_source,
+                          machines=[{'machine': m['id'], **m['utilizationDetails']} for m in ctx['machines']])
     metrics = {
         'totalLots': total_lots, 'completedMonth': completed_month,
         'completedLots': completed_month, 'wipLots': len(ctx['wip']),

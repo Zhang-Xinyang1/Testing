@@ -33,7 +33,11 @@
       var utilization = m.utilizationDetails;
       var details = utilization ? '<p>加工 ' + (utilization.productionMs / HOUR).toFixed(1) +
         ' h / ' + (utilization.denominatorMs / HOUR).toFixed(1) + ' h · 宕机 ' +
-        (utilization.downtimeMs / HOUR).toFixed(1) + ' h</p>' : '';
+        (utilization.downtimeMs / HOUR).toFixed(1) + ' h' +
+        (utilization.fixedWipProductionMs > 0 ? ' · 含固定在制纯加工 ' + num(utilization.fixedWipProductionMs / 60000) + ' 分钟' : '') +
+        (utilization.unverifiedWipCount > 0 ? ' · ' + num(utilization.unverifiedWipCount) + ' 条固定在制缺有效纯加工区间，占用 ' +
+          num(utilization.unverifiedWipOccupancyMs / 60000) + ' 分钟未计生产工时' : '') +
+        '</p>' : '';
       return '<details class="config-details"' + (matches.length === 1 ? ' open' : '') +
         '><summary>' + esc(m.id) + ' · 月内换线 ' + num(m.changeoverCount || 0) + ' 次' +
         (Number.isFinite(m.utilization) ? ' · 加工利用率 ' + A.pct(m.utilization) : '') +

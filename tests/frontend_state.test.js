@@ -181,7 +181,9 @@ test('the Gantt machine search shows only the matched monthly changeovers', () =
   app.state.result = {
     start: 1788192000000, monthEnd: 1790784000000, chambers: [],
     machines: [
-      {id: 'CP-01', type: 'A', utilization: 0.25, changeoverCount: 1, changeoverEvents: [
+      {id: 'CP-01', type: 'A', utilization: 0.25, changeoverCount: 1,
+        utilizationDetails: {productionMs: 7200000, denominatorMs: 28800000, downtimeMs: 0,
+          fixedWipProductionMs: 5760000, unverifiedWipCount: 1, unverifiedWipOccupancyMs: 1800000}, changeoverEvents: [
         {start: 1788192000000, category: 'recipe-only', status: 'counted',
           before: {recipe: 'R1', card: 'C1', temperature: 'X1', lotId: 'P0', step: 'CP1'},
           after: {recipe: 'R2', card: 'C1', temperature: 'X2', lotId: '<LOT>', step: 'CP2'},
@@ -194,6 +196,8 @@ test('the Gantt machine search shows only the matched monthly changeovers', () =
   app.searchGanttMachine('ｃｐ-01');
   assert.equal(app.state.gantt.mode, 'cp');
   assert.match(view.innerHTML, /CP-01 · 月内换线 1 次 · 加工利用率 25.0%/);
+  assert.match(view.innerHTML, /含固定在制纯加工 96 分钟/);
+  assert.match(view.innerHTML, /1 条固定在制缺有效纯加工区间，占用 30 分钟未计生产工时/);
   assert.match(view.innerHTML, /R1 \/ C1 \/ X1 \/ P0 \/ CP1 → R2 \/ C1 \/ X2 \/ &lt;LOT&gt; \/ CP2/);
   assert.match(view.innerHTML, /可复核机会/);
   assert.doesNotMatch(view.innerHTML, /CP-02 · 月内/);
@@ -246,12 +250,15 @@ test('the diagnostic export preserves every counted event and MPS actual source'
   const events = [{counted: false}, {counted: true, category: 'recipe-and-card'}];
   const payload = env.app.changeoverExportPayload({
     changeovers: {total: 1, categories: {'recipe-and-card': 1}, events},
+    metrics: {cpUtilization: {fixedWipProductionMs: 5760000,
+      machines: [{machine: 'CP-01', fixedWipProductionMs: 5760000, unverifiedWipCount: 1}]}},
     productStats: [{actual: 0, actualRecords: [{id: 'source-row'}]}]
   });
   const parsed = JSON.parse(JSON.stringify(payload));
   assert.equal(parsed.changeovers.total, parsed.changeovers.events.filter(row => row.counted).length);
   assert.equal(parsed.productStats[0].actualRecords[0].id, 'source-row');
   assert.equal(parsed.productStats[0].actual, 0);
+  assert.equal(parsed.metrics.cpUtilization.machines[0].fixedWipProductionMs, 5760000);
 });
 
 test('the MPS view shows the extra CP trial and the changeovers of the returned plan', () => {

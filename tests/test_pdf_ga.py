@@ -7,7 +7,8 @@ from test_scheduler import fixture
 from changeovers import CHANGE_TYPES, diagnostic_export, temperature_code, transition
 from diagnostics import inspect_run
 from optimizer import _cp_start_rejection, _cp_start_targets, _try_cp_start_refinement
-from scheduler import HOUR, MIN, _dispatch_key, input_fingerprint, parse_date, run, simulate, utilization_record
+from scheduler import (HOUR, MIN, _cp_utilization, _dispatch_key, _mps_utilization_end,
+                       input_fingerprint, parse_date, run, simulate, utilization_record)
 from server_core import validate_schedule
 
 
@@ -146,6 +147,59 @@ class PdfRulesTests(unittest.TestCase):
         self.assertEqual(info['downtimeMs'], HOUR)
         self.assertEqual(info['denominatorMs'], 48 * HOUR)
         self.assertEqual(info['rate'], info['productionMs'] / info['denominatorMs'])
+
+    def test_fixed_wip_clips_to_window_and_reconciles_machine_and_diagnostic_totals(self):
+        data = single_machine_case()
+        data['eqp'].append({**data['eqp'][0], 'id': 'M2'})
+        data['utilizationWindow'] = {'start': '2026-09-01T00:30', 'end': '2026-09-01T02:00'}
+        data['wip'] = [
+            {'lotId': 'L0', 'eqp': 'M1', 'start': '2026-08-31T23:00', 'end': '2026-09-01T02:10',
+             'pureStart': '2026-08-31T23:40', 'pureEnd': '2026-09-01T01:45'},
+            {'lotId': 'L1', 'eqp': 'M2', 'start': '2026-09-01', 'end': '2026-09-01T01:00'},
+        ]
+        result = run(validate_schedule(data), {'algorithm': 'greedy'})
+        report = diagnostic_export(result)['metrics']['cpUtilization']
+        self.assertEqual((report['productionMs'], report['fixedWipProductionMs'], report['scheduledProductionMs']),
+                         (75 * MIN, 75 * MIN, 0))
+        self.assertEqual((report['unverifiedWipCount'], report['unverifiedWipOccupancyMs']), (1, 30 * MIN))
+        self.assertEqual((report['denominatorMs'], report['rate'], report['windowSource']),
+                         (180 * MIN, 75 / 180, 'configured'))
+        self.assertEqual(report['machines'], [{'machine': m['id'], **m['utilizationDetails']} for m in result['machines']])
+        self.assertEqual([row['productionMs'] for row in report['machines']], [75 * MIN, 0])
+        self.assertEqual(result['mpsPeriod']['predicted'], 0)
+        self.assertFalse([item for item in inspect_run({'input': data, 'result': result})[0]
+                          if item['code'].startswith('R')])
+
+    def test_fixed_wip_uses_explicit_contained_clocks_and_deduplicates_overlaps(self):
+        def stamp(minute):
+            return '2026-09-01T%02d:%02d' % divmod(minute, 60)
+
+        def fixed(begin, end, pure_begin, pure_end):
+            return {'start': stamp(begin), 'end': stamp(end),
+                    'pureStart': pure_begin, 'pureEnd': pure_end}
+
+        start = parse_date(stamp(0))
+        machine = {'available': True, 'downtime': [], 'pm': [],
+                   'tasks': [{'start': start, 'end': start + 35 * MIN}],
+                   'wip': [fixed(1, 62, stamp(25), stamp(60)),
+                           fixed(30, 70, stamp(40), stamp(62)),
+                           fixed(5, 12, stamp(4), stamp(8)),
+                           fixed(8, 15, 'invalid', stamp(10)),
+                           fixed(50, 55, stamp(51), None)]}
+        stats = _cp_utilization(machine, start + 10 * MIN, start + 50 * MIN)
+        self.assertEqual((stats['productionMs'], stats['fixedWipProductionMs'], stats['scheduledProductionMs']),
+                         (40 * MIN, 25 * MIN, 15 * MIN))
+        self.assertEqual((stats['unverifiedWipCount'], stats['unverifiedWipOccupancyMs']), (2, 5 * MIN))
+        self.assertIsNone(_cp_utilization(machine, start, start)['rate'])
+        self.assertEqual(_cp_utilization(machine, start + 62 * MIN, start + 70 * MIN)['productionMs'], 0)
+
+    def test_mps_window_waits_for_each_product_even_if_total_is_large_enough(self):
+        planned = {'P': 25, 'Q': 25, 'ZERO': 0}
+        first = {'prod': 'P', 'wafer': 50, 'complete': 10}
+        last_needed = {'prod': 'Q', 'wafer': 25, 'complete': 20}
+        extra = {'prod': 'P', 'wafer': 25, 'complete': 30}
+        self.assertEqual(_mps_utilization_end([first, extra], planned, 60), 60)
+        self.assertEqual(_mps_utilization_end([extra, last_needed, first], planned, 60), 20)
 
     def test_cross_month_wip_and_unknown_transition_reconcile(self):
         data = single_machine_case()
