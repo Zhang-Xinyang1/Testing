@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from contextlib import closing
+from hashlib import sha256
 import json
 import math
 from pathlib import Path
@@ -11,8 +12,8 @@ import sqlite3
 import subprocess
 
 from exact_incumbents import audit_snapshot, read_incumbent
-from exact_proof_evidence import (COMPLETE_SCOPE, TIME_UNIT, read_manifests, receipt_label,
-                                  review_receipt, strict_target)
+from exact_proof_evidence import (COMPLETE_SCOPE, TIME_UNIT, is_commit, read_manifests,
+                                  receipt_label, review_receipt, strict_target)
 from run_exact_experiment import (
     DAY, OBJECTIVES, ROOT, SCENARIOS, file_sha256, parse_date, rank, read_json,
     require, resolve_wip, row_key, sha256_json, work_root,
@@ -21,6 +22,8 @@ from run_exact_experiment import (
 
 PROOF_PLAN = "6d1b840e8eaae1fb556a627f37dfcf9b17380d11"
 GLOBAL_RELAXATION = "global-completion-relaxation"
+FULL_DELIVERY_SCOPE = "complete-production-domain-at-full-monthly-delivery"
+CHANGEOVER_SOURCE = "backend/exact_changeover_bound.py"
 
 
 def archive_snapshot(archive):
@@ -147,7 +150,70 @@ def primary_bounds(primal, demand, candidates):
     return selected, verified
 
 
-def lexicographic_levels(score, facts, primary, *, domain=None, receipts=()):
+def changeover_evidence_index(paths):
+    by_digest = defaultdict(list)
+    rejected = []
+    for path in dict.fromkeys(paths):
+        provenance = {"artifact": f"{path.parent.name}/{path.name}"}
+        try:
+            provenance["artifactSha256"] = file_sha256(path)
+            result = read_json(path)
+            require(isinstance(result, dict) and isinstance(result.get("inputSha256"), str),
+                    "unrecognized full-delivery bound evidence")
+            by_digest[result["inputSha256"]].append((result, provenance))
+        except OSError:
+            rejected.append({**provenance, "status": "rejected", "reason": "evidence could not be read"})
+        except (ValueError, TypeError) as error:
+            rejected.append({**provenance, "status": "rejected", "reason": str(error)})
+    return by_digest, rejected
+
+
+def recalculate_changeover_bound(data, evidence):
+    if not evidence:
+        return []
+    from exact_changeover_bound import full_delivery_changeover_bound
+
+    code = (ROOT / CHANGEOVER_SOURCE).read_bytes()
+    implementation = sha256(code).hexdigest()
+    try:
+        result = full_delivery_changeover_bound(data)
+    except (ValueError, TypeError) as error:
+        return [{**provenance, "status": "rejected", "reason": f"bound recalculation failed: {error}"}
+                for _, provenance in evidence]
+    reports = []
+    for recorded, provenance in evidence:
+        commit = recorded.get("codeCommit")
+        report = dict(provenance)
+        for key in ("codeCommit", "implementationSha256", "scope"):
+            value = recorded.get(key)
+            report[key] = value if isinstance(value, str) else None
+        for key in ("requiredMonthlyWafers", "monthlyChangeoversLowerBound", "wholeChangeoversLowerBound"):
+            value = recorded.get(key)
+            report[key] = value if count(value) else None
+        try:
+            require(recorded.get("scope") == FULL_DELIVERY_SCOPE, "bound is outside the original calendar domain")
+            require(recorded.get("implementationSha256") == implementation,
+                    "bound implementation digest differs from the code available to replay")
+            require(isinstance(commit, str) and is_commit(commit), "unknown bound implementation commit")
+            source = subprocess.run(["git", "cat-file", "blob", f"{commit}:{CHANGEOVER_SOURCE}"],
+                                    cwd=ROOT, capture_output=True, check=False)
+            require(source.returncode == 0
+                    and source.stdout.replace(b"\r\n", b"\n") == code.replace(b"\r\n", b"\n"),
+                    "implementation source does not match the claimed Git commit")
+            git_source = sha256(source.stdout).hexdigest()
+            require(all(json.dumps(recorded.get(key), sort_keys=True, allow_nan=False)
+                        == json.dumps(value, sort_keys=True, allow_nan=False)
+                        for key, value in result.items()), "recalculated bounds or witnesses differ from the artifact")
+        except (ValueError, TypeError) as error:
+            reports.append({**report, "status": "rejected", "reason": str(error)})
+        else:
+            reports.append({**report, "status": "accepted", "reason": None,
+                            "recalculated": True, "recalculatedImplementationSha256": implementation,
+                            "gitSourceSha256": git_source})
+    return reports
+
+
+def lexicographic_levels(score, facts, primary, *, domain=None, receipts=(), changeover_bounds=()):
     demand = facts["rawDemandUpperBound"]
     no_future_cp_wip = facts["fixedCpWipEventsStartingAtOrAfterMonthEnd"] == 0
     require(score[0] <= demand and score[1] <= score[2] and 0 <= score[3] <= score[4],
@@ -165,6 +231,16 @@ def lexicographic_levels(score, facts, primary, *, domain=None, receipts=()):
         upper_source = primary["boundSource"] if index == 0 else (
             "independently-verified-incumbent-under-proved-prefix" if prefix_proven else None
         )
+        selected_changeover_bound = None
+        if index in (1, 2) and proven_prefix.get(OBJECTIVES[0]) == demand:
+            field = objective + "LowerBound"
+            eligible = [row for row in changeover_bounds if row["status"] == "accepted"
+                        and row["requiredMonthlyWafers"] == demand]
+            if eligible:
+                selected_changeover_bound = max(eligible, key=lambda row: row[field])
+                lower = selected_changeover_bound[field]
+                require(lower <= value, "full-delivery lower bound exceeds the independently feasible schedule")
+                lower_source = "recalculated-full-delivery-recipe-cover"
         if index == 2 and prefix_proven and whole_equals_monthly:
             # All positive-quantity, scorable lots must finish before the month
             # boundary at this W. Their CP starts precede their own completion.
@@ -197,6 +273,7 @@ def lexicographic_levels(score, facts, primary, *, domain=None, receipts=()):
             "lowerBoundSource": lower_source,
             "upperBound": upper,
             "upperBoundSource": upper_source,
+            "gap": upper - lower if upper is not None else None,
             "reviewedEvidence": certificates,
             "strictImprovement": {
                 **target, "requiredPrefix": dict(required_prefix),
@@ -204,6 +281,11 @@ def lexicographic_levels(score, facts, primary, *, domain=None, receipts=()):
                 "ruledOut": proven,
             },
         }
+        if selected_changeover_bound is not None:
+            records[objective]["fullDeliveryLowerBoundEvidence"] = {
+                "requiredPrefix": {OBJECTIVES[0]: demand},
+                **selected_changeover_bound,
+            }
         if index == 2 and whole_equals_monthly:
             records[objective]["derivedIdentity"] = {
                 "equals": OBJECTIVES[1],
@@ -251,15 +333,21 @@ def attempt_index(sources):
     return by_digest
 
 
-def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=()):
+def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=(), changeover_bounds=()):
     snapshots = archive_snapshot(archive)
     audits = audit_snapshot(archive, fixtures, snapshots)
     domains = domain_inputs(fixtures, snapshots)
     primary_evidence = evidence_index(bounds)
     attempt_evidence = attempt_index(attempts)
     manifests, rejected = read_manifests(reviewed_evidence)
+    changeover_evidence, unmatched_changeover = changeover_evidence_index(changeover_bounds)
     certificates = defaultdict(list)
     known_digests = {digest for digest, _ in domains}
+    for digest, unmatched in changeover_evidence.items():
+        if digest not in known_digests:
+            unmatched_changeover.extend({**label, "inputSha256": digest, "status": "rejected",
+                                         "reason": "input is outside this ledger"}
+                                        for _, label in unmatched)
     for receipt in manifests:
         label = receipt_label(receipt)
         if label["inputSha256"] in known_digests and label["objective"] in OBJECTIVES:
@@ -278,7 +366,9 @@ def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=()):
         primary, evidence = primary_bounds(score[0], facts["rawDemandUpperBound"], primary_evidence[digest])
         identity = dict(inputSha256=digest, businessOptions=domain["businessOptions"],
                         domainSha256=sha256_json((digest, domain["businessOptions"])))
-        levels = lexicographic_levels(score, facts, primary, domain=identity, receipts=certificates[digest])
+        recipe_bounds = recalculate_changeover_bound(domain["data"], changeover_evidence[digest])
+        levels = lexicographic_levels(score, facts, primary, domain=identity, receipts=certificates[digest],
+                                      changeover_bounds=recipe_bounds)
         top_level = levels[OBJECTIVES[0]]
         if top_level["upperBound"] < primary["upperBound"]:
             chosen = next(row for row in top_level["reviewedEvidence"] if row["status"] == "accepted")
@@ -302,13 +392,15 @@ def build_ledger(fixtures, archive, bounds, attempts, reviewed_evidence=()):
             },
             "selectedPrimaryUpperBound": primary,
             "primaryBoundArtifacts": evidence,
+            "fullDeliveryChangeoverArtifacts": recipe_bounds,
             "solverAttempts": attempt_evidence[digest],
             "levels": levels,
             "allLevelsProven": all(item["status"] == "proven" for item in levels.values()),
         })
     return {
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "unmatchedReviewedEvidence": rejected,
+        "unmatchedFullDeliveryChangeoverEvidence": unmatched_changeover,
         "referenceProofPlanCommit": PROOF_PLAN,
         "generatorRevision": subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
@@ -332,10 +424,13 @@ def main():
                         help="optional solver metrics JSON or run directory for traceability")
     parser.add_argument("--reviewed-evidence", action="append", type=Path, default=[],
                         help="local manifest of independently reviewed and replayed global proof receipts")
+    parser.add_argument("--full-delivery-changeover-bound", action="append", type=Path, default=[],
+                        help="local recipe-cover bound artifact to recalculate against frozen input")
     parser.add_argument("--out", type=Path, help="output aggregate ledger JSON")
     args = parser.parse_args()
     result = build_ledger(args.fixtures.resolve(strict=True), args.archive.resolve(strict=True),
-                          args.primary_bound, args.attempt, args.reviewed_evidence)
+                          args.primary_bound, args.attempt, args.reviewed_evidence,
+                          args.full_delivery_changeover_bound)
     text = json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

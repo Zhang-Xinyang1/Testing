@@ -72,6 +72,25 @@ class ExactProofLedgerTests(unittest.TestCase):
         self.assertEqual(other["wholeChangeovers"]["status"], "open")
 
 
+    def test_recalculated_changeover_bound_is_conditional_on_proved_full_delivery(self):
+        certificate = {
+            "status": "accepted", "requiredMonthlyWafers": 100,
+            "monthlyChangeoversLowerBound": 55, "wholeChangeoversLowerBound": 55,
+        }
+        bound = {"upperBound": 100, "boundSource": "rawDemand"}
+        levels = lexicographic_levels((99, 264, 264, 1000, 1000), facts(), bound,
+                                      changeover_bounds=[certificate])
+        self.assertEqual(levels["monthlyChangeovers"]["lowerBound"], 0)
+        self.assertIsNone(levels["monthlyChangeovers"]["gap"])
+        levels = lexicographic_levels((100, 264, 264, 1000, 1000), facts(), bound,
+                                      changeover_bounds=[certificate])
+        monthly = levels["monthlyChangeovers"]
+        self.assertEqual((monthly["status"], monthly["gap"]), ("open", 209))
+        self.assertEqual(monthly["fullDeliveryLowerBoundEvidence"]["requiredPrefix"], {"completedWafers": 100})
+        whole = levels["wholeChangeovers"]
+        self.assertEqual((whole["status"], whole["lowerBound"], whole["upperBound"]), ("open", 55, None))
+
+
 class ReviewedProofTests(unittest.TestCase):
     domain = {
         "inputSha256": "a" * 64,
