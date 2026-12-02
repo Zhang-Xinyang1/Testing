@@ -1,0 +1,116 @@
+"""Small independent enumerations for the offline CP-SAT scheduler."""
+
+from itertools import permutations
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
+
+try:
+    import ortools
+except ImportError:
+    ortools = None
+
+if ortools is not None:
+    from diagnostics import inspect_run
+    from exact_scheduler import solve_exact
+
+from scheduler import HOUR, MIN, parse_date
+
+
+START = '2026-09-01 00:00:00'
+DATE = '2026-09-01'
+
+
+def data_for(flows, lots, **resources):
+    return dict(
+        meta=dict(start=START, days=2),
+        flows=flows, lots=[[name, name, 'A', count, released, 'W1', DATE, DATE, 1]
+                           for name, count, released in lots],
+        mps=[dict(ppn=name, platform='A', mps=count) for name, count, _ in lots],
+        eqp=[dict(id='CP-A', type='A', status='RUN', recipe='R', card='C1')],
+        recipes=[dict(recipe='R', cards=['C1']), dict(recipe='S', cards=['C2'])],
+        bakeResources=dict(ids=['O'], chambers=1),
+        cardSetupMinutes=dict(C1=10, C2=30),
+        **resources)
+
+
+@unittest.skipIf(ortools is None, 'Install requirements-exact.txt for offline solver tests')
+class ExactSchedulerTest(unittest.TestCase):
+    def run_case(self, data):
+        solved = solve_exact(data, wall_seconds=15, workers=1)
+        self.assertTrue(solved['optimal'], solved['stages'])
+        findings, wafers = inspect_run(dict(input=data, result=solved['schedule']))
+        self.assertFalse([row for row in findings if row['code'].startswith('R')], findings)
+        self.assertEqual(wafers, solved['rank'][0])
+        self.assertEqual([row['value'] for row in solved['stages']],
+                         [row['bound'] for row in solved['stages']])
+        return solved
+
+    def test_exhaustive_cp_sequences_month_fence_and_downtime(self):
+        rows = [('A', 2, START), ('B', 2, START), ('C', 1, '2026-09-02 23:00:00')]
+        data = data_for({'A': [['CP1', 'S', 60], ['QTIME1', '7', 7]],
+                         'B': [['CP1', 'R', 90]],
+                         'C': [['CP1', 'R', 60]]}, rows,
+                        downtime=[dict(eqp='CP-A', start='2026-09-01 04:00:00',
+                                       end='2026-09-01 05:00:00')])
+        data['meta']['days'] = 2
+        origin = parse_date(START)
+        # Enumerate CP orderings. Each order has only one legal mounted card
+        # for each recipe. At most the first two lots can meet the cutoff.
+        release = {'A': 0, 'B': 0, 'C': 47 * 60}
+        recipes = {'A': ('S', 'C2'), 'B': ('R', 'C1'), 'C': ('R', 'C1')}
+        minutes = {'A': 120, 'B': 180, 'C': 60}
+        sizes = {'A': 2, 'B': 2, 'C': 1}
+        candidates = []
+        for sequence in permutations('ABC'):
+            previous = ('R', 'C1')
+            available, monthly, whole, completed = 0, 0, 0, 0
+            last = 0
+            for position, lot in enumerate(sequence):
+                recipe, card = recipes[lot]
+                setup = (120 if recipe != previous[0] else 0)
+                setup += ({'C1': 10, 'C2': 30}[card] if card != previous[1] else 0)
+                start = max(available, release[lot])
+                if start < 300 and 240 < start + setup + minutes[lot]:
+                    start = 300
+                available = start + setup + minutes[lot]
+                done = available + (7 if lot == 'A' else 0)
+                if done < 48 * 60:
+                    completed += sizes[lot]
+                if position and recipes[lot] != previous:
+                    whole += 1
+                    monthly += start + setup < 48 * 60
+                last = max(last, done)
+                previous = recipes[lot]
+            candidates.append((completed, -monthly, -whole,
+                               -(origin + last * MIN), -(origin + max(last, available) * MIN)))
+        solved = self.run_case(data)
+        self.assertEqual(tuple(solved['rank']), max(candidates))
+        lot_c = solved['schedule']['lots'][2]
+        self.assertEqual(lot_c['complete'], parse_date('2026-09-03 00:00:00'))
+
+    def test_exhaustive_bake_partition_retains_cooldown(self):
+        rows = [('A', 2, START), ('B', 3, '2026-09-01 01:00:00'), ('C', 1, START)]
+        data = data_for({name: [['BAKE', recipe, 24]] for name, recipe in
+                         [('A', '210C24H'), ('B', '210C24H'), ('C', '250C24H')]}, rows)
+        origin = parse_date(START)
+        scores = []
+        for partition in ((('A', 'B'), ('C',)), (('A',), ('B',), ('C',))):
+            for sequence in permutations(partition):
+                free = completed = 0
+                for batch in sequence:
+                    start = max(free, int('B' in batch))
+                    last = start + 26
+                    free = start + 28
+                    if last < 48:
+                        completed += sum(dict(A=2, B=3, C=1)[lot] for lot in batch)
+                scores.append((completed, 0, 0, -(origin + last * HOUR), -(origin + free * HOUR)))
+        solved = self.run_case(data)
+        self.assertEqual(tuple(solved['rank']), max(scores))
+        self.assertEqual(sorted(len(batch['lots']) for batch in solved['schedule']['batches']), [1, 2])
+
+
+if __name__ == '__main__':
+    unittest.main()

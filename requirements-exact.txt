@@ -1,0 +1,4 @@
+# Optional dependencies for the standalone exact scheduling experiments.
+# The production scheduling service retains its standard-library-only dependencies.
+ortools==9.12.4544
+psutil==7.2.2

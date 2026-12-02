@@ -1,0 +1,25 @@
+{
+  "meta": {"start": "2026-09-01 00:00:00", "days": 2},
+  "mps": [
+    {"ppn": "EXAMPLE-A", "platform": "A", "mps": 3},
+    {"ppn": "EXAMPLE-B", "platform": "A", "mps": 2}
+  ],
+  "lots": [
+    ["DEMO-01", "EXAMPLE-A", "A", 3, "2026-09-01 00:00:00", "W1", "2026-09-02", "2026-09-02", 1],
+    ["DEMO-02", "EXAMPLE-B", "A", 2, "2026-09-01 01:00:00", "W1", "2026-09-02", "2026-09-02", 1]
+  ],
+  "flows": {
+    "EXAMPLE-A": [["CP1", "RECIPE-A", 10], ["BAKE", "210C24H", 24], ["CP2", "RECIPE-A", 15]],
+    "EXAMPLE-B": [["CP1", "RECIPE-B", 15], ["QTIME1", "7", 7], ["BAKE", "210C24H", 24], ["CP2", "RECIPE-B", 10]]
+  },
+  "eqp": [
+    {"id": "DEMO-CP-01", "type": "A", "status": "RUN", "recipe": "RECIPE-A", "card": "CARD-A"},
+    {"id": "DEMO-CP-02", "type": "A", "status": "RUN", "recipe": "RECIPE-B", "card": "CARD-B"}
+  ],
+  "recipes": [
+    {"recipe": "RECIPE-A", "cards": ["CARD-A"]},
+    {"recipe": "RECIPE-B", "cards": ["CARD-B"]}
+  ],
+  "bakeResources": {"ids": ["DEMO-OVEN"], "chambers": 1},
+  "cardSetupMinutes": {"CARD-A": 15, "CARD-B": 30}
+}

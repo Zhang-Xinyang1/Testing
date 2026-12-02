@@ -1,0 +1,713 @@
+"""CP-SAT route model and production result rendering for offline experiments."""
+
+from collections import defaultdict
+from dataclasses import dataclass
+from functools import reduce
+from math import gcd, isfinite
+from time import monotonic
+
+from ortools import __version__ as ortools_version
+from ortools.sat.python import cp_model
+
+from borrow_rules import grace_evidence, observed_cp_task, observed_lots
+from changeovers import REFERENCE_MINUTES, temperature_code
+from exact_bake_resources import add_bake_resources
+from exact_calendar import add_flexible_calendars
+from exact_cp_resources import add_cp_resources
+from input_rules import flow_product, resolve_wip, row_key
+from optimizer import overall_objective
+from platforms import card_type_allows, dedicated_card_types, normalize_platforms
+from scheduler import (DAY, HOUR, MIN, _parse_route, groups, initialize_resources, local_day,
+                       input_fingerprint, make_json_safe, merge_mps, pad, parse_date,
+                       place_plans, render_decoded_schedule)
+
+
+OBJECTIVES = ('completedWafers', 'monthlyChangeovers', 'wholeChangeovers',
+              'lastLot', 'occupiedThrough')
+MODES = ('full', 'nominal-calendar', 'fixed-order', 'fixed-assignments')
+
+
+def _micros(milliseconds):
+    return round(milliseconds * 1000)
+
+
+class TimeGrid:
+    """Scale relative timestamps by a common divisor of all model constants."""
+
+    def __init__(self, origin, instants, durations):
+        self.origin = origin
+        values = [_micros(value - origin) for value in instants]
+        for value in durations:
+            micros = _micros(value)
+            if abs(micros / 1000 - value) > 1e-7:
+                raise ValueError('工时无法精确表示为微秒：%s ms' % value)
+            values.append(micros)
+        self.quantum = reduce(gcd, values, 0) or 1
+
+    def _ticks(self, microseconds):
+        ticks, remainder = divmod(microseconds, self.quantum)
+        if remainder:
+            raise ValueError('时刻未对齐求解刻度：%s μs' % microseconds)
+        return ticks
+
+    def at(self, instant):
+        return self._ticks(_micros(instant - self.origin))
+
+    def duration(self, milliseconds):
+        return self._ticks(_micros(milliseconds))
+
+    def absolute(self, ticks):
+        return self.origin + self.milliseconds(ticks)
+
+    def milliseconds(self, ticks):
+        micros = ticks * self.quantum
+        return micros // 1000 if micros % 1000 == 0 else micros / 1000
+
+
+@dataclass
+class Operation:
+    lot_key: str
+    op_index: int
+    allowed_types: list
+    step: str
+    recipe: str
+    minutes: float
+    block_start: cp_model.IntVar
+    start: cp_model.IntVar
+    end: cp_model.IntVar
+    present: object = None
+
+
+def _production_calendar(data, options):
+    start = parse_date(data['meta']['start'])
+    month_end = start + data['meta']['days'] * DAY
+    ctx = dict(data=data, options=options, start=start, monthEnd=month_end,
+               weekMeta={}, prodMps={}, prodPlatform={}, platformMps={},
+               eqpByType={}, machineMap={}, machines=[], chambers=[], cards=[],
+               lots=[], batches=[], pmRecords=[], borrows=[], wip=data['wip'])
+    for row in merge_mps(data.get('mps') or []):
+        product, platform, planned = row['ppn'], row['platform'], row['mps']
+        ctx['prodMps'][product] = planned
+        ctx['prodPlatform'][product] = platform
+        ctx['platformMps'][platform] = ctx['platformMps'].get(platform, 0) + planned
+    if data.get('weekly'):
+        for row in data['weekly']:
+            ctx['weekMeta'][row['week']] = dict(week=row['week'], start=parse_date(row['start']),
+                                                end=parse_date(row['end']) + DAY)
+    else:
+        from datetime import datetime, timezone
+
+        cursor = start
+        while cursor < month_end:
+            week = 'W%d' % (len(ctx['weekMeta']) + 1)
+            weekday = datetime.fromtimestamp((cursor + 8 * HOUR) / 1000, timezone.utc).weekday()
+            sunday_based = (weekday + 1) % 7
+            stop = min(month_end, cursor + (((7 - sunday_based) % 7) + 1) * DAY)
+            ctx['weekMeta'][week] = dict(week=week, start=cursor, end=stop)
+            cursor = stop
+    initialize_resources(ctx)
+    errors = place_plans(ctx)
+    if errors:
+        raise ValueError('；'.join(errors))
+    for resource in ctx['machines'] + ctx['chambers']:
+        resource['_blocks'] = sorted(resource['pm'] + resource['reserved'])
+    return ctx
+
+
+def _load_lots(ctx):
+    data = ctx['data']
+    flows = data.get('flows') or {}
+    excluded = {row['lotKey'] for row in ctx['wip']}
+    excluded.update(row['lotKey'] for row in
+                    (data.get('importDiagnostics') or {}).get('excludedLots', ()))
+    recipe_cards = {row['recipe']: row['cards'] for row in data.get('recipes', ())}
+    forbidden = {(row['eqp'], row['recipe']) for row in data.get('constraints', ())}
+    restrictions = dedicated_card_types(data)
+    oven_available = any(chamber['available'] for chamber in ctx['chambers'])
+    eligibility = {}
+
+    def cp_eligible(types, recipe):
+        key = tuple(types), recipe
+        if key not in eligibility:
+            eligibility[key] = any(
+                machine['available'] and machine['type'] in types
+                and (machine['id'], recipe) not in forbidden
+                and any(card_type_allows(restrictions, card, machine['type'])
+                        for card in recipe_cards.get(recipe, ()))
+                for machine in ctx['machines'])
+        return eligibility[key]
+
+    for index, row in enumerate(data.get('lots') or []):
+        key = row_key(index)
+        if key in excluded:
+            continue
+        product = flow_product(row[0], row[1], flows)
+        route = _parse_route(data, product)
+        cp_minutes = [op[2] for op in route if str(op[0]).startswith('CP')]
+        wafer = int(row[3])
+        if wafer != row[3] or wafer <= 0:
+            raise ValueError('Lot 片数须为正整数：' + key)
+        lot = dict(key=key, id=row[0], prod=product, platform=row[2], type=row[2],
+                   wafer=wafer, release=row[4], week=row[5], weeklyDue=row[6],
+                   monthlyDue=row[7], priority=row[8], ops=route, cpCount=len(cp_minutes),
+                   cpMinutesPerWafer=sum(cp_minutes), cpMinutes=sum(cp_minutes) * row[3],
+                   cpTasks=[], routeTasks=[], bakeTasks=[], cpEnd=None, bakeStart=None,
+                   bakeEnd=None, complete=float('inf'), monthEnd=ctx['monthEnd'],
+                   weekEnd=parse_date(row[6]) + DAY, allowedTypes=groups(row[2]),
+                   ready=parse_date(row[4]), status='unscheduled', index=0)
+        if not route:
+            lot['unscheduledReason'] = '路线缺失'
+        elif any(not cp_eligible(lot['allowedTypes'], recipe) for step, recipe, _ in route
+                 if step.startswith('CP')):
+            lot['unscheduledReason'] = '缺少合规的 RUN 机台和针卡'
+        elif not oven_available and any(op[0] == 'BAKE' for op in route):
+            lot['unscheduledReason'] = '缺少可用 BAKE 炉腔'
+        ctx['lots'].append(lot)
+
+
+def _operation_duration(lot, step, amount):
+    if step.startswith('CP'):
+        return amount * MIN * lot['wafer']
+    if step == 'BAKE':
+        return (amount + 2) * HOUR
+    if step == 'QTIME1':
+        return amount * MIN
+    raise ValueError('无效工序：' + step)
+
+
+def _time_domain(ctx):
+    data = ctx['data']
+    instants = [ctx['start'], ctx['monthEnd']]
+    instants.extend(lot['ready'] for lot in ctx['lots'])
+    for resource in ctx['machines'] + ctx['chambers']:
+        instants.extend(value for block in resource['_blocks'] for value in block)
+    for row in data.get('pm') or []:
+        instants.extend((local_day(parse_date(row['early'])), local_day(parse_date(row['over'])) + DAY))
+    for row in data.get('borrow') or []:
+        if row.get('start'):
+            begin = parse_date(row['start'])
+            instants.extend((begin, begin + row['hours'] * HOUR))
+        elif row.get('date'):
+            day = local_day(parse_date(row['date']))
+            instants.extend((day, day + 15 * HOUR + row['hours'] * HOUR))
+    durations = [REFERENCE_MINUTES * MIN, HOUR]
+    durations.extend(row['hours'] * HOUR for rows in (data.get('pm') or [], data.get('borrow') or [])
+                     for row in rows)
+    card_durations = [value * MIN for value in (data.get('cardSetupMinutes') or {}).values()]
+    durations.extend(card_durations)
+    durations.extend(op[2] * MIN for lot in ctx['lots'] for op in lot['ops']
+                     if op[0].startswith('CP'))
+    grid = TimeGrid(ctx['start'], instants, durations + [
+        _operation_duration(lot, step, amount)
+        for lot in ctx['lots'] for step, _, amount in lot['ops']])
+    # Any tasks beyond the final calendar obligation can be right-compacted in
+    # a serial topological order. One maximal setup per CP and one full oven
+    # occupancy per BAKE bound that tail while retaining the month boundary.
+    setup_bound = REFERENCE_MINUTES * MIN + max(card_durations + [REFERENCE_MINUTES * MIN])
+    serial = sum(grid.duration(_operation_duration(lot, step, amount)) +
+                 (grid.duration(setup_bound) if step.startswith('CP') else
+                  grid.duration(2 * HOUR) if step == 'BAKE' else 0)
+                 for lot in ctx['lots'] for step, _, amount in lot['ops'])
+    return grid, max(grid.at(value) for value in instants) + serial
+
+
+def _incumbent_borrow_intervals(ctx, model, routes, grid, hint):
+    """Retain an accepted grace choice in a restricted neighborhood.
+
+    A scheduled witness may move along with its borrow. The witness must be
+    processing at the nominal start with at most two wafers left.
+    """
+    borrowed, choices = defaultdict(list), []
+    if not hint:
+        return borrowed, choices
+    delayed = {record['id']: record['grace'] for record in hint['borrows'] if record.get('grace')}
+    source_lots = observed_lots(ctx['data'])
+    fixed_wip = {row['lotKey']: row for row in ctx['wip']}
+    horizon = max((int(op.end.proto.domain[-1]) for route in routes.values() for op in route),
+                  default=grid.at(ctx['monthEnd']))
+    horizon += max([0] + [grid.duration(record['duration']) for record in ctx['borrows']])
+    for record in ctx['borrows']:
+        witness = delayed.get(record['id'])
+        if witness is None:
+            continue
+        machine = ctx['machineMap'][record['eqp']]
+        nominal, nominal_end = witness['nominalStart'], witness['nominalEnd']
+        if record['req'].get('executed') or not ctx['options'].get('borrowTwoWaferGrace'):
+            raise ValueError('热启动含当前配置不允许的借机例外')
+        if record['status'] == 'on-time':
+            if (record['start'], record['end']) != (nominal, nominal_end):
+                raise ValueError('借机例外与名义预约不符')
+            machine['reserved'].remove([nominal, nominal_end])
+            machine['_blocks'].remove([nominal, nominal_end])
+        elif not (record['status'] == 'cancel' and witness['evidenceSource'] == 'fixed-wip'):
+            raise ValueError('借机例外缺少可核对的名义预约')
+        if witness['evidenceSource'] == 'fixed-wip':
+            key = witness['lotKey']
+            task = observed_cp_task(fixed_wip[key], source_lots[key], ctx['data']['flows'])
+            if not task or grace_evidence(record, task, nominal, nominal_end,
+                                         task['start'], task['end']) != witness:
+                raise ValueError('固定在制借机例外证据不符')
+            start = grid.at(task['end'])
+            machine['reserved'].append([witness['actualStart'], witness['actualEnd']])
+            machine['_blocks'].append([witness['actualStart'], witness['actualEnd']])
+        else:
+            op = routes[witness['lotKey']][witness['opIndex']]
+            task = next(task for task in hint['cpTasks'] if
+                        (task['lotKey'], task['opIndex']) == (op.lot_key, op.op_index))
+            if task['machine'] != machine['id'] or not op.step.startswith('CP'):
+                raise ValueError('借机例外的纯加工证据与机台分配不符')
+            model.add(op.start < grid.at(nominal))
+            model.add(op.end > grid.at(nominal))
+            model.add(op.end <= grid.at(nominal) + grid.duration(2 * op.minutes * MIN))
+            start = op.end
+            end = model.new_int_var(0, horizon, record['id'] + '_end')
+            model.add_hint(end, grid.at(witness['actualEnd']))
+            borrowed[machine['id']].append(model.new_interval_var(
+                start, grid.duration(record['duration']), end, record['id']))
+        choices.append((record, witness))
+    return borrowed, choices
+
+
+def _render_borrows(ctx, choices):
+    scheduled = {(task['lotKey'], task['opIndex']): task
+                 for machine in ctx['machines'] for task in machine['tasks']}
+    for record, incumbent in choices:
+        machine = ctx['machineMap'][record['eqp']]
+        if incumbent['evidenceSource'] == 'fixed-wip':
+            witness = incumbent
+        else:
+            task = scheduled[incumbent['lotKey'], incumbent['opIndex']]
+            witness = grace_evidence(record, task, incumbent['nominalStart'], incumbent['nominalEnd'],
+                                     task['start'], task['end'])
+            if witness is None:
+                raise ValueError('求解排程的借机例外缺少有效纯加工证据')
+            occupied = [witness['actualStart'], witness['actualEnd']]
+            machine['reserved'].append(occupied)
+            machine['_blocks'].append(occupied)
+        if record['status'] == 'cancel':
+            machine['borrows'].append(record)
+            machine['borrowMs'] += record['duration']
+            record.pop('reason', None)
+            record.pop('suggestion', None)
+        record.update(start=witness['actualStart'], end=witness['actualEnd'], status='delayed',
+                      delay=witness['actualStart'] - witness['nominalStart'], grace=witness,
+                      reserved=True)
+        machine['reserved'].sort()
+        machine['_blocks'].sort()
+
+
+def _monthly_indicator(model, reference, month_end, name, allow_negative=False):
+    inside = model.new_bool_var(name)
+    if allow_negative:
+        after_start = model.new_bool_var(name + '_after_start')
+        model.add(reference >= 0).only_enforce_if(after_start)
+        model.add(reference < 0).only_enforce_if(~after_start)
+        before_end = model.new_bool_var(name + '_before_end')
+        model.add(reference < month_end).only_enforce_if(before_end)
+        model.add(reference >= month_end).only_enforce_if(~before_end)
+        model.add_min_equality(inside, [after_start, before_end])
+    else:
+        model.add(reference < month_end).only_enforce_if(inside)
+        model.add(reference >= month_end).only_enforce_if(~inside)
+    return inside
+
+
+def _route_operations(model, ctx, grid, horizon):
+    routes, monthly = {}, {}
+    month_end = grid.at(ctx['monthEnd'])
+    for lot in ctx['lots']:
+        if lot.get('unscheduledReason'):
+            continue
+        key = lot['key']
+        previous = earliest = grid.at(lot['ready'])
+        durations = [grid.duration(_operation_duration(lot, step, amount))
+                     for step, _, amount in lot['ops']]
+        tail = sum(durations)
+        route = []
+        for index, ((step, recipe, amount), duration) in enumerate(zip(lot['ops'], durations)):
+            name = '%s_%d' % (key, index)
+            tail -= duration
+            if step != 'QTIME1':
+                earliest = max(0, earliest)
+            start = model.new_int_var(earliest, horizon - tail - duration, name + '_start')
+            end = model.new_int_var(earliest + duration, horizon - tail, name + '_end')
+            model.add(end == start + duration)
+            if step.startswith('CP'):
+                block = model.new_int_var(earliest, horizon - tail - duration, name + '_prep')
+                model.add(block <= start)
+                model.add(block >= previous)
+            else:
+                block = start
+                if step == 'QTIME1':
+                    model.add(start == previous)
+                else:
+                    model.add(start >= previous)
+            route.append(Operation(key, index, lot['allowedTypes'], step, recipe, amount,
+                                   block, start, end))
+            previous, earliest = end, earliest + duration
+        routes[key] = route
+        monthly[key] = _monthly_indicator(model, previous, month_end, key + '_in_month',
+                                          allow_negative=earliest < 0)
+    return routes, monthly
+
+
+def _hint_timings(model, routes, monthly, grid, month_end, hint):
+    for lot in hint['lots']:
+        route = routes.get(lot['key'])
+        if route is None:
+            continue
+        for operation, task in zip(route, lot['routeTasks']):
+            if (operation.step, operation.recipe) != (task['step'], task['recipe']):
+                raise ValueError('热启动排程路线与冻结输入不同')
+            model.add_hint(operation.start, grid.at(task['start']))
+            model.add_hint(operation.end, grid.at(task['end']))
+            if operation.step.startswith('CP'):
+                model.add_hint(operation.block_start, grid.at(task['blockStart']))
+        if lot.get('complete') is not None and isfinite(lot['complete']):
+            model.add_hint(monthly[lot['key']], int(grid.origin <= lot['complete'] < month_end))
+
+
+def _add_cp_task(ctx, lot, op, selected, value, grid):
+    machine = ctx['machineMap'][selected.machine]
+    begin, start, end = (grid.absolute(value(var)) for var in (op.block_start, op.start, op.end))
+    recipe_ms = grid.milliseconds(selected.recipe_prep_ticks)
+    card_ms = grid.milliseconds(selected.card_prep_ticks)
+    task = dict(kind='cp', lotId=lot['id'], lotKey=lot['key'], prod=lot['prod'],
+                platform=lot['platform'], wafer=lot['wafer'], step=op.step,
+                recipe=op.recipe, timePerWafer=op.minutes, duration=end-start, setup=recipe_ms+card_ms,
+                blockStart=begin, start=start, end=end, machine=machine['id'], eqp=machine['id'],
+                type=machine['type'], card=selected.card, week=lot['week'], opIndex=op.op_index,
+                setupCategory=selected.category, setupChanged=bool(recipe_ms+card_ms),
+                fromRecipe=selected.from_recipe, fromCard=selected.from_card,
+                recipePrepMs=recipe_ms, cardPrepMs=card_ms, temperature=temperature_code(op.recipe),
+                changeoverOpportunity=None)
+    machine['tasks'].append(task)
+    machine['intervals'].append([begin, end])
+    machine['free'] = max(machine['free'], end)
+    machine['prodMs'] += task['duration']
+    machine['setupMs'] += task['setup']
+    machine['setupCount'] += selected.from_card != selected.card
+    lot['cpTasks'].append(task)
+    lot['cpEnd'] = end
+    return task
+
+
+def _render(ctx, routes, cp, bake, solver, grid, phases, elapsed, grace, calendar):
+    chamber_map = {chamber['id']: chamber for chamber in ctx['chambers']}
+    lots = {lot['key']: lot for lot in ctx['lots']}
+    bake_by_op = {}
+    for index, record in enumerate(sorted(bake.extract(solver), key=lambda row: (
+            row['start'], row['chamber'], row['members']))):
+        batch_lots = [lots[key] for key, _ in record['members']]
+        first = batch_lots[0]
+        start, process_start, release, end = (grid.absolute(record[key]) for key in
+                                               ('start', 'process_start', 'release', 'end'))
+        batch = dict(kind='bake', id='B-' + pad(index + 1), recipe=record['recipe'],
+                     temperature=int(record['recipe'].split('C')[0]), lots=batch_lots,
+                     wafers=sum(lot['wafer'] for lot in batch_lots), duration=end-start,
+                     processDuration=release-process_start, warmupHours=2, cooldownHours=2,
+                     ready=ctx['start'], start=start, processStart=process_start, processEnd=release,
+                     release=release, end=end, chamber=record['chamber'], eqp=record['eqp'],
+                     week=first['week'], platform=first['platform'])
+        chamber = chamber_map[record['chamber']]
+        chamber['batches'].append(batch)
+        chamber['prodMs'] += batch['duration']
+        chamber['free'] = max(chamber['free'], end)
+        ctx['batches'].append(batch)
+        bake_by_op.update((member, batch) for member in record['members'])
+    cards = {}
+    for row in ctx['data'].get('recipes') or []:
+        for card_id in row['cards']:
+            card = cards.setdefault(card_id, dict(id=card_id, type='共享类型', free=ctx['start'],
+                                                   tasks=[], busyMs=0, moves=0, recipes={}))
+            card['recipes'][row['recipe']] = True
+    ctx['cards'] = list(cards.values())
+    for lot in ctx['lots']:
+        route = routes.get(lot['key'], ())
+        for op in route:
+            if op.step.startswith('CP'):
+                chosen = cp.selected(solver, op.lot_key, op.op_index)
+                task = _add_cp_task(ctx, lot, op, chosen, solver.value, grid)
+            elif op.step == 'BAKE':
+                batch = bake_by_op[op.lot_key, op.op_index]
+                task = dict(step='BAKE', recipe=op.recipe, start=batch['start'],
+                            processStart=batch['processStart'], end=batch['release'],
+                            resourceEnd=batch['end'], chamber=batch['chamber'],
+                            batchId=batch['id'], opIndex=op.op_index)
+                batch['ready'] = max(batch['ready'], lot['ready'])
+                lot.update(bakeStart=batch['start'], bakeEnd=batch['release'],
+                           bakeChamber=batch['chamber'], batchId=batch['id'])
+                lot['bakeTasks'].append(batch['id'])
+            else:
+                task = dict(step=op.step, recipe=op.recipe, opIndex=op.op_index,
+                            start=grid.absolute(solver.value(op.start)),
+                            end=grid.absolute(solver.value(op.end)))
+            lot['routeTasks'].append(task)
+            lot['ready'] = task['end']
+        if route:
+            lot['complete'] = lot['ready']
+            lot['status'] = 'on-time' if lot['complete'] < ctx['monthEnd'] else 'late-month'
+            lot['index'] = len(route)
+    for machine in ctx['machines']:
+        machine['tasks'].sort(key=lambda task: task['blockStart'])
+        machine['intervals'].sort()
+        if machine['tasks']:
+            final = machine['tasks'][-1]
+            machine.update(card=final['card'], lastKind='production', empty=False,
+                           cardUpdatedAt=final['end'])
+    if calendar is not None:
+        calendar.render(solver)
+    else:
+        _render_borrows(ctx, grace)
+    last = max([ctx['start']] + [lot['complete'] for lot in ctx['lots']
+                                if isfinite(lot['complete'])] +
+               [resource['free'] for resource in ctx['machines'] + ctx['chambers']])
+    result = render_decoded_schedule(ctx, last, True)
+    result['runMs'] = round(elapsed * 1000)
+    result['optimization'] = dict(algorithm='cp-sat', objective='overall-mps', stages=phases,
+                                  evaluations=0, totalDecodes=0)
+    result['changeovers']['inputSha256'] = input_fingerprint(ctx['data'])
+    return result
+
+
+class _FirstSolution(cp_model.CpSolverSolutionCallback):
+    def __init__(self, name, progress):
+        super().__init__()
+        self.name = name
+        self.progress = progress
+        self.first_wall = None
+
+    def on_solution_callback(self):
+        if self.first_wall is None:
+            self.first_wall = self.wall_time
+            if self.progress is not None:
+                self.progress(dict(event='first-feasible', objective=self.name,
+                                   solverWallSeconds=self.first_wall))
+
+
+class _ScheduleModel(cp_model.CpModel):
+    def __init__(self):
+        super().__init__()
+        self.hint_seconds = 0.0
+
+    def add_hint(self, var, value):
+        started = monotonic()
+        super().add_hint(var, value)
+        self.hint_seconds += monotonic() - started
+
+
+def _solution_stages(model, objectives, deadline, workers, seed, progress, scope,
+                     primary_upper, lightly_preprocess):
+    stages, best, proven_prefix = [], None, True
+    if lightly_preprocess:
+        model.maximize(objectives[0])
+        available = deadline - monotonic()
+        if available > 3:
+            validator = cp_model.CpSolver()
+            validator.parameters.num_workers = 1
+            validator.parameters.cp_model_presolve = True
+            validator.parameters.symmetry_level = 0
+            validator.parameters.fix_variables_to_their_hinted_value = True
+            validator.parameters.max_time_in_seconds = min(20, available * 0.30)
+            validated_at = monotonic()
+            status = validator.solve(model)
+            record = dict(objective='incumbentValidation', status=validator.status_name(status),
+                          wallSeconds=monotonic()-validated_at, solverWallSeconds=validator.wall_time,
+                          budgetSeconds=validator.parameters.max_time_in_seconds, bound=None,
+                          boundScope='complete-model-with-hinted-values-fixed')
+            if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                best = validator
+                record['value'] = best.value(objectives[0])
+            stages.append(record)
+            if progress is not None:
+                progress(dict(record, event='stage'))
+    fractions = (0.52, 0.20, 0.12, 0.09, 0.07)
+    for index, (name, expression) in enumerate(zip(OBJECTIVES, objectives)):
+        available = deadline - monotonic()
+        if available <= 0:
+            break
+        if index == 0:
+            model.maximize(expression)
+        else:
+            model.minimize(expression)
+        solver = cp_model.CpSolver()
+        solver.parameters.max_time_in_seconds = available * fractions[index] / sum(fractions[index:])
+        solver.parameters.num_workers = workers
+        solver.parameters.random_seed = seed
+        if lightly_preprocess:
+            # Avoid expanding the large predecessor-domain arrays during
+            # presolve before CP-SAT has a chance to register the warm start.
+            solver.parameters.cp_model_presolve = False
+            solver.parameters.symmetry_level = 0
+            solver.parameters.linearization_level = 0
+        started = monotonic()
+        witness = _FirstSolution(name, progress)
+        status = solver.solve(model, witness)
+        row = dict(objective=name, status=solver.status_name(status), wallSeconds=monotonic()-started,
+                   solverWallSeconds=solver.wall_time, budgetSeconds=solver.parameters.max_time_in_seconds,
+                   branches=solver.num_branches, previousObjectivesProven=proven_prefix,
+                   boundScope=scope, firstFeasibleSeconds=witness.first_wall,
+                   solverPresolve=not lightly_preprocess, solutionInfo=solver.solution_info())
+        if index == 0:
+            row['calendarFreeUpperBound'] = primary_upper
+        if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            best = solver
+            achieved = solver.value(expression)
+            bound = solver.best_objective_bound
+            if (index == 0 and bound < achieved) or (index > 0 and bound > achieved):
+                bound = None
+            row.update(value=achieved, bound=bound)
+            model.add(expression == achieved)
+            proven_prefix = proven_prefix and status == cp_model.OPTIMAL
+            model.clear_hints()
+            for var_index, var_value in enumerate(solver.response_proto.solution):
+                model.add_hint(model.get_int_var_from_proto_index(var_index), var_value)
+        elif status == cp_model.UNKNOWN:
+            # The CP-SAT UNKNOWN response can contain the default bound 0
+            # without having initialized the search. Expose no bound then.
+            row['bound'] = None
+            if best is not None:
+                model.add(expression == best.value(expression))
+                proven_prefix = False
+        else:
+            row['detail'] = solver.solution_info()
+        stages.append(row)
+        if progress is not None:
+            progress(dict(row, event='stage'))
+        if (status not in (cp_model.OPTIMAL, cp_model.FEASIBLE, cp_model.UNKNOWN) or best is None
+                or (lightly_preprocess and index == 0 and status == cp_model.UNKNOWN)):
+            break
+    return best, stages
+
+
+def _incumbent_floor(model, objectives, score, grid, hint_is_valid):
+    if not hint_is_valid:
+        return
+    limits = (*(int(value) for value in score[:3]), grid.at(-score[3]), grid.at(-score[4]))
+    tied = []
+    for index, (expression, target) in enumerate(zip(objectives, limits)):
+        if index in (1, 2):
+            target = -target
+        floor = model.add(expression >= target if index == 0 else expression <= target)
+        if tied:
+            floor.only_enforce_if(tied)
+        if index == len(objectives) - 1:
+            break
+        equal = model.new_bool_var('incumbent_tie_%d' % index)
+        model.add(expression == target).only_enforce_if(equal)
+        model.add(expression != target).only_enforce_if(~equal)
+        tied.append(equal)
+        model.add_hint(equal, 1)
+
+
+def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode='full',
+                progress=None):
+    """Build, solve and render. The caller supplies any incumbent without decoding it here."""
+    started = monotonic()
+    deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
+    restricted = mode in ('fixed-order', 'fixed-assignments')
+    if mode not in MODES or (restricted and hint is None):
+        raise ValueError('无效求解模式，限制模式需要同一冻结输入的已验收排程')
+    if not isfinite(wall_seconds) or wall_seconds <= 0 or workers < 1:
+        raise ValueError('求解预算与工作线程数必须为正')
+    options = dict(options or {}, strategy='attainment', optimizationObjective='overall-mps')
+    data = normalize_platforms(data)
+    data['wip'] = resolve_wip(data)
+    fingerprint = input_fingerprint(data)
+    if hint is not None and hint.get('changeovers', {}).get('inputSha256') != fingerprint:
+        raise ValueError('热启动排程的冻结输入指纹不符')
+    ctx = _production_calendar(data, options)
+    if options.get('borrowTwoWaferGrace', data.get('borrowTwoWaferGrace', False)):
+        options['borrowTwoWaferGrace'] = True
+    _load_lots(ctx)
+    grid, horizon = _time_domain(ctx)
+    model = _ScheduleModel()
+    routes, monthly = _route_operations(model, ctx, grid, horizon)
+    cp_ops, bake_ops = [], []
+    for route in routes.values():
+        cp_ops.extend(op for op in route if op.step.startswith('CP'))
+        bake_ops.extend(op for op in route if op.step == 'BAKE')
+    calendar, bake_intervals, grace = None, None, []
+    if mode == 'full':
+        calendar = add_flexible_calendars(ctx, model, routes, grid, horizon, hint)
+        calendar_intervals = calendar.cp_intervals
+        bake_intervals = calendar.bake_intervals
+    else:
+        calendar_intervals, grace = _incumbent_borrow_intervals(
+            ctx, model, routes, grid, hint if restricted else None)
+    case_seconds = monotonic() - started
+    cp = add_cp_resources(model, cp_ops, ctx['machines'], data, grid.at, grid.duration,
+                          grid.at(ctx['monthEnd']), hint=hint,
+                          lock_incumbent_assignments=restricted,
+                          lock_incumbent_order=mode == 'fixed-order',
+                          calendar_intervals=calendar_intervals)
+    if calendar is not None:
+        calendar.bind_cp(cp)
+    cp_seconds = monotonic() - started - case_seconds
+    bake = add_bake_resources(model, bake_ops, ctx['chambers'], grid.at, grid.duration,
+                              horizon, hint=hint, lock_incumbent_batches=restricted,
+                              lock_incumbent_order=mode == 'fixed-order',
+                              calendar_intervals=bake_intervals)
+    bake_seconds = monotonic() - started - case_seconds - cp_seconds
+    finish = model.new_int_var(0, horizon, 'last_lot')
+    occupied = model.new_int_var(0, horizon, 'occupied_through')
+    model.add_max_equality(finish, [0, *(route[-1].end for route in routes.values())])
+    model.add_max_equality(occupied, [finish, *(op.end for op in cp_ops), *bake.resource_ends])
+    wafers = sum(lot['wafer'] * monthly[lot['key']] for lot in ctx['lots'] if lot['key'] in monthly)
+    primary_upper = sum(lot['wafer'] for lot in ctx['lots'] if lot['key'] in routes
+                        and routes[lot['key']][-1].end.proto.domain[0] < grid.at(ctx['monthEnd']))
+    objectives = (wafers, cp.monthly_changes, cp.whole_changes, finish, occupied)
+    encoding_seconds = model.hint_seconds
+    modeling_seconds = monotonic() - started - encoding_seconds
+    if hint is not None:
+        _hint_timings(model, routes, monthly, grid, ctx['monthEnd'], hint)
+        score = overall_objective(hint)
+        model.add_hint(finish, grid.at(-score[3]))
+        model.add_hint(occupied, grid.at(-score[4]))
+        _incumbent_floor(model, objectives, score, grid,
+                         mode != 'nominal-calendar' or not any(row.get('grace') for row in hint['borrows']))
+    solve_started = monotonic()
+    hint_seconds = solve_started - started - modeling_seconds
+    hinted = set(model.proto.solution_hint.vars)
+    hint_vars = sum(var_index in hinted for var_index, var in enumerate(model.proto.variables)
+                    if var.domain[0] != var.domain[-1])
+    active_vars = sum(var.domain[0] != var.domain[-1] for var in model.proto.variables)
+    if progress is not None:
+        progress(dict(event='model', modelSeconds=modeling_seconds, hintSeconds=hint_seconds,
+                      variableCount=len(model.proto.variables),
+                      constraintCount=len(model.proto.constraints),
+                      activeVariables=active_vars, hintedVariables=hint_vars))
+    scope = {'full': 'all-production-decisions-with-preplaced-cancellation-status',
+             'nominal-calendar': 'fixed-production-calendar',
+             'fixed-order': 'fixed-assignments-batches-and-orders',
+             'fixed-assignments': 'fixed-assignments-and-batches'}[mode]
+    solver, stages = _solution_stages(model, objectives, deadline, workers,
+                                     int(options.get('seed', 0)), progress, scope, primary_upper,
+                                     hint is not None and not restricted and len(cp_ops) >= 256)
+    schedule, rank = None, None
+    render_started = monotonic()
+    if solver is not None:
+        schedule = _render(ctx, routes, cp, bake, solver, grid, stages, monotonic()-started,
+                           grace, calendar)
+        rank = overall_objective(schedule)
+        model_rank = (solver.value(wafers), -solver.value(cp.monthly_changes),
+                      -solver.value(cp.whole_changes), -grid.absolute(solver.value(finish)),
+                      -grid.absolute(solver.value(occupied)))
+        if rank != model_rank:
+            raise ValueError('生产评价与求解模型结果不一致：%s vs %s' % (rank, model_rank))
+        schedule = make_json_safe(schedule)
+    return dict(schedule=schedule, stages=stages, rank=rank, mode=mode,
+                engine='OR-Tools CP-SAT ' + ortools_version, modelTimeQuantumUs=grid.quantum,
+                horizonTicks=horizon, wallBudget=wall_seconds, workers=workers, inputSha256=fingerprint,
+                variableCount=len(model.proto.variables), constraintCount=len(model.proto.constraints),
+                caseSeconds=case_seconds, cpModelSeconds=cp_seconds, bakeModelSeconds=bake_seconds,
+                modelSeconds=modeling_seconds, hintSeconds=hint_seconds,
+                solveSeconds=render_started-solve_started, activeVariables=active_vars,
+                hintedVariables=hint_vars, calendarFreeWaferUpperBound=primary_upper,
+                renderSeconds=monotonic()-render_started, totalSeconds=monotonic()-started,
+                calendarPolicy=('flexible-windows' if calendar is not None else
+                                'production-nominal-plus-incumbent-grace' if grace else 'production-nominal'),
+                solutionSource=next((row['objective'] for row in reversed(stages)
+                                     if row['status'] in ('FEASIBLE', 'OPTIMAL')), None),
+                boundScope=scope, optimal=sum(row['status'] == 'OPTIMAL' and row['objective'] in OBJECTIVES
+                                              for row in stages) == len(OBJECTIVES))

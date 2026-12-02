@@ -1,0 +1,121 @@
+"""Solve a standard XMC scheduling input JSON without frozen experiment files."""
+
+import argparse
+import gzip
+import json
+import math
+from pathlib import Path
+import sys
+from time import monotonic
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'backend'))
+
+from diagnostics import inspect_run
+from exact_hint import generate_production_hint
+from exact_scheduler import MODES, solve_exact
+from input_rules import resolve_wip
+from optimizer import POLICIES
+from platforms import normalize_platforms
+from scheduler import input_fingerprint, make_json_safe, simulate
+
+
+def _open(path, mode):
+    reader = gzip.open if path.suffix == '.gz' else open
+    return reader(path, mode, encoding='utf-8-sig' if mode == 'rt' else 'utf-8')
+
+
+def _read(path):
+    with _open(path, 'rt') as stream:
+        return json.load(stream)
+
+
+def _generate_hint(data, options):
+    data = normalize_platforms(data)
+    data['wip'] = resolve_wip(data)
+    policy = POLICIES[0]
+    bake_wait = options.get('bakeWindowHours')
+    if isinstance(bake_wait, list):
+        bake_wait = bake_wait[0] if bake_wait else None
+    hint = simulate(data, dict(options, bakeWindowHours=bake_wait), policy)
+    hint['changeovers']['inputSha256'] = input_fingerprint(data)
+    return make_json_safe(hint)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('input', type=Path, help='standard scheduling input JSON or JSON.gz')
+    parser.add_argument('--out', type=Path, required=True, help='result JSON or JSON.gz (new file)')
+    parser.add_argument('--options', type=Path, help='optional scheduling options JSON')
+    parser.add_argument('--mode', choices=MODES, default='full')
+    parser.add_argument('--workers', type=int, default=1)
+    parser.add_argument('--wall-seconds', type=float, required=True)
+    startup = parser.add_mutually_exclusive_group()
+    startup.add_argument('--hint', type=Path, help='production schedule or a previous exact result')
+    startup.add_argument('--generate-hint', action='store_true', help='run one production decode')
+    startup.add_argument('--generate-ga-hint', action='store_true',
+                         help='run the production scheduler with the supplied GA settings')
+    args = parser.parse_args()
+    if not math.isfinite(args.wall_seconds) or args.wall_seconds <= 0 or args.workers < 1:
+        parser.error('wall-seconds and workers must be positive')
+    if args.mode in ('fixed-order', 'fixed-assignments') and not (
+            args.hint or args.generate_hint or args.generate_ga_hint):
+        parser.error('the selected restriction mode requires an incumbent source')
+    if args.out.exists():
+        parser.error('--out already exists')
+
+    started = monotonic()
+    payload = _read(args.input)
+    data = payload.get('input', payload)
+    options = _read(args.options) if args.options else payload.get('options', {})
+    loaded = monotonic()
+    hint = None
+    source = 'none'
+    if args.hint:
+        provided = _read(args.hint)
+        hint = provided.get('schedule', provided)
+        if hint is None:
+            parser.error('the provided hint file contains no solution')
+        source = 'file'
+    elif args.generate_hint:
+        hint = _generate_hint(data, options)
+        source = 'one-production-decode'
+    elif args.generate_ga_hint:
+        hint = generate_production_hint(data, options)
+        source = 'fresh-production-scheduler'
+    prepared = monotonic()
+    remaining = args.wall_seconds - (prepared - started)
+    if remaining > 0:
+        response = solve_exact(data, options, wall_seconds=remaining, workers=args.workers,
+                               hint=hint, mode=args.mode)
+    else:
+        response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
+                        status='budget-exhausted-before-model')
+    schedule = response['schedule']
+    if schedule is not None:
+        findings, wafers = inspect_run(dict(input=data, result=schedule))
+        response['productionAudit'] = dict(
+            completedWafers=wafers, hardViolations=[row for row in findings if row['code'].startswith('R')])
+        completed, monthly, whole, last, occupied = response['rank']
+        response['score'] = dict(completedWafers=completed, monthlyChangeovers=-monthly,
+                                 wholeChangeovers=-whole, lastLotEndMs=-last, occupiedThroughMs=-occupied)
+    response['timing'] = dict(inputSeconds=loaded-started, incumbentSeconds=prepared-loaded,
+                              wallSeconds=monotonic()-started, wallBudget=args.wall_seconds,
+                              incumbentSource=source)
+    if args.generate_ga_hint:
+        optimization = hint['optimization']
+        response['productionIncumbent'] = {
+            key: optimization.get(key) for key in ('algorithm', 'seed', 'evaluationBudget', 'totalDecodes')
+        }
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with _open(args.out, 'wt') as stream:
+        json.dump(response, stream, ensure_ascii=False, indent=None if args.out.suffix == '.gz' else 2,
+                  allow_nan=False)
+        stream.write('\n')
+    if schedule is None:
+        return 2
+    return int(bool(response['productionAudit']['hardViolations']))
+
+
+if __name__ == '__main__':
+    sys.exit(main())
