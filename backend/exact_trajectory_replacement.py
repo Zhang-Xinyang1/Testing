@@ -4,7 +4,7 @@ from copy import deepcopy
 from itertools import islice, product
 
 from cp_reassignment import ScheduleGraph, _wip_protection
-from exact_graph_retiming import _link_schedule, _move_date_borrows
+from exact_graph_retiming import _borrow_cp_times, _link_schedule, _move_date_borrows, _retiming_controls
 from exact_scheduler import _production_calendar
 from input_rules import resolve_wip
 from platforms import normalize_platforms
@@ -165,6 +165,7 @@ def render_trajectory_replacement(data, source, entering, leaving, *, options=No
     fingerprint = input_fingerprint(prepared)
     if source['changeovers']['inputSha256'] != fingerprint:
         raise ValueError('The source trajectory belongs to a different frozen input')
+    controls = _retiming_controls(prepared, source, options)
     plan = deepcopy(source)
     plan['data'] = prepared
     locked, anchors, proof = _wip_protection(plan)
@@ -175,9 +176,12 @@ def render_trajectory_replacement(data, source, entering, leaving, *, options=No
         if any(row['id'] in borrow_starts and row['eqp'] in blocked for row in plan['borrows']):
             raise ValueError('The borrowing appointment is on a fixed-WIP machine')
     _move_date_borrows(plan, borrow_starts or {})
-    _, lots = _link_schedule(plan)
+    cp, lots = _link_schedule(plan)
     if entering not in lots or leaving not in lots:
         raise ValueError('The two Lot keys must occur in the full source schedule')
+    fixed_cp_times = _borrow_cp_times(plan, cp)
+    if any(lot_key in (entering, leaving) for lot_key, _ in fixed_cp_times):
+        raise ValueError('A borrowing witness Lot cannot enter or leave a trajectory replacement')
     incoming, outgoing = lots[entering], lots[leaving]
     cutoff = plan['monthEnd']
     if not outgoing['complete'] < cutoff <= incoming['complete'] or incoming['wafer'] <= outgoing['wafer']:
@@ -186,7 +190,7 @@ def render_trajectory_replacement(data, source, entering, leaving, *, options=No
         raise ValueError('The two routes have different operation sequences')
     protected = {lot['key'] for lot in lots.values() if lot['complete'] < cutoff} - {leaving}
     _replace_bake_membership(plan, incoming, outgoing)
-    graph = ScheduleGraph(plan, gap, locked, anchors)
+    graph = ScheduleGraph(plan, gap, locked, anchors, fixed_cp_times=fixed_cp_times)
     routes = {lot['key']: route for lot, route in graph.lot_routes}
     cards = {row['recipe']: row['cards'] for row in prepared['recipes']}
     schedule = _find_clock(graph, routes, incoming, outgoing, cards, protected, allowed_loss_wafer)
@@ -194,7 +198,7 @@ def render_trajectory_replacement(data, source, entering, leaving, *, options=No
         if operation.kind == 'cp' and graph.assigned[node] not in graph.locked_cp:
             operation.task['card'] = operation.state[1]
     graph.apply(schedule)
-    ctx = _production_calendar(prepared, dict(options or {}))
+    ctx = _production_calendar(prepared, controls)
     ctx.update({key: plan[key] for key in ('lots', 'machines', 'chambers', 'cards', 'pmRecords', 'borrows', 'batches', 'wip')})
     result = render_decoded_schedule(ctx, schedule.span, True)
     result['changeovers']['inputSha256'] = fingerprint

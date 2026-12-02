@@ -14,6 +14,29 @@ if ortools is not None:
     from test_borrow_grace import fixture as grace_fixture, solve as production_with_grace
 
 
+def _delay_grace_witness(source):
+    tasks, lots = _link_schedule(source)
+    record = source['borrows'][0]
+    evidence = record['grace']
+    key = evidence['lotKey'], evidence['opIndex']
+    task = tasks[key]
+    machine = next(row for row in source['machines'] if row['id'] == record['eqp'])
+    delay = 5 * MIN
+    old_span = [record['start'], record['end']]
+    for field in ('start', 'blockStart', 'end'):
+        task[field] += delay
+    lots[key[0]]['complete'] = task['end']
+    for field in ('start', 'end', 'delay'):
+        record[field] += delay
+    record['grace'] = grace_evidence(record, task, evidence['nominalStart'], evidence['nominalEnd'],
+                                     task['start'], task['end'])
+    for field in ('_blocks', 'reserved'):
+        machine[field] = [[record['start'], record['end']] if list(span) == old_span else span
+                          for span in machine[field]]
+    machine['borrows'] = [record if row['id'] == record['id'] else row for row in machine['borrows']]
+    return key, task
+
+
 @unittest.skipIf(ortools is None, 'Install requirements-exact.txt for offline solver tests')
 class GraphRetimingTest(unittest.TestCase):
     def test_ordinary_date_window_updates_calendars_and_route_graph(self):
@@ -52,31 +75,16 @@ class GraphRetimingTest(unittest.TestCase):
 
     def test_graph_holds_the_delayed_reservation_and_its_cp_witness(self):
         data = grace_fixture()
+        data['borrowTwoWaferGrace'] = True
         source = production_with_grace(data)
-        tasks, lots = _link_schedule(source)
-        record = source['borrows'][0]
-        evidence = record['grace']
-        key = evidence['lotKey'], evidence['opIndex']
-        task = tasks[key]
-        machine = source['machines'][0]
-        delay = 5 * MIN
-        old_span = [record['start'], record['end']]
-        for field in ('start', 'blockStart', 'end'):
-            task[field] += delay
-        lots[key[0]]['complete'] = task['end']
-        for field in ('start', 'end', 'delay'):
-            record[field] += delay
-        record['grace'] = grace_evidence(record, task, evidence['nominalStart'], evidence['nominalEnd'],
-                                         task['start'], task['end'])
-        self.assertIsNotNone(record['grace'])
-        for field in ('_blocks', 'reserved'):
-            machine[field] = [[record['start'], record['end']] if list(span) == old_span else span
-                              for span in machine[field]]
-        machine['borrows'] = [record]
+        key, task = _delay_grace_witness(source)
+        self.assertIsNotNone(source['borrows'][0]['grace'])
         findings, wafers = inspect_run(dict(input=data, result=source))
         self.assertFalse([finding for finding in findings if finding['code'].startswith('R')], findings)
-        result = render_fixed_calendar_order(data, source)
+        del source['options']['borrowTwoWaferGrace']
+        result = render_fixed_calendar_order(data, source, options={})
         witness = next(row for row in result['cpTasks'] if (row['lotKey'], row['opIndex']) == key)
+        self.assertTrue(result['options']['borrowTwoWaferGrace'])
         self.assertEqual((witness['start'], witness['end']), (task['start'], task['end']))
         self.assertEqual(result['borrows'], source['borrows'])
         findings, replayed = inspect_run(dict(input=data, result=result))

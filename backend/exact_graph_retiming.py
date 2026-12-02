@@ -83,10 +83,22 @@ def _borrow_cp_times(plan, cp):
         task = cp.get(key)
         expected = (grace_evidence(record, task, grace['nominalStart'], grace['nominalEnd'],
                                    task['start'], task['end']) if task is not None else None)
-        if expected is None or expected != grace or record['start'] != task['end']:
+        if (expected is None or expected != grace or record['status'] != 'delayed'
+                or (record['start'], record['end']) != (expected['actualStart'], expected['actualEnd'])):
             raise ValueError('The source borrowing appointment has no valid CP time witness')
         fixed[key] = (task['start'], task['end'])
     return fixed
+
+
+def _retiming_controls(data, source, options):
+    controls = dict(options or {})
+    if any(record.get('grace') for record in source['borrows']):
+        flag = 'borrowTwoWaferGrace'
+        source_options = source.get('options') or {}
+        enabled = controls.setdefault(flag, source_options.get(flag, data.get(flag, False)))
+        if enabled is not True:
+            raise ValueError('The fixed graph retains borrowing exceptions disabled in these run controls')
+    return controls
 
 
 def _choose_cp_order(graph, data, cp, lots, choices):
@@ -160,6 +172,7 @@ def render_release_order(data, template, *, options=None):
 
 
 def _render_order(prepared, source, fingerprint, choices, options, borrow_starts, run_ms):
+    controls = _retiming_controls(prepared, source, options)
     plan = deepcopy(source)
     plan['data'] = prepared
     locked, anchors, proof = _wip_protection(plan)
@@ -177,10 +190,6 @@ def _render_order(prepared, source, fingerprint, choices, options, borrow_starts
     if witness is None:
         raise ValueError('The selected order cannot be realized against the fixed calendar graph')
     graph.apply(witness)
-    controls = dict(options or {})
-    if any(row.get('grace') for row in plan['borrows']):
-        if not controls.setdefault('borrowTwoWaferGrace', source.get('options', {}).get('borrowTwoWaferGrace', False)):
-            raise ValueError('The fixed graph retains borrowing exceptions disabled in these run controls')
     ctx = _production_calendar(prepared, controls)
     ctx.update({key: plan[key] for key in ('lots', 'machines', 'chambers', 'cards', 'pmRecords', 'borrows', 'batches', 'wip')})
     result = render_decoded_schedule(ctx, witness.span, True)
