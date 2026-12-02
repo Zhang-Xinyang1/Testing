@@ -14,7 +14,7 @@ from changeovers import REFERENCE_MINUTES
 from exact_changeover_bound import (_indices, _machine_masks, _machines, _processing_capacity,
                                     _recipe_occurrences, _required_work)
 from input_rules import flow_product, resolve_wip, row_key
-from platforms import normalize_platforms
+from platforms import card_type_allows, dedicated_card_types, normalize_platforms
 from scheduler import DAY, MIN, _parse_route, input_fingerprint, parse_date
 
 
@@ -24,16 +24,65 @@ class _Block:
     first: object
     last: object
     span: object
+    prep: int
 
 
 def _carried_recipes(machines, start, used):
     carried = defaultdict(int)
+    initial_cards = {}
     for machine in _indices(used):
         observed = [row for row in machines[machine]['wip'] if parse_date(row['end']) >= start]
         if len(observed) != 1 or not observed[0].get('recipe') or parse_date(observed[0]['start']) >= start:
             raise ValueError('Recipe blocks require one known pre-month CP WIP event on every eligible machine')
-        carried[observed[0]['recipe']] |= 1 << machine
-    return carried
+        event = observed[0]
+        carried[event['recipe']] |= 1 << machine
+        if event.get('card') and not event.get('cardInferred'):
+            initial_cards[machine] = event['card']
+    return carried, initial_cards
+
+
+def _card_costs(data, machines, known, quantum):
+    """Minimum mounting time on first entry to a disjoint compatible card component."""
+    dedicated = dedicated_card_types(data)
+    forbidden = {(row['eqp'], row['recipe']) for row in data.get('constraints', ())}
+    setup = {card: int(minutes * MIN // quantum) for card, minutes in (data.get('cardSetupMinutes') or {}).items()}
+    if any(value < 0 for value in setup.values()):
+        raise ValueError('Card setup durations must be nonnegative')
+    default = int(REFERENCE_MINUTES * MIN) // quantum
+    exclusive, shared = {}, defaultdict(list)
+    for machine, initial in sorted(known.items()):
+        equipment = machines[machine]
+        cards_by_recipe = {
+            row['recipe']: {card for card in row['cards']
+                            if card_type_allows(dedicated, card, equipment['type'])}
+            for row in data.get('recipes', ()) if (equipment['id'], row['recipe']) not in forbidden
+        }
+        remaining = {recipe for recipe, cards in cards_by_recipe.items() if cards}
+        by_card = defaultdict(set)
+        for recipe, compatible in cards_by_recipe.items():
+            for card in compatible:
+                by_card[card].add(recipe)
+        while remaining:
+            pending, recipes, cards = [min(remaining)], set(), set()
+            while pending:
+                recipe = pending.pop()
+                if recipe not in remaining:
+                    continue
+                remaining.remove(recipe)
+                recipes.add(recipe)
+                for card in cards_by_recipe[recipe] - cards:
+                    cards.add(card)
+                    pending.extend(sorted(by_card[card] & remaining))
+            if initial in cards:
+                continue
+            charge = min(setup.get(card, default) for card in cards)
+            if charge == 0:
+                continue
+            if len(recipes) == 1:
+                exclusive[machine, next(iter(recipes))] = charge
+            else:
+                shared[machine].append((tuple(sorted(recipes)), charge))
+    return exclusive, shared
 
 
 def _minimum_covers(jobs, free, existing, groups):
@@ -81,7 +130,7 @@ def _new_block(model, active, available, horizon, prep, quantum):
     interval = model.new_optional_interval_var(first - prep, span, last, active, 'recipe_block')
     if prep:
         model.add(first >= open_tick + prep).only_enforce_if(active)
-    return _Block(active, first, last, span), interval
+    return _Block(active, first, last, span, prep), interval
 
 
 def _cover_partitions(options, lower):
@@ -104,7 +153,7 @@ def _cover_partitions(options, lower):
     return (left_machines, right_machines) if expected == set(options) else ()
 
 
-def _recipe_blocks(model, covers, carried, target_counts, horizon, prep, free, quantum):
+def _recipe_blocks(model, covers, carried, target_counts, horizon, prep, free, quantum, exclusive_cards):
     blocks, calendars, paid = {}, defaultdict(list), defaultdict(list)
     initial_blocks, other_blocks = {}, defaultdict(list)
     factored = 0
@@ -118,13 +167,14 @@ def _recipe_blocks(model, covers, carried, target_counts, horizon, prep, free, q
             if not free[machine]:
                 continue  # A carried state may have no possible production.
             active = model.new_bool_var('recipe_block_used')
-            block, interval = _new_block(model, active, free[machine], horizon, 0 if initial else prep, quantum)
+            head = 0 if initial else prep + exclusive_cards.get((machine, recipe), 0)
+            block, interval = _new_block(model, active, free[machine], horizon, head, quantum)
             blocks[machine, recipe] = block
             calendars[machine].append(interval)
             if initial:
                 initial_blocks[machine] = block
             else:
-                paid[machine].append(active)
+                paid[machine].append(head * active)
                 paid_recipe[machine] = active
                 other_blocks[machine].append(block)
         partitions = _cover_partitions([mask & ~carried[recipe] for mask in options], target_counts[recipe])
@@ -139,7 +189,7 @@ def _recipe_blocks(model, covers, carried, target_counts, horizon, prep, free, q
     for machine, first in initial_blocks.items():
         for block in other_blocks[machine]:
             # The known state can be used only before leaving it.
-            model.add(first.last <= block.first - prep).only_enforce_if(first.active, block.active)
+            model.add(first.last <= block.first - block.prep).only_enforce_if(first.active, block.active)
     for intervals in calendars.values():
         if len(intervals) > 1:
             model.add_no_overlap(intervals)
@@ -180,7 +230,7 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
     for jobs in work.values():
         for job in jobs:
             used |= job.machines
-    carried = _carried_recipes(machines, start, used)
+    carried, known_cards = _carried_recipes(machines, start, used)
     results = {recipe: _minimum_covers(jobs, free, carried[recipe], groups.values())
                for recipe, jobs in sorted(work.items())}
     counts = {recipe: row[0] for recipe, row in results.items()}
@@ -197,7 +247,9 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
     model = cp_model.CpModel()
     horizon = ceil(horizon_ms / quantum_ms)
     prep = int(REFERENCE_MINUTES * MIN) // quantum_ms
-    blocks, paid, capacities, factored = _recipe_blocks(model, covers, carried, counts, horizon, prep, free, quantum_ms)
+    exclusive_cards, shared_cards = _card_costs(data, machines, known_cards, quantum_ms)
+    blocks, paid, capacities, factored = _recipe_blocks(model, covers, carried, counts, horizon, prep, free, quantum_ms,
+                                                       exclusive_cards)
     forced = _forced_blocks(covers, work)
     assigned_groups, machine_work = defaultdict(list), defaultdict(list)
     route_orders = set()
@@ -227,8 +279,7 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
     # projection's two distinct blocks have that whole-block order as well.
     for machine, earlier, later in sorted(route_orders):
         before, after = blocks[machine, earlier], blocks[machine, later]
-        visiting_prep = 0 if carried[later] & (1 << machine) else prep
-        model.add(before.last <= after.first - visiting_prep).only_enforce_if(before.active, after.active)
+        model.add(before.last <= after.first - after.prep).only_enforce_if(before.active, after.active)
 
     for (recipe, eligible), members in assigned_groups.items():
         machines_for_group = forced[recipe, eligible]
@@ -251,15 +302,25 @@ def recipe_block_threshold(data, *, wall_seconds=45, quantum_ms=60_000, progress
     by_machine = defaultdict(list)
     for (machine, recipe), terms in machine_work.items():
         block = blocks[machine, recipe]
-        additional_prep = 0 if carried[recipe] & (1 << machine) else prep
-        model.add(sum(terms) + additional_prep * block.active <= block.span)
+        model.add(sum(terms) + block.prep * block.active <= block.span)
         by_machine[machine].extend(terms)
-    for machine in paid.keys() | by_machine.keys():
-        model.add(sum(by_machine[machine]) + prep * sum(paid[machine]) <= capacities[machine])
+    shared_rows = 0
+    for machine in sorted(paid.keys() | by_machine.keys() | shared_cards.keys()):
+        shared_load = []
+        for recipes, charge in shared_cards[machine]:
+            choices = [blocks[machine, recipe].active for recipe in recipes if (machine, recipe) in blocks]
+            if choices:
+                visit = model.new_bool_var('card_component_used')
+                model.add_max_equality(visit, choices)
+                shared_load.append(charge * visit)
+                shared_rows += 1
+        model.add(sum(by_machine[machine]) + sum(paid[machine]) + sum(shared_load) <= capacities[machine])
 
     outcome.update(variableCount=len(model.proto.variables), constraintCount=len(model.proto.constraints),
                    blocks=len(blocks), routedCpOperations=routed, projectedCpOperations=projected,
                    blockPrecedenceRows=len(route_orders), factoredRecipeCovers=factored,
+                   exclusiveCardEntryBlocks=sum(block.prep > prep for block in blocks.values()),
+                   sharedCardComponentRows=shared_rows,
                    modelProtoSha256=sha256(model.proto.SerializeToString(deterministic=True)).hexdigest(),
                    modelSeconds=monotonic()-started)
     if progress:

@@ -1,11 +1,20 @@
 import unittest
 
 from test_exact_changeover_bound import AFTER, BEFORE, data_for
-from exact_recipe_block_bound import _cover_partitions, recipe_block_threshold
+from exact_recipe_block_bound import _card_costs, _cover_partitions, recipe_block_threshold
 from scheduler import MIN, parse_date, run
 
 
 class ExactRecipeBlockBoundTests(unittest.TestCase):
+    def test_card_components_charge_once_and_allow_the_known_carry_in(self):
+        data = {'recipes': [{'recipe': name, 'cards': cards} for name, cards in (
+            ('A', ['old']), ('B', ['old', 'other']), ('C', ['c']), ('D', ['d', 'e']), ('E', ['e', 'f']),
+        )], 'cardSetupMinutes': {'c': 17, 'd': 15, 'e': 7, 'f': 20}}
+        machines = [{'id': 'X', 'type': 'CP-A'}, {'id': 'Y', 'type': 'CP-A'}]
+        exclusive, shared = _card_costs(data, machines, {0: 'old'}, 60_000)
+        self.assertEqual(exclusive, {(0, 'C'): 17})
+        self.assertEqual(dict(shared), {0: [(('D', 'E'), 7)]})
+
     def test_only_a_complete_machine_pair_product_becomes_two_choices(self):
         pairs = {(1 << left) | (1 << right) for left in (0, 2) for right in (1, 3, 4)}
         self.assertEqual(_cover_partitions(pairs, 2), ((0, 2), (1, 3, 4)))
