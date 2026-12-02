@@ -1,10 +1,11 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 
-from exact_joint_profile_queue import partition_plan
+from exact_joint_profile_queue import load_pinned_input, partition_plan
 from exact_joint_profile_identity import joint_profile_identity, require_joint_profile
 
 
@@ -35,3 +36,11 @@ class JointProfileQueueTests(unittest.TestCase):
         moved = joint_profile_identity(dict(self.cover, through=4), [3, 2])
         with self.assertRaisesRegex(ValueError, 'does not match'):
             require_joint_profile(self.cover, moved)
+
+    def test_pinned_inputs_accept_the_frozen_payload_wrapper(self):
+        source = dict(meta=dict(start='2026-09-01', days=1), lots=[], wip=[])
+        settings = dict(input={'path': 'frozen'}, options=None)
+        with patch('exact_joint_profile_queue._load_verified', return_value={'input': source, 'options': {'seed': 7}}):
+            data, options = load_pinned_input(settings)
+        self.assertEqual(data['meta'], source['meta'])
+        self.assertEqual(options, {'seed': 7})

@@ -53,6 +53,14 @@ def _load_verified(path_record):
     return _read(path)
 
 
+def load_pinned_input(settings):
+    payload = _load_verified(settings['input'])
+    data = normalize_platforms(payload.get('input', payload))
+    data['wip'] = resolve_wip(data)
+    options = _load_verified(settings['options']) if settings['options'] is not None else payload.get('options', {})
+    return data, options
+
+
 def expand(queue):
     database = queue / 'queue.sqlite3'
     with closing(sqlite3.connect(database.as_uri() + '?mode=rw', uri=True, timeout=30)) as db:
@@ -60,9 +68,7 @@ def expand(queue):
         code = source_identity()
         if settings['code'] != code or settings.get('modelDomain') != 'full' or not settings.get('monthlyTypeCoverRegions'):
             raise ValueError('Use the full monthly type-cover queue and its pinned worktree')
-        data = normalize_platforms(_load_verified(settings['input']))
-        data['wip'] = resolve_wip(data)
-        options = _load_verified(settings['options']) if settings['options'] is not None else {}
+        data, options = load_pinned_input(settings)
         ctx = _production_calendar(data, dict(options, strategy='attainment', optimizationObjective='overall-mps'))
         cover, _ = replay_full_delivery_type_cover(data, ctx['machines'], settings['monthlyChangeoverCap'],
                                                     settings['monthlyTypeCoverRegions'])
