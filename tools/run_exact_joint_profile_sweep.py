@@ -35,7 +35,8 @@ def profile_order(profiles, capacity):
 
 
 def _infeasible_candidate(result, profile):
-    return (result.get('status') == 'INFEASIBLE' and result.get('profileExcluded') is True
+    return (result.get('status') in ('INFEASIBLE', 'INFEASIBLE_NECESSARY_PROFILE', 'STATIC_NECESSITY_CONTRADICTION')
+            and result.get('profileExcluded') is True
             and result.get('inputSha256') == profile['inputSha256']
             and result.get('threshold') == profile['threshold']
             and result.get('fixedJointProfile') == profile)
@@ -84,12 +85,16 @@ def run(args):
     order = [node for node in profile_order(profiles, capacity) if node not in closed]
     args.out.mkdir(parents=True, exist_ok=True)
     ledger_path = args.out / 'sweep.json'
+    segment_quantum = args.physical_segments_quantum_ms
+    model_source = 'exact_profile_recipe_segments.py' if segment_quantum else 'exact_saturated_shared_capacity.py'
     settings = dict(manifestSha256=digest(args.queue / 'joint-profile-manifest.json'), threshold=cover['through'],
                     inputSha256=cover['inputSha256'], seconds=args.seconds, regions=cover['regions'],
                     sweepVersionSha256=digest(Path(__file__)),
-                    modelSourceSha256=digest(ROOT / 'backend/exact_saturated_shared_capacity.py'),
+                    modelSourceSha256=digest(ROOT / 'backend' / model_source),
                     anchorCertificateSha256=digest(args.anchor_certificate) if args.anchor_certificate else None,
                     prioritySha256=digest(args.priority) if args.priority else None)
+    if segment_quantum:
+        settings['physicalSegmentsQuantumMs'] = segment_quantum
     ledger = read_json(ledger_path) if ledger_path.is_file() else dict(settings=settings, order=order, attempts={},
                                                                       closedByCapacityCertificate=closed)
     if ledger['settings'] != settings or ledger['order'] != order:
@@ -109,10 +114,16 @@ def run(args):
         profile = profiles[node]
         row_hash = profile['profileSha256']
         output, log = (args.out / f'{row_hash}.{suffix}' for suffix in ('json', 'log'))
-        command = [sys.executable, '-B', str(ROOT / 'tools/run_exact_saturated_shared_capacity.py'), str(frozen),
-                   '--out', str(output), '--threshold', str(cover['through']), '--joint-profiles', '--card-prep',
-                   '--anchor-idle', '--fix-joint-profile', str(files[node]), '--wall-seconds', str(args.seconds),
-                   '--memory-mib', str(args.memory_mib)]
+        options = ['--out', str(output), '--wall-seconds', str(args.seconds), '--memory-mib', str(args.memory_mib)]
+        if segment_quantum:
+            runner = 'run_exact_profile_recipe_segments.py'
+            options.extend(('--selector', str(files[node]), '--quantum-ms', str(segment_quantum),
+                            '--min-free-mib', str(args.min_free_mib), '--physical-owners'))
+        else:
+            runner = 'run_exact_saturated_shared_capacity.py'
+            options.extend(('--threshold', str(cover['through']), '--joint-profiles', '--card-prep',
+                            '--anchor-idle', '--fix-joint-profile', str(files[node])))
+        command = [sys.executable, '-B', str(ROOT / 'tools' / runner), str(frozen), *options]
         for region in cover['regions']:
             command.extend(('--region', ','.join(region)))
         if args.core is not None:
@@ -144,9 +155,13 @@ def main():
     parser.add_argument('--memory-mib', type=int, default=420)
     parser.add_argument('--min-free-mib', type=int, default=3968)
     parser.add_argument('--core', type=int)
+    parser.add_argument('--physical-segments-quantum-ms', type=int,
+                        help='screen each profile using physical recipe segments on the given relaxed time grid')
     args = parser.parse_args()
     if not isfinite(args.seconds) or args.seconds <= 0 or not 1 <= args.memory_mib <= 420:
         parser.error('Choose a positive budget and a hard memory cap up to 420 MiB')
+    if args.physical_segments_quantum_ms is not None and args.physical_segments_quantum_ms <= 0:
+        parser.error('Physical segment screening requires a positive quantum')
     if args.limit < 0 or args.min_free_mib < 3800:
         parser.error('Choose a nonnegative limit and at least 3800 MiB available physical memory')
     args.out = args.out.resolve()

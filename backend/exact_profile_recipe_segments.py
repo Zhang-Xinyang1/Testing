@@ -6,7 +6,7 @@ from math import floor, isfinite
 from time import monotonic
 
 from exact_changeover_bound import _indices
-from exact_profile_device_milp import _forward, _observations
+from exact_profile_device_milp import _forward, _movable_windows, _observations
 from exact_saturated_shared_capacity import RECIPE_PREP, _digest, _fix_joint_profile, _prepare
 from exact_type_flowshop import saturated_flowshop_bounds
 from scheduler import parse_date
@@ -63,12 +63,15 @@ def _due_envelope(jobs, setup, horizon):
 
 def _segment_for(recipe, kind, rows, mandatory, typed, physical, slots, release_by_device, horizon, quantum):
     forced_work = sum(row.duration for row in mandatory)
+    possible = 0
+    for row in rows:
+        possible |= row.candidates
     if physical:
         end_at = (max(_earliest_finish(physical, (row,), slots, horizon) for row in mandatory)
                   if mandatory else _earliest_finish(physical, rows, slots, horizon))
         # This is only one retained device, with a prefix of its actual recipe interval.
         return _Segment(recipe, kind, True, 0, 0, end_at//quantum, end_at//quantum, end_at//quantum,
-                        forced_work, len(mandatory)), bool(rows) and end_at <= horizon
+                        forced_work, len(mandatory)), bool(rows) and end_at <= horizon, physical & possible
 
     pool = typed
     if mandatory:
@@ -83,9 +86,6 @@ def _segment_for(recipe, kind, rows, mandatory, typed, physical, slots, release_
                            max(row.release+row.duration for row in mandatory))
         minimum_length = forced_work+RECIPE_PREP
     else:
-        possible = 0
-        for row in rows:
-            possible |= row.candidates
         pool &= possible
         start_at = min((release_by_device[m] for m in _indices(pool)), default=horizon+1)
         latest_start = max((row.deadline-row.duration-RECIPE_PREP for row in rows), default=-1)
@@ -98,7 +98,7 @@ def _segment_for(recipe, kind, rows, mandatory, typed, physical, slots, release_
     result = _Segment(recipe, kind, False, start_at//quantum, latest_start//quantum, earliest_end//quantum,
                       end_at//quantum, minimum_length//quantum, forced_work, len(mandatory))
     viable = bool(pool) and start_at <= latest_start and earliest_end <= end_at
-    return result, viable
+    return result, viable, pool
 
 
 def _span_specs(source, prepared, segment_indices, quantum):
@@ -127,7 +127,27 @@ def _type_sets(observations, prepared, names):
             for key, row in observations.items()}
 
 
-def build_profile_recipe_segments(data, *, threshold, regions, selector, quantum_ms=1, johnson=True):
+def _project_device_calendar(free, movable, horizon, quantum):
+    # Round every blocked interval inward. Even after flooring a segment's
+    # endpoints, projected availability loses less than one tick at its right edge.
+    fixed = []
+    first = 0
+    for left, right in (*free, (horizon, horizon)):
+        begin, end = -(-first // quantum), left // quantum
+        if begin < end:
+            fixed.append((begin, end))
+        first = right
+    possible_appointments = []
+    for duration, first, last_end in movable:
+        # The inner part of an appointment always contains this many whole cells.
+        length = duration // quantum - 1
+        if length > 0:
+            possible_appointments.append((-(-first // quantum), last_end // quantum - length, length))
+    return dict(fixed=fixed, movable=possible_appointments)
+
+
+def build_profile_recipe_segments(data, *, threshold, regions, selector, quantum_ms=1, johnson=True,
+                                  physical_owners=False):
     """Rebuild a source-derived leaf and expose integer domains without native search."""
     if type(quantum_ms) is not int or quantum_ms < 1:
         raise ValueError('Segment clock quantum must be a positive integer millisecond count')
@@ -135,7 +155,7 @@ def build_profile_recipe_segments(data, *, threshold, regions, selector, quantum
     names = prepared.record['typeOrder']
     leaf = dict(zip(selector['recipeOrder'], selector['typeMasks']))
     source = _observations(data, prepared, leaf)
-    _, origin, horizon, machines, slots, _, observations, failed_lots = source
+    data, origin, horizon, machines, slots, _, observations, failed_lots = source
     type_mask = {name: sum(1 << m for m, kind in enumerate(prepared.machine_types) if kind == i)
                  for i, name in enumerate(names)}
     release_by_device = [max((max(0, floor(parse_date(row['end'])-origin)) for row in machine['wip']
@@ -148,7 +168,7 @@ def build_profile_recipe_segments(data, *, threshold, regions, selector, quantum
             eligible[row.recipe, name].append(row)
             if len(poss) == 1:
                 forced[row.recipe, name].append(row)
-    segments, errors = [], []
+    segments, errors, candidate_devices = [], [], []
     if failed_lots or any(not row.candidates for row in observations.values()):
         errors.append(dict(reason='route-window-without-qualified-device', lots=failed_lots))
     for recipe, types in sorted(leaf.items()):
@@ -157,8 +177,9 @@ def build_profile_recipe_segments(data, *, threshold, regions, selector, quantum
             typed = type_mask[kind]
             physical = prepared.carried.get(recipe, 0) & typed
             key = recipe, kind
-            segment, viable = _segment_for(recipe, kind, eligible[key], forced[key], typed, physical, slots,
-                                            release_by_device, horizon, quantum_ms)
+            segment, viable, owners = _segment_for(recipe, kind, eligible[key], forced[key], typed, physical, slots,
+                                                    release_by_device, horizon, quantum_ms)
+            candidate_devices.append([machines[index]['id'] for index in _indices(owners)])
             if not viable:
                 errors.append(dict(reason='empty-segment-span', recipe=recipe, type=kind))
             segments.append(segment)
@@ -184,19 +205,55 @@ def build_profile_recipe_segments(data, *, threshold, regions, selector, quantum
                              maximumJohnsonRouteSpanMs=max((span.route_span_ms for span in spans), default=0),
                              segments=[asdict(item) for item in segments], spans=[asdict(item) for item in spans],
                              staticInfeasibility=errors)
+    if physical_owners:
+        movable = _movable_windows(data, origin)
+        names_with_candidates = {name for owners in candidate_devices for name in owners}
+        report.update(ownerCandidates=candidate_devices, deviceCalendar={
+            row['id']: _project_device_calendar(free, movable[row['id']], horizon, quantum_ms)
+            for row, free in zip(machines, slots, strict=True) if row['id'] in names_with_candidates
+        })
     return report | {'segmentDomainSha256': _digest(report)}
 
 
 def verify_profile_segment_witness(data, report):
     rebuilt = build_profile_recipe_segments(data, threshold=report['threshold'], regions=report['regions'],
                                              selector=report['fixedJointProfile'], quantum_ms=report['quantumMs'],
-                                             johnson=report['johnson'])
+                                             johnson=report['johnson'],
+                                             physical_owners='ownerCandidates' in report)
     if any(report.get(key) != rebuilt[key] for key in ('jointTableSha256', 'segmentDomainSha256', 'inputSha256')):
         raise ValueError('The interval witness refers to a different segment domain')
-    return _verify_endpoints(rebuilt, report['segmentEndpoints'])
+    return _verify_endpoints(rebuilt, report['segmentEndpoints'], report.get('segmentOwners'))
 
 
-def _verify_endpoints(report, endpoints):
+def _overlap(start, end, first, last):
+    return max(0, min(end, last)-max(start, first))
+
+
+def _verify_owners(report, endpoints, owners):
+    if not isinstance(owners, list) or len(owners) != len(endpoints):
+        raise ValueError('The witness must assign one physical owner per segment')
+    used = defaultdict(list)
+    for spec, point, candidates, owner in zip(report['segments'], endpoints, report['ownerCandidates'], owners, strict=True):
+        if owner not in candidates:
+            raise ValueError('The witness assigns an unqualified physical segment owner')
+        start, end = point
+        used[owner].append(point)
+        if spec['carried']:
+            continue
+        calendar = report['deviceCalendar'][owner]
+        blocked = sum(_overlap(start, end, a, b) for a, b in calendar['fixed'])
+        blocked += sum(min(_overlap(start, end, first, first+length), _overlap(start, end, last, last+length))
+                       for first, last, length in calendar['movable'])
+        if end-start-blocked < spec['minimum_length']:
+            raise ValueError('The physical owner has insufficient open calendar capacity inside the segment')
+    for spans in used.values():
+        spans = sorted(span for span in spans if span[0] < span[1])
+        if any(previous[1] > current[0] for previous, current in zip(spans, spans[1:])):
+            raise ValueError('Physical segment owners overlap')
+    return len(used)
+
+
+def _verify_endpoints(report, endpoints, owners=None):
     specs = report['segments']
     if report['staticInfeasibility'] or len(endpoints) != len(specs):
         raise ValueError('The witness has the wrong number of feasible segments')
@@ -222,17 +279,60 @@ def _verify_endpoints(report, endpoints):
     for span in report['spans']:
         if endpoints[span['second']][1]-endpoints[span['first']][0] < span['minimum_length']:
             raise ValueError('Segment witness violates a Johnson span bound')
-    return dict(checkedSegments=len(specs), checkedJohnsonSpans=len(report['spans']),
-                overlapPeakByType=peak, feasibleInSegmentRelaxation=True)
+    result = dict(checkedSegments=len(specs), checkedJohnsonSpans=len(report['spans']),
+                  overlapPeakByType=peak, feasibleInSegmentRelaxation=True)
+    if 'ownerCandidates' in report:
+        result['checkedPhysicalOwners'] = _verify_owners(report, endpoints, owners)
+    return result
+
+
+def _modeled_overlap(model, start, end, first, last, horizon):
+    first, last = max(first, 0), min(last, horizon)
+    if first >= last:
+        return 0
+    left, right = (model.new_int_var(0, horizon, '') for _ in range(2))
+    model.add_max_equality(left, [start, first])
+    model.add_min_equality(right, [end, last])
+    overlap = model.new_int_var(0, last-first, '')
+    model.add_max_equality(overlap, [0, right-left])
+    return overlap
+
+
+def _add_physical_segments(model, report, starts, durations, ends):
+    calendars, occupancy, choices = report['deviceCalendar'], defaultdict(list), []
+    horizon = report['horizonTicks']
+    for index, candidates in enumerate(report['ownerCandidates']):
+        start, duration, end = starts[index], durations[index], ends[index]
+        spec = report['segments'][index]
+        options = {}
+        for device in candidates:
+            selected = options[device] = model.new_bool_var(f'owner{index}_{device}')
+            occupancy[device].append(model.new_optional_interval_var(start, duration, end, selected, ''))
+            if spec['carried']:
+                continue
+            calendar = calendars[device]
+            blocked = [_modeled_overlap(model, start, end, first, last, horizon) for first, last in calendar['fixed']]
+            for first, last, length in calendar['movable']:
+                earliest = _modeled_overlap(model, start, end, first, first+length, horizon)
+                latest = _modeled_overlap(model, start, end, last, last+length, horizon)
+                minimum = model.new_int_var(0, length, '')
+                model.add_min_equality(minimum, [earliest, latest])
+                blocked.append(minimum)
+            model.add(duration >= spec['minimum_length']+sum(blocked)).only_enforce_if(selected)
+        model.add_exactly_one(options.values())
+        choices.append(options)
+    for intervals in occupancy.values():
+        model.add_no_overlap(intervals)
+    return choices
 
 
 def solve_profile_recipe_segments(data, *, threshold, regions, selector, quantum_ms=1, johnson=True,
-                                   wall_seconds=25, build_only=False, progress=None):
+                                   physical_owners=False, wall_seconds=25, build_only=False, progress=None):
     if not isfinite(wall_seconds) or wall_seconds <= 0:
         raise ValueError('Use a finite positive wall-clock budget')
     began = monotonic()
     result = build_profile_recipe_segments(data, threshold=threshold, regions=regions, selector=selector,
-                                           quantum_ms=quantum_ms, johnson=johnson)
+                                           quantum_ms=quantum_ms, johnson=johnson, physical_owners=physical_owners)
     result.update(status='SOURCE_DOMAIN_BUILT', wallBudgetSeconds=wall_seconds, buildSeconds=monotonic()-began,
                   decisionScope='necessary-profile-segment-relaxation')
     if progress:
@@ -246,18 +346,20 @@ def solve_profile_recipe_segments(data, *, threshold, regions, selector, quantum
     from ortools.sat.python import cp_model
 
     model = cp_model.CpModel()
-    intervals, starts, ends = defaultdict(list), [], []
+    intervals, starts, durations, ends = defaultdict(list), [], [], []
     for index, spec in enumerate(result['segments']):
         start = model.new_int_var(spec['minimum_start'], spec['maximum_start'], f's{index}')
         end = model.new_int_var(spec['minimum_end'], spec['maximum_end'], f'e{index}')
         duration = model.new_int_var(spec['minimum_length'], spec['maximum_end']-spec['minimum_start'], f'd{index}')
         intervals[spec['kind']].append(model.new_interval_var(start, duration, end, f'i{index}'))
         starts.append(start)
+        durations.append(duration)
         ends.append(end)
     for kind, members in sorted(intervals.items()):
         model.add_cumulative(members, [1]*len(members), result['machineCountByType'][kind])
     for span in result['spans']:
         model.add(ends[span['second']]-starts[span['first']] >= span['minimum_length'])
+    owners = _add_physical_segments(model, result, starts, durations, ends) if physical_owners else ()
     if invalid := model.validate():
         raise ValueError(invalid)
     result.update(nativeVariables=len(model.proto.variables), nativeConstraints=len(model.proto.constraints),
@@ -277,8 +379,11 @@ def solve_profile_recipe_segments(data, *, threshold, regions, selector, quantum
         result.update(status='INFEASIBLE_NECESSARY_PROFILE', profileExcluded=True)
     elif native in (cp_model.FEASIBLE, cp_model.OPTIMAL):
         points = [[solver.value(start), solver.value(end)] for start, end in zip(starts, ends)]
+        selected = [next(name for name, active in row.items() if solver.boolean_value(active)) for row in owners]
         result.update(status='FEASIBLE_SEGMENT_RELAXATION', segmentEndpoints=points,
-                      segmentWitnessReplay=_verify_endpoints(result, points))
+                      segmentWitnessReplay=_verify_endpoints(result, points, selected))
+        if physical_owners:
+            result['segmentOwners'] = selected
     else:
         result['status'] = 'UNKNOWN'
     return result

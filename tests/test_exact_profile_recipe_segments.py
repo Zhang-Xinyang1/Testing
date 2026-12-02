@@ -3,7 +3,8 @@
 import unittest
 
 from test_exact_changeover_bound import AFTER, BEFORE, data_for
-from exact_profile_recipe_segments import build_profile_recipe_segments, solve_profile_recipe_segments, verify_profile_segment_witness
+from exact_profile_recipe_segments import (build_profile_recipe_segments, solve_profile_recipe_segments,
+                                           verify_profile_segment_witness)
 from exact_saturated_shared_capacity import saturated_joint_profile_selectors
 from scheduler import HOUR, MIN
 
@@ -57,6 +58,29 @@ class ProfileRecipeSegmentTests(unittest.TestCase):
         self.assertEqual(held['minimum_end'], 9*HOUR)
         self.assertFalse(novel['carried'])
         self.assertEqual(novel['minimum_length'], 150*MIN)
+
+    def test_physical_owner_can_hold_recipe_through_fixed_and_movable_unavailability(self):
+        data = flowshop_fixture()
+        data['downtime'] = [{'eqp': 'M0', 'start': '2026-09-01T01:00:00+08:00',
+                             'end': '2026-09-01T01:30:00+08:00'}]
+        data['borrow'] = [{'eqp': 'M0', 'start': '2026-09-01T01:30:00+08:00', 'hours': 0.5}]
+        selector = select(data, 2)
+        quantum = MIN
+        report = build_profile_recipe_segments(data, threshold=2, regions=REGIONS, selector=selector,
+                                               quantum_ms=quantum, physical_owners=True)
+        self.assertEqual(report['ownerCandidates'], [['M0'], ['M0']])
+        self.assertEqual(report['deviceCalendar']['M0'], dict(fixed=[(0, 5), (60, 90)], movable=[(90, 211, 29)]))
+        # A hull may include reservations, but its open time must still pay for setup and pure work.
+        assignment = {'segmentOwners': ['M0', 'M0']}
+        invalid = report | assignment | {'segmentEndpoints': [[5, 275], [275, 485]]}
+        with self.assertRaisesRegex(ValueError, 'insufficient open calendar capacity'):
+            verify_profile_segment_witness(data, invalid)
+        valid = report | assignment | {'segmentEndpoints': [[5, 304], [304, 514]]}
+        self.assertEqual(verify_profile_segment_witness(data, valid)['checkedPhysicalOwners'], 1)
+        result = solve_profile_recipe_segments(data, threshold=2, regions=REGIONS, selector=selector,
+                                               quantum_ms=quantum, physical_owners=True, wall_seconds=5)
+        self.assertEqual(result['status'], 'FEASIBLE_SEGMENT_RELAXATION')
+        self.assertEqual(result['segmentWitnessReplay'], verify_profile_segment_witness(data, result))
 
     def test_flooring_both_endpoints_keeps_touching_intervals_feasible(self):
         data = flowshop_fixture()

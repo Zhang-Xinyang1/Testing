@@ -158,8 +158,7 @@ def _observations(data, prepared, leaf):
     return data, origin, horizon, machines, slots, lots, observations, empty
 
 
-def _window_caps(data, origin, horizon, machines, device_caps, step):
-    _, _, fixed, _ = _calendar(data, origin, keep_accepted_borrows=True)
+def _movable_windows(data, origin):
     movable = defaultdict(list)
     for item in data.get('pm') or ():
         if not item.get('start'):
@@ -175,6 +174,12 @@ def _window_caps(data, origin, horizon, machines, device_caps, step):
             start, latest = nominal_window(item['req'])
             stop = max(latest, item['start'])+grace+item['duration']
             movable[item['eqp']].append((floor(item['duration']), floor(start-origin), ceil(stop-origin)))
+    return movable
+
+
+def _window_caps(data, origin, horizon, machines, device_caps, step):
+    _, _, fixed, _ = _calendar(data, origin, keep_accepted_borrows=True)
+    movable = _movable_windows(data, origin)
     slots = [_free_spans(fixed.get(machine['id'], ()), origin, horizon) for machine in machines]
     cuts = tuple(range(step, horizon, step))
     windows = sorted({(0, end) for end in cuts} | {(begin, horizon) for begin in cuts}
