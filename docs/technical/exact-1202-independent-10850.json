@@ -1,0 +1,146 @@
+{
+  "extendedSearch": true,
+  "monthlyWipDemand": 10900,
+  "priorWipScore": [
+    10832,
+    234,
+    237,
+    1791216840000,
+    1791216840000
+  ],
+  "oldWipScheduleGzipSha256": "06bc1ac9fb32fa01636d63a11bef4b599b451956f0fa5508d8dad54ce372b5e2",
+  "originalOnTimeLotsPreserved": 469,
+  "newOnTimeLots": 470,
+  "recovered": [
+    {
+      "lot": "LOT-000246",
+      "wafers": 18,
+      "cp": [
+        {
+          "recipe": "CP-R07",
+          "machine": "CP-07",
+          "setupBeginEpochMs": 1790396700000,
+          "processBeginEpochMs": 1790396700000,
+          "finishEpochMs": 1790429100000
+        },
+        {
+          "recipe": "CP-R08",
+          "machine": "CP-08",
+          "setupBeginEpochMs": 1790531220000,
+          "processBeginEpochMs": 1790545620000,
+          "finishEpochMs": 1790568300000
+        },
+        {
+          "recipe": "CP-R09",
+          "machine": "CP-03",
+          "setupBeginEpochMs": 1790674800000,
+          "processBeginEpochMs": 1790689200000,
+          "finishEpochMs": 1790730240000
+        },
+        {
+          "recipe": "CP-R10",
+          "machine": "CP-03",
+          "setupBeginEpochMs": 1790730240000,
+          "processBeginEpochMs": 1790737440000,
+          "finishEpochMs": 1790747160000
+        }
+      ]
+    }
+  ],
+  "remainingAfterMonth": [
+    {
+      "lot": "LOT-000242",
+      "wafers": 25
+    },
+    {
+      "lot": "LOT-000244",
+      "wafers": 25
+    }
+  ],
+  "cases": [
+    {
+      "scenario": "wip",
+      "seed": 73129,
+      "lots": 472,
+      "score": [
+        10850,
+        237,
+        241,
+        1791212580000.0,
+        1791212580000.0
+      ],
+      "productionScore": [
+        10141,
+        467,
+        560,
+        1791398220000,
+        1791398220000
+      ],
+      "inputSha256": "66353fc435f8e2cfb2dd4d55fd05e24c12fd7747fda9ef37336d8f1221bfb8a8",
+      "scheduleGzipSha256": "71dd3d044ca2b8b20b09c79f24dfd0671edf3ff19a6676b1ddfcc696e298b505"
+    },
+    {
+      "scenario": "nine",
+      "seed": 73129,
+      "lots": 476,
+      "score": [
+        10850,
+        236,
+        253,
+        1791870120000,
+        1791870120000
+      ],
+      "productionScore": [
+        10321,
+        433,
+        512,
+        1791336060000,
+        1791336060000
+      ],
+      "inputSha256": "d79a0ff69ad4121377afb8b7faeb7798ea824dec36235a406394dea4166d9c88",
+      "scheduleGzipSha256": "8a8e8190bbbc7ff24132c4f4b5aa1ce4721728e767b0df5f825870ebcdfa6840"
+    },
+    {
+      "scenario": "altseed",
+      "seed": 73130,
+      "lots": 476,
+      "score": [
+        10850,
+        236,
+        253,
+        1791870120000,
+        1791870120000
+      ],
+      "productionScore": [
+        10132,
+        469,
+        552,
+        1791396600000,
+        1791396600000
+      ],
+      "inputSha256": "d79a0ff69ad4121377afb8b7faeb7798ea824dec36235a406394dea4166d9c88",
+      "scheduleGzipSha256": "8a8e8190bbbc7ff24132c4f4b5aa1ce4721728e767b0df5f825870ebcdfa6840"
+    },
+    {
+      "scenario": "single",
+      "seed": 73129,
+      "lots": 476,
+      "score": [
+        10850,
+        236,
+        252,
+        1791542040000,
+        1791542040000
+      ],
+      "productionScore": [
+        10049,
+        564,
+        677,
+        1791756120000,
+        1791756120000
+      ],
+      "inputSha256": "f94d1e1c15f028c36ca5e22a3c1cfd28bb59ed835d9301f7cd989b1aee5d5311",
+      "scheduleGzipSha256": "110f749ca46b520e5d338c9ef85a31dc44e310243c30345c3eb4e27af21690e1"
+    }
+  ]
+}
