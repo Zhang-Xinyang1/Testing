@@ -121,6 +121,27 @@ def render_fixed_calendar_order(data, source, choices=None, *, options=None, bor
     fingerprint = input_fingerprint(prepared)
     if source['changeovers']['inputSha256'] != fingerprint:
         raise ValueError('Schedule graph source belongs to a different frozen input')
+    return _render_order(prepared, source, fingerprint, choices, options, borrow_starts, run_ms)
+
+
+def render_release_order(data, template, *, options=None):
+    """Rebuild a no-WIP resource skeleton against its validated target releases."""
+    from input_rules import row_key
+    from scheduler import parse_date
+
+    prepared = normalize_platforms(data)
+    prepared['wip'] = resolve_wip(prepared)
+    source_releases = {lot['key']: parse_date(lot['release']) for lot in template['lots']}
+    excluded = {row['lotKey'] for row in (prepared.get('importDiagnostics') or {}).get('excludedLots', ())}
+    target_releases = {row_key(index): parse_date(row[4]) for index, row in enumerate(prepared['lots'])}
+    target_releases = {key: time for key, time in target_releases.items() if key not in excluded}
+    if (prepared['wip'] or template['wip'] or len(source_releases) != len(template['lots'])
+            or source_releases != target_releases):
+        raise ValueError('The release template does not match the no-WIP target')
+    return _render_order(prepared, template, input_fingerprint(prepared), None, options, None, 0)
+
+
+def _render_order(prepared, source, fingerprint, choices, options, borrow_starts, run_ms):
     plan = deepcopy(source)
     plan['data'] = prepared
     locked, anchors, proof = _wip_protection(plan)
