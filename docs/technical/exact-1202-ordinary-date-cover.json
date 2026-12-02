@@ -1,0 +1,68 @@
+{
+  "method": "same-time ordinary date-only reservation substitution",
+  "scenarios": [
+    {
+      "scenario": "five",
+      "rawInputGzipSha256": "566dade919ec0a519e69ab4e10124261f76a781c9cf5c037daedc7b722ce8587",
+      "ordinaryDateBookings": 119,
+      "maximumTwoWaferMinutes": 80,
+      "latestNominalLocalMinutes": 780,
+      "minimumSlackBeforeWindowClosesMinutes": 40
+    },
+    {
+      "scenario": "nine",
+      "rawInputGzipSha256": "d43c8236f8a7eb9cc90a98c9c6d80950ad84f89c6dd5abde6cd6f1d44e955f5d",
+      "ordinaryDateBookings": 119,
+      "maximumTwoWaferMinutes": 80,
+      "latestNominalLocalMinutes": 780,
+      "minimumSlackBeforeWindowClosesMinutes": 40
+    },
+    {
+      "scenario": "thirteen",
+      "rawInputGzipSha256": "80cfcaaf5bac83cadd5192857d55ab198b6faacb5230b9518db5ec7a4ba54641",
+      "ordinaryDateBookings": 119,
+      "maximumTwoWaferMinutes": 80,
+      "latestNominalLocalMinutes": 780,
+      "minimumSlackBeforeWindowClosesMinutes": 40
+    },
+    {
+      "scenario": "single",
+      "rawInputGzipSha256": "eef93de10f49c62186bef210cf9773146e208afee15603504a06f0581e11f24f",
+      "ordinaryDateBookings": 119,
+      "maximumTwoWaferMinutes": 80,
+      "latestNominalLocalMinutes": 780,
+      "minimumSlackBeforeWindowClosesMinutes": 40
+    },
+    {
+      "scenario": "wip",
+      "rawInputGzipSha256": "c0555846440e712adde906b56304b6e65df159bbbbdbc5f8244d9bb21fc89fcd",
+      "ordinaryDateBookings": 119,
+      "maximumTwoWaferMinutes": 80,
+      "latestNominalLocalMinutes": 780,
+      "minimumSlackBeforeWindowClosesMinutes": 40
+    },
+    {
+      "scenario": "allcp",
+      "rawInputGzipSha256": "fb3e00cf98063bc35078aec2abc77c5bc7f9fb45a5db5a2b86847246f879327e",
+      "ordinaryDateBookings": 119,
+      "maximumTwoWaferMinutes": 80,
+      "latestNominalLocalMinutes": 780,
+      "minimumSlackBeforeWindowClosesMinutes": 40
+    }
+  ],
+  "instances": 6,
+  "bookingsReplayed": 714,
+  "allcpReplay": {
+    "sourceScheduleGzipSha256": "aba6845b8a96f0846571c3a98cac7361bed86a07ba2212008d89929b9475eee6",
+    "convertedBookings": 88,
+    "unchangedPhysicalBookings": 119,
+    "fiveScore": [
+      10381,
+      216,
+      216,
+      1790783970000,
+      1790783970000
+    ],
+    "productionAudit": true
+  }
+}
