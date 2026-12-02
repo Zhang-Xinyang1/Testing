@@ -2,6 +2,7 @@ import unittest
 
 from test_exact_changeover_bound import AFTER, BEFORE, data_for
 from exact_recipe_block_bound import recipe_block_threshold
+from scheduler import MIN, parse_date, run
 
 
 class ExactRecipeBlockBoundTests(unittest.TestCase):
@@ -25,3 +26,35 @@ class ExactRecipeBlockBoundTests(unittest.TestCase):
         data = data_for([('T', 'R1', 'CP-A', 60)], fixed=[(0, None, BEFORE, AFTER, False)])
         with self.assertRaisesRegex(ValueError, 'known pre-month'):
             recipe_block_threshold(data)
+
+    def test_retains_a_production_witness_using_leading_premonth_qtime(self):
+        start = '2026-09-01T00:00:00+08:00'
+        early = '2026-08-31T23:32:00+08:00'
+        later = '2026-09-01T00:01:00+08:00'
+        data = data_for([('T', 'R0', 'CP-A', 650), ('U', 'R1', 'CP-A', 650)],
+                        fixed=[(0, 'R0', BEFORE, start, False)])
+        data['eqp'][0].update(recipe='R0', card='R0-card')
+        data['recipes'][1]['cards'] = ['R0-card']
+        data['flows']['T'].insert(0, ['QTIME1', '28', 28])
+        data['lots'][0][4], data['lots'][1][4] = early, later
+        for row in data['lots']:
+            row.extend(('W1', '2026-09-07', '2026-09-01', 1))
+        data['mps'] = [dict(ppn=name, platform='CP-A', mps=1) for name in ('T', 'U')]
+        data['bakeResources'] = dict(ids=['O'], chambers=1)
+
+        witness = run(data, dict(algorithm='greedy', optimizationObjective='overall-mps', bakeWindowHours=0))
+        self.assertEqual((witness['metrics']['completedWafers'], witness['metrics']['changeovers']), (2, 1))
+        qtime = next(lot['routeTasks'][0] for lot in witness['lots'] if lot['prod'] == 'T')
+        self.assertEqual((qtime['step'], qtime['start'], qtime['end']),
+                         ('QTIME1', parse_date(early), parse_date(start)))
+        first, second = witness['machines'][0]['tasks']
+        self.assertEqual((first['recipe'], second['recipe']), ('R0', 'R1'))
+        self.assertEqual(first['blockStart'], parse_date(start))
+        self.assertEqual(second['start'] - second['blockStart'], 120 * MIN)
+        self.assertEqual(witness['monthEnd'] - second['end'], 20 * MIN)
+
+        result = recipe_block_threshold(data)
+        self.assertIn(result['status'], ('OPTIMAL', 'FEASIBLE'))
+        self.assertEqual((result['requiredMonthlyWafers'], result['threshold'], result['monthlyChangeoversLowerBound']),
+                         (2, 1, 1))
+        self.assertEqual(result['projectedCpOperations'], 2)
