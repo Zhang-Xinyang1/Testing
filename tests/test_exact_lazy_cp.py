@@ -99,6 +99,64 @@ def _objective(model, cp, ops, cutoff):
 
 
 class ExactLazyCpTest(unittest.TestCase):
+    def test_physical_links_next_to_fixed_wip_use_the_old_response_safely(self):
+        before = {'start': '2026-08-31T23:58:00+08:00', 'end': '2026-09-01T00:03:00+08:00',
+                  'recipe': 'R', 'card': 'C'}
+        inside = {'start': '2026-09-01T00:07:00+08:00', 'end': '2026-09-01T00:10:00+08:00',
+                  'recipe': 'R', 'card': 'C'}
+        machines = [_machine('M1', 'R', 'C', [(-2, 3, before), (7, 10, inside)]), _machine('M2', 'R', 'C')]
+        builder = partial(add_lazy_cp_resources, lazy_uniqueness=True)
+        model, cp, ops = _build(builder, machines, [('U', 'R', 4), ('V', 'R', 3)], 40, 45)
+        for operation, instant in zip(ops, (3, 10)):
+            model.add(operation.block_start == instant)
+            model.add(operation.start == instant)
+            model.add(cp.machine_assignment(operation.lot_key, 0) == 0)
+        nodes = cp._cp._nodes
+        dummy, empty, prior, later, u, v = range(len(nodes))
+        # The relaxation can claim that a fixed event after U precedes U.
+        # No new mandatory decisions are implied by the physical links.
+        model.add_hint(nodes[u].predecessor, later)
+        first = _solver()
+        first.parameters.fix_variables_to_their_hinted_value = True
+        self.assertEqual(first.solve(model), cp_model.OPTIMAL)
+        solution = tuple(first.response_proto.solution)
+        self.assertIn((u, later), cp.missing_arcs(first))
+        self.assertGreater(cp.refine(first), 0)
+
+        additions, proposed = cp.refine_physical_order(first)
+        self.assertGreater(additions, 0)
+        self.assertEqual(tuple(first.response_proto.solution), solution)
+        self.assertGreater(len(model.proto.variables), len(solution))
+        expected = {dummy: v, empty: empty, prior: dummy, later: u, u: prior, v: later}
+        self.assertEqual(proposed, {nodes[index].predecessor.index: predecessor
+                                    for index, predecessor in expected.items()
+                                    if not isinstance(nodes[index].predecessor, int)})
+        self.assertTrue(cp.missing_arcs(first))
+        with self.assertRaisesRegex(ValueError, 'Unlinked CP predecessor'):
+            cp.selected(first, 'U', 0)
+
+        model.clear_hints()
+        status, final, _ = _close(model, cp)
+        self.assertEqual(status, cp_model.OPTIMAL)
+        self.assertEqual(cp.refine_physical_order(final), (0, proposed))
+        for index, previous in expected.items():
+            variable = nodes[index].predecessor
+            self.assertEqual(variable if isinstance(variable, int) else final.value(variable), previous)
+
+    def test_ambiguous_machine_chain_does_not_emit_predecessor_hints(self):
+        at = '2026-09-01T00:04:00+08:00'
+        ambiguous = {'start': at, 'end': at, 'recipe': 'R', 'card': 'C'}
+        machines = [_machine('M1', 'R', 'C', [(4, 4, ambiguous)]), _machine('M2', 'R', 'C')]
+        model, cp, ops = _build(add_lazy_cp_resources, machines, [('U', 'R', 4)], 40, 45)
+        model.add(cp.machine_assignment(ops[0].lot_key, 0) == 1)
+        solved = _solver()
+        self.assertEqual(solved.solve(model), cp_model.OPTIMAL)
+        _, proposed = cp.refine_physical_order(solved)
+        nodes = cp._cp._nodes
+        self.assertNotIn(nodes[0].predecessor.index, proposed)
+        self.assertEqual(proposed[nodes[1].predecessor.index], 3)
+        self.assertEqual(proposed[nodes[3].predecessor.index], 1)
+
     def test_lazy_and_eager_have_equal_optimum_with_wip_and_flexible_calendar(self):
         pre = {'start': '2026-08-31T23:58:00+08:00', 'end': '2026-09-01T00:03:00+08:00',
                'recipe': 'R', 'card': 'C', 'cardInferred': True}

@@ -21,6 +21,13 @@ class _InState:
     follows_work: object
 
 
+def _predecessor_allows(value, previous):
+    if isinstance(value, int):
+        return value == previous
+    domain = value.proto.domain
+    return any(left <= previous <= right for left, right in zip(domain[::2], domain[1::2]))
+
+
 @dataclass
 class LazyCpResources:
     """Use ``refine`` before consuming a master solution as a schedule.
@@ -66,9 +73,7 @@ class LazyCpResources:
         for index, previous in arcs:
             if not all(type(code) is int and 0 <= code < len(nodes) for code in (index, previous)):
                 raise ValueError('Invalid CP predecessor arc in refinement snapshot')
-            value = nodes[index].predecessor
-            domain = (value, value) if isinstance(value, int) else value.proto.domain
-            if any(left <= previous <= right for left, right in zip(domain[::2], domain[1::2])):
+            if _predecessor_allows(nodes[index].predecessor, previous):
                 self._link(index, previous)
 
     def machine_assignment(self, lot_key, op_index):
@@ -97,6 +102,56 @@ class LazyCpResources:
         for index, previous in missing[:limit]:
             self._link(index, previous)
         return len(missing[:limit])
+
+    def refine_physical_order(self, solver):
+        """Materialize admissible adjacent arcs from a solved machine timeline.
+
+        Returns the number of new links and a map from existing predecessor
+        variable indices to physical predecessor node codes. These values are
+        hints only. ``refine`` and a fresh solve still certify the selected arcs.
+        Call this after ``refine`` to use both on the same solver response.
+        """
+        solved = solver.response_proto
+        if solved.status not in (cp_model.FEASIBLE, cp_model.OPTIMAL):
+            raise ValueError('Physical CP order requires a feasible solver response')
+        response = solved.solution
+
+        def value(attribute):
+            if isinstance(attribute, int):
+                return attribute
+            if not 0 <= attribute.index < len(response):
+                raise ValueError('Physical CP order requires the original node variables in the response')
+            return response[attribute.index]
+
+        nodes = self._cp._nodes
+        timelines = [[] for _ in self._cp._machines]
+        for index in range(len(timelines), len(nodes)):
+            node = nodes[index]
+            machine = value(node.machine)
+            if not 0 <= machine < len(timelines):
+                raise ValueError('Solver response selected an unknown physical CP machine')
+            timelines[machine].append((value(node.block_start), value(node.start), value(node.end), index))
+
+        links, hints = [], {}
+        for machine, entries in enumerate(timelines):
+            entries.sort()
+            # Abutting intervals give an unambiguous order. A zero-length or
+            # overlapping fixed observation does not establish a physical chain.
+            if (any(not begin <= start < end for begin, start, end, _ in entries)
+                    or any(prior[2] > current[0] for prior, current in zip(entries, entries[1:]))):
+                continue
+            order = [machine, *(entry[3] for entry in entries), machine]
+            for previous, index in zip(order, order[1:]):
+                predecessor = nodes[index].predecessor
+                if not _predecessor_allows(predecessor, previous):
+                    continue
+                if not isinstance(predecessor, int):
+                    hints[predecessor.index] = previous
+                if (index, previous) not in self._linked:
+                    links.append((index, previous))
+        for index, previous in links:
+            self._link(index, previous)
+        return len(links), hints
 
     def _link(self, index, previous, hint=None):
         if (index, previous) in self._linked:
