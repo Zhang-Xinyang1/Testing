@@ -209,8 +209,10 @@ def build_profile_recipe_segments(data, *, threshold, regions, selector, quantum
         movable = _movable_windows(data, origin)
         names_with_candidates = {name for owners in candidate_devices for name in owners}
         report.update(ownerCandidates=candidate_devices, deviceCalendar={
-            row['id']: _project_device_calendar(free, movable[row['id']], horizon, quantum_ms)
-            for row, free in zip(machines, slots, strict=True) if row['id'] in names_with_candidates
+            row['id']: (_project_device_calendar(free, movable[row['id']], horizon, quantum_ms) |
+                        {'availableMonthTicks': capacity // quantum_ms})
+            for row, free, capacity in zip(machines, slots, prepared.capacities, strict=True)
+            if row['id'] in names_with_candidates
         })
     return report | {'segmentDomainSha256': _digest(report)}
 
@@ -232,7 +234,7 @@ def _overlap(start, end, first, last):
 def _verify_owners(report, endpoints, owners):
     if not isinstance(owners, list) or len(owners) != len(endpoints):
         raise ValueError('The witness must assign one physical owner per segment')
-    used = defaultdict(list)
+    used, load = defaultdict(list), Counter()
     for spec, point, candidates, owner in zip(report['segments'], endpoints, report['ownerCandidates'], owners, strict=True):
         if owner not in candidates:
             raise ValueError('The witness assigns an unqualified physical segment owner')
@@ -241,6 +243,9 @@ def _verify_owners(report, endpoints, owners):
         if spec['carried']:
             continue
         calendar = report['deviceCalendar'][owner]
+        load[owner] += spec['minimum_length']
+        if load[owner] > calendar['availableMonthTicks']:
+            raise ValueError('The physical owner has insufficient monthly calendar capacity')
         blocked = sum(_overlap(start, end, a, b) for a, b in calendar['fixed'])
         blocked += sum(min(_overlap(start, end, first, first+length), _overlap(start, end, last, last+length))
                        for first, last, length in calendar['movable'])
@@ -299,7 +304,8 @@ def _modeled_overlap(model, start, end, first, last, horizon):
 
 
 def _add_physical_segments(model, report, starts, durations, ends):
-    calendars, occupancy, choices = report['deviceCalendar'], defaultdict(list), []
+    calendars = report['deviceCalendar']
+    occupancy, loads, choices = defaultdict(list), defaultdict(list), []
     horizon = report['horizonTicks']
     for index, candidates in enumerate(report['ownerCandidates']):
         start, duration, end = starts[index], durations[index], ends[index]
@@ -311,6 +317,7 @@ def _add_physical_segments(model, report, starts, durations, ends):
             if spec['carried']:
                 continue
             calendar = calendars[device]
+            loads[device].append(spec['minimum_length'] * selected)
             blocked = [_modeled_overlap(model, start, end, first, last, horizon) for first, last in calendar['fixed']]
             for first, last, length in calendar['movable']:
                 earliest = _modeled_overlap(model, start, end, first, first+length, horizon)
@@ -321,8 +328,9 @@ def _add_physical_segments(model, report, starts, durations, ends):
             model.add(duration >= spec['minimum_length']+sum(blocked)).only_enforce_if(selected)
         model.add_exactly_one(options.values())
         choices.append(options)
-    for intervals in occupancy.values():
+    for device, intervals in occupancy.items():
         model.add_no_overlap(intervals)
+        model.add(sum(loads[device]) <= calendars[device]['availableMonthTicks'])
     return choices
 
 

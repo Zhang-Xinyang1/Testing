@@ -69,7 +69,10 @@ class ProfileRecipeSegmentTests(unittest.TestCase):
         report = build_profile_recipe_segments(data, threshold=2, regions=REGIONS, selector=selector,
                                                quantum_ms=quantum, physical_owners=True)
         self.assertEqual(report['ownerCandidates'], [['M0'], ['M0']])
-        self.assertEqual(report['deviceCalendar']['M0'], dict(fixed=[(0, 5), (60, 90)], movable=[(90, 211, 29)]))
+        calendar = report['deviceCalendar']['M0']
+        self.assertEqual(calendar['fixed'], [(0, 5), (60, 90)])
+        self.assertEqual(calendar['movable'], [(90, 211, 29)])
+        self.assertEqual(calendar['availableMonthTicks'], 1375)
         # A hull may include reservations, but its open time must still pay for setup and pure work.
         assignment = {'segmentOwners': ['M0', 'M0']}
         invalid = report | assignment | {'segmentEndpoints': [[5, 275], [275, 485]]}
