@@ -408,6 +408,7 @@ def solve_candidate(args, name, temperature, output, row, data, digest, options,
                 search_options["required_monthly_lots"] = args.require_monthly_lot
             if args.all_monthly:
                 search_options["all_monthly"] = True
+                search_options["capacity_cut_mode"] = args.capacity_cuts
             if args.time_quantum_us is not None:
                 search_options["time_quantum_us"] = args.time_quantum_us
             return solve_exact(
@@ -478,6 +479,7 @@ def run_candidate(args, name, temperature, case_dir, version, data, digest, opti
         row["requiredMonthlyLots"] = args.require_monthly_lot
     if args.all_monthly:
         row["allMonthly"] = True
+        row["capacityCutMode"] = args.capacity_cuts
     if args.time_quantum_us is not None:
         row["requestedTimeQuantumUs"] = args.time_quantum_us
     if args.campaign_priority:
@@ -575,6 +577,8 @@ def main():
                         help="require a particular lot to complete strictly before month end; repeatable")
     parser.add_argument("--all-monthly", action="store_true",
                         help="require all scoreable Lots to complete strictly before month end")
+    parser.add_argument("--capacity-cuts", choices=("none", "processing", "setup"), default="none",
+                        help="redundant CP capacity constraints for full monthly completion")
     parser.add_argument("--time-quantum-us", type=int,
                         help="refine the inferred time grid by its common divisor with this integer")
     parser.add_argument("--workers", type=int, default=1)

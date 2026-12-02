@@ -28,6 +28,19 @@ CP-SAT 对大规模完整热启动先尝试在完整约束内验证固定提示�
 
 `--strict-improve` 可检验一个目标层能否严格改善。更高优先级的目标固定为所给排程的值。可重复指定 `--require-monthly-lot`，按源行键要求目标 Lot 在月内完成。返回不可行时，证明限于所声明的模式、时间窗、指定 Lot 和固定的前置目标。
 
+证明队列 `tools/exact_proof_queue.py` 将同一完整模型拆为互补子问题。可按 Lot 是否月内完成、CP 工序是否在某毫秒前开始、CP 工序是否选择指定机台划分。队列在 Git 工作树外保存分支、结果、输入与代码摘要、运行日志及峰值内存。超时、资源保护中止和 `UNKNOWN` 的叶节点保持开放。所有叶节点不可行以后，仍需独立复跑并审查模型范围和时基，才能录入全局证明台账。
+
+```powershell
+python tools/exact_proof_queue.py --queue $proofDir init --input examples/exact-small.json --all-monthly --time-quantum-us 1000
+@{ kind = 'cp-machine'; lotKey = 'LOT-000001'; opIndex = 0; machine = 'DEMO-CP-01' } | ConvertTo-Json | Set-Content -Encoding utf8 $decisionFile
+python tools/exact_proof_queue.py --queue $proofDir split root --decision $decisionFile
+python tools/exact_proof_queue.py --queue $proofDir run root/0 --wall-seconds 30 --max-private-gib 2
+python tools/exact_proof_queue.py --queue $proofDir run root/1 --wall-seconds 30 --max-private-gib 2
+python tools/exact_proof_queue.py --queue $proofDir status
+```
+
+`--capacity-cuts` 可选 `processing` 或 `setup`，在完整全月模型中追加工作量约束。默认省略这些冗余行，以降低内存占用。
+
 `--all-monthly` 要求全部可计分 Lot 在严格月界前完工，并按路线后缀工时反推每道工序的最晚时刻。若独立复算确认达到了绝对可计分片数，主目标的可行值和上界相等。邻域的 `--neighborhood-flexible-calendar` 可放开生产允许移动的 PM 和借机，`--neighborhood-fill-on-time` 可在晚交 Lot 数不够时纳入月界前的候选 Lot。未发现可行表时，仍按实际模型和时基区分受限不可行与限时未知。
 
 固定顺序模式可在 `--hint` 之外用 `--cp-order-template` 传入候选 CP 次序。输入是带 `lotKey`、`opIndex` 和可选 `machine`、`card`、数值 `start` 的记录列表。给定的 `start` 用来表示同机次序，实际开工及占用仍由模型求解。提供模板的实验界限于该顺序。

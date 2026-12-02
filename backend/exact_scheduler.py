@@ -3,6 +3,7 @@
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from functools import reduce
+from hashlib import sha256
 from itertools import combinations
 from math import gcd, isfinite
 from time import monotonic
@@ -18,6 +19,7 @@ from exact_capacity_cuts import add_cp_capacity_cuts
 from exact_cp_resources import add_cp_resources
 from exact_group_neighborhood import directional_group_neighborhood
 from exact_neighborhood import group_retiming_operations, neighborhood_operations
+from exact_partition import add_partition_constraints
 from exact_route_bounds import derive_monthly_route_bounds
 from input_rules import flow_product, resolve_wip, row_key
 from optimizer import overall_objective
@@ -58,6 +60,9 @@ class TimeGrid:
 
     def at(self, instant):
         return self._ticks(_micros(instant - self.origin))
+
+    def first_at_or_after(self, instant):
+        return -(-_micros(instant - self.origin) // self.quantum)
 
     def duration(self, milliseconds):
         return self._ticks(_micros(milliseconds))
@@ -568,7 +573,7 @@ class _ScheduleModel(cp_model.CpModel):
 
 
 def _solution_stages(model, objectives, deadline, workers, seed, progress, scope,
-                     primary_upper, lightly_preprocess, challenge, all_monthly):
+                     primary_upper, lightly_preprocess, challenge, all_monthly, record_model_digest):
     first_index = OBJECTIVES.index(challenge) if challenge else 0
     stages, best, proven_prefix = [], None, first_index == 0
     if lightly_preprocess and not challenge and not all_monthly:
@@ -603,6 +608,12 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
             model.maximize(expression)
         else:
             model.minimize(expression)
+        model_digest = None
+        if record_model_digest:
+            model_digest = sha256(model.proto.SerializeToString(deterministic=True)).hexdigest()
+            available = deadline - monotonic()
+            if available <= 0:
+                break
         solver = cp_model.CpSolver()
         solver.parameters.max_time_in_seconds = (
             available if (challenge or all_monthly) and index == first_index
@@ -630,6 +641,8 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
                    solverPresolve=not lightly_preprocess, solutionInfo=solver.solution_info())
         if solver.parameters.repair_hint:
             row['hintRepairConflicts'] = solver.parameters.hint_conflict_limit
+        if model_digest is not None:
+            row['modelProtoSha256'] = model_digest
         if index == 0:
             row['calendarFreeUpperBound'] = primary_upper
         if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -713,7 +726,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 neighborhood_window_hours=None, strict_improve=None, required_monthly_lots=(),
                 time_quantum_us=None, group_neighborhood=None,
                 neighborhood_flexible_calendar=False, all_monthly=False,
-                neighborhood_fill_on_time=False, cp_order_template=None):
+                neighborhood_fill_on_time=False, cp_order_template=None,
+                partition=(), capacity_cut_mode='none', record_model_digest=False):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -726,6 +740,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('严格改进检验需要已有排程及有效的目标层级')
     if cp_order_template and not fixed_order:
         raise ValueError('CP 次序候选只适用于固定顺序模式')
+    if partition and (mode != 'full' or not (all_monthly or strict_improve)):
+        raise ValueError('证明分支只适用于全量完工或严格改进的完整模型')
+    if capacity_cut_mode not in ('none', 'processing', 'setup'):
+        raise ValueError('无效的机群工作量约束选项')
     if (neighborhood_window_hours is not None or group_neighborhood is not None
             or neighborhood_flexible_calendar or neighborhood_fill_on_time) and mode != 'neighborhood':
         raise ValueError('工序时间窗和机群改派只适用于精确邻域')
@@ -816,8 +834,9 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                           calendar_intervals=calendar_intervals, movable_keys=cp_movable)
     if calendar is not None:
         calendar.bind_cp(cp)
+    add_partition_constraints(model, partition, routes, monthly, cp, grid)
     capacity_cuts = None
-    if all_monthly and mode == 'full':
+    if all_monthly and mode == 'full' and capacity_cut_mode != 'none':
         cutoff = grid.at(ctx['monthEnd'])
         week = grid.duration(7 * DAY)
         windows_for_capacity = tuple(combinations([*range(0, cutoff, week), cutoff], 2))
@@ -828,7 +847,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         capacity_cuts = add_cp_capacity_cuts(
             model, cp, cp_ops, ctx['machines'], grid.at, 0, cutoff, processing_ticks=processing_ticks,
             calendar_intervals=calendar_intervals, hint=hint, group_windows=windows_for_capacity,
-            max_setup_ticks=grid.duration((REFERENCE_MINUTES + maximum_card_setup) * MIN))
+            max_setup_ticks=grid.duration((REFERENCE_MINUTES + maximum_card_setup) * MIN),
+            charge_setup=capacity_cut_mode == 'setup')
     if group is not None:
         _require_group_moves(model, cp, ctx['machines'], group, group_minimum)
     cp_seconds = monotonic() - started - case_seconds
@@ -894,12 +914,14 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         scope += '-with-all-lots-in-month'
     if cp_order_template:
         scope += '-with-selected-cp-order'
+    if partition:
+        scope += '-proof-partition'
     if grid.quantum > 1:
         scope += '-on-%dus-grid' % grid.quantum
     solver, stages = _solution_stages(model, objectives, deadline, workers,
                                      int(options.get('seed', 0)), progress, scope, primary_upper,
                                      hint is not None and not restricted and len(cp_ops) >= 256,
-                                     strict_improve, all_monthly)
+                                     strict_improve, all_monthly, record_model_digest)
     schedule, rank = None, None
     render_started = monotonic()
     if solver is not None:
@@ -943,6 +965,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                                    if strict_improve else None),
                 requiredMonthlyLots=list(required_monthly_lots),
                 allMonthly=all_monthly,
+                proofPartition=list(partition),
                 routeWindowOperations=len(route_bounds.timing_windows) if route_bounds is not None else 0,
                 routeInfeasibleLots=len(route_bounds.infeasible_lots) if route_bounds is not None else 0,
                 capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,

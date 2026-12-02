@@ -1,0 +1,284 @@
+"""Persist complementary CP-SAT proof leaves and their reproducible attempts."""
+
+import argparse
+from contextlib import closing
+import gzip
+from hashlib import file_digest
+from importlib.metadata import version
+import json
+from math import isfinite
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+from time import sleep
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'backend'))
+
+from exact_partition import validate_decision
+
+
+OBJECTIVES = ('completedWafers', 'monthlyChangeovers', 'wholeChangeovers', 'lastLot', 'occupiedThrough')
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return file_digest(stream, 'sha256').hexdigest()
+
+
+def source_identity():
+    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    sources = sorted((*ROOT.glob('backend/*.py'), ROOT / 'tools/exact_schedule.py', Path(__file__).resolve()))
+    return {'revision': revision, 'python': sys.version, 'ortools': version('ortools'),
+            'sourceSha256': {path.relative_to(ROOT).as_posix(): digest(path) for path in sources}}
+
+
+def identity(path):
+    return {'path': str(path.resolve()), 'sha256': digest(path)} if path is not None else None
+
+
+def atomic_json(path, value):
+    pending = path.with_suffix('.tmp')
+    pending.write_text(json.dumps(value, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    pending.replace(path)
+
+
+def decode(row):
+    return json.loads(row) if row is not None else None
+
+
+def show(db):
+    stored = {node: (decode(path), decode(decision)) for node, path, decision
+              in db.execute('SELECT id, path, split FROM nodes')}
+    pending, covered = [('root', [])], set()
+    while pending:
+        node, expected = pending.pop()
+        if node not in stored or stored[node][0] != expected:
+            raise ValueError('Proof queue does not contain both complementary paths')
+        covered.add(node)
+        decision = stored[node][1]
+        if decision is not None:
+            validate_decision(decision)
+            for positive in (False, True):
+                pending.append((f'{node}/{int(positive)}', [*expected, {'decision': decision, 'positive': positive}]))
+    if covered != stored.keys():
+        raise ValueError('Proof queue contains orphaned nodes')
+    leaves = [dict(node=node, path=decode(path), outcome=outcome, attempts=attempts)
+              for node, path, outcome, attempts in db.execute('''
+                  SELECT n.id, n.path, n.outcome, count(a.id) FROM nodes n
+                  LEFT JOIN attempts a ON a.node = n.id WHERE n.split IS NULL
+                  GROUP BY n.id ORDER BY n.id''')]
+    if not leaves:
+        raise ValueError('Proof queue has no leaves')
+    settings = decode(db.execute('SELECT value FROM settings').fetchone()[0])
+    if any(leaf['outcome'] == 'verified-witness' for leaf in leaves):
+        outcome = 'witness-awaits-independent-review'
+    elif all(leaf['outcome'] == 'model-infeasible' for leaf in leaves):
+        outcome = 'modeled-domain-infeasible-awaits-coverage-and-independent-review'
+    else:
+        outcome = 'open'
+    return dict(outcome=outcome, objective=settings['objective'], allMonthly=settings['allMonthly'], leaves=leaves)
+
+
+def initialize(db, settings):
+    db.executescript('''
+        CREATE TABLE settings(value TEXT NOT NULL);
+        CREATE TABLE nodes(id TEXT PRIMARY KEY, path TEXT NOT NULL, split TEXT, outcome TEXT);
+        CREATE TABLE attempts(id TEXT PRIMARY KEY, node TEXT NOT NULL REFERENCES nodes(id), detail TEXT NOT NULL);
+    ''')
+    with db:
+        db.execute('INSERT INTO settings VALUES (?)', (json.dumps(settings),))
+        db.execute("INSERT INTO nodes(id, path) VALUES ('root', '[]')")
+
+
+def split(db, node, decision):
+    validate_decision(decision)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT path, split, outcome FROM nodes WHERE id = ?', (node,)).fetchone()
+        if row is None or row[1] is not None or row[2] is not None:
+            raise ValueError('Only a pending leaf can be split')
+        path = decode(row[0])
+        if any(branch['decision'] == decision for branch in path):
+            raise ValueError('This decision already appears on the selected path')
+        db.execute('UPDATE nodes SET split = ? WHERE id = ?', (json.dumps(decision), node))
+        db.executemany('INSERT INTO nodes(id, path) VALUES (?, ?)', [
+            (f'{node}/{int(positive)}', json.dumps([*path, {'decision': decision, 'positive': positive}]))
+            for positive in (False, True)
+        ])
+
+
+def _stop_family(native):
+    import psutil
+
+    try:
+        process = psutil.Process(native.pid)
+        family = [*process.children(recursive=True), process]
+        for member in family:
+            try:
+                member.kill()
+            except psutil.NoSuchProcess:
+                pass
+    except psutil.NoSuchProcess:
+        pass
+    native.wait(timeout=15)
+
+
+def _run_guarded(command, log, limit_bytes):
+    import psutil
+
+    with log.open('wb') as handle, subprocess.Popen(command, cwd=ROOT, stdout=handle,
+                                                   stderr=subprocess.STDOUT) as native:
+        peak = 0
+        stopped = False
+        try:
+            while native.poll() is None:
+                try:
+                    process = psutil.Process(native.pid)
+                    memory = 0
+                    for member in [process, *process.children(recursive=True)]:
+                        try:
+                            counters = member.memory_info()
+                            memory += getattr(counters, 'private', counters.rss)
+                        except psutil.NoSuchProcess:
+                            continue
+                    peak = max(peak, memory)
+                    if memory >= limit_bytes:
+                        stopped = True
+                        _stop_family(native)
+                        break
+                except psutil.NoSuchProcess:
+                    break
+                sleep(0.25)
+        finally:
+            if native.poll() is None:
+                _stop_family(native)
+    return native.returncode, peak, stopped
+
+
+def classify(result, path, settings):
+    if (result.get('mode') != 'full' or result.get('proofPartition') != path
+            or result.get('allMonthly') != settings['allMonthly']
+            or result.get('modelTimeQuantumUs') != settings['timeQuantumUs']):
+        return None
+    challenge = result.get('strictImprovement')
+    expected = settings['objective'] or 'completedWafers'
+    if settings['objective'] and (not challenge or challenge.get('objective') != expected):
+        return None
+    relevant = next((stage for stage in result.get('stages', ()) if stage['objective'] == expected), None)
+    if relevant is None:
+        return None
+    if relevant['status'] == 'INFEASIBLE' and result.get('schedule') is None:
+        return 'model-infeasible'
+    audit = result.get('productionAudit', {})
+    if (relevant['status'] in ('OPTIMAL', 'FEASIBLE') and result.get('schedule')
+            and audit.get('hardViolations') == [] and audit.get('completedWafers') == result['rank'][0]):
+        return 'verified-witness'
+    return None
+
+
+def run_leaf(db, directory, node, wall_seconds, private_gib):
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        settings = decode(db.execute('SELECT value FROM settings').fetchone()[0])
+        actual_code = source_identity()
+        if any(actual_code[key] != settings['code'][key] for key in ('sourceSha256', 'python', 'ortools')):
+            raise ValueError('Proof queue source files or runtime changed')
+        for item in ('input', 'options', 'hint'):
+            frozen = settings[item]
+            if frozen and identity(Path(frozen['path'])) != frozen:
+                raise ValueError('Frozen proof artifact changed: ' + item)
+        row = db.execute('SELECT path, split, outcome FROM nodes WHERE id = ?', (node,)).fetchone()
+        if row is None or row[1] is not None or row[2] is not None:
+            raise ValueError('Only a pending leaf can be run')
+        path = decode(row[0])
+        attempt = uuid4().hex
+        output = directory / 'attempts' / attempt
+        output.mkdir(parents=True)
+        predicates, result_path, log = (output / name for name in ('partition.json', 'result.json.gz', 'solver.log'))
+        atomic_json(predicates, path)
+        command = [sys.executable, '-B', str(ROOT / 'tools/exact_schedule.py'), settings['input']['path'],
+                   '--out', str(result_path), '--mode', 'full', '--wall-seconds', str(wall_seconds),
+                   '--workers', '1', '--time-quantum-us', str(settings['timeQuantumUs']),
+                   '--capacity-cuts', settings['capacityCuts'], '--proof-partition', str(predicates),
+                   '--record-model-digest']
+        for item in ('options', 'hint'):
+            if settings[item]:
+                command.extend(('--' + item, settings[item]['path']))
+        if settings['objective']:
+            command.extend(('--strict-improve', settings['objective']))
+        if settings['allMonthly']:
+            command.append('--all-monthly')
+        detail = dict(node=node, command=command, wallBudgetSeconds=wall_seconds, maxPrivateGiB=private_gib,
+                      frozenSettings=settings, reproducedCode=actual_code, partitionSha256=digest(predicates))
+        atomic_json(output / 'request.json', detail)
+        returncode, peak, stopped = _run_guarded(command, log, int(private_gib * 1024**3))
+        detail.update(returnCode=returncode, peakPrivateBytes=peak, stoppedForMemory=stopped, logSha256=digest(log))
+        outcome = None
+        if not stopped and returncode in (0, 2) and result_path.is_file():
+            with gzip.open(result_path, 'rt', encoding='utf-8') as stream:
+                result = json.load(stream)
+            outcome = classify(result, path, settings)
+            detail.update(resultSha256=digest(result_path), stages=result.get('stages'),
+                          strictImprovement=result.get('strictImprovement'), actualQuantumUs=result.get('modelTimeQuantumUs'),
+                          inputSha256=result.get('inputSha256'), score=result.get('score'))
+        detail['outcome'] = outcome or 'open'
+        atomic_json(output / 'attempt.json', detail)
+        db.execute('INSERT INTO attempts VALUES (?, ?, ?)', (attempt, node, json.dumps(detail)))
+        if outcome is not None:
+            db.execute('UPDATE nodes SET outcome = ? WHERE id = ?', (outcome, node))
+    return dict(attempt=attempt, outcome=detail['outcome'], peakPrivateBytes=peak, stoppedForMemory=stopped)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--queue', type=Path, required=True)
+    commands = parser.add_subparsers(dest='action', required=True)
+    creation = commands.add_parser('init')
+    creation.add_argument('--input', type=Path, required=True)
+    creation.add_argument('--options', type=Path)
+    creation.add_argument('--hint', type=Path)
+    creation.add_argument('--objective', choices=OBJECTIVES)
+    creation.add_argument('--all-monthly', action='store_true')
+    creation.add_argument('--time-quantum-us', type=int, required=True)
+    creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
+    division = commands.add_parser('split')
+    division.add_argument('node')
+    division.add_argument('--decision', type=Path, required=True)
+    execution = commands.add_parser('run')
+    execution.add_argument('node')
+    execution.add_argument('--wall-seconds', type=float, required=True)
+    execution.add_argument('--max-private-gib', type=float, required=True)
+    commands.add_parser('status')
+    args = parser.parse_args()
+    queue = args.queue.resolve()
+    if queue == ROOT or ROOT in queue.parents:
+        parser.error('the private proof queue must be outside the worktree')
+    if args.action == 'init':
+        if not (args.all_monthly or args.objective) or (args.objective and not args.hint):
+            parser.error('specify all-monthly or a strict objective with an incumbent')
+        if args.time_quantum_us <= 0:
+            parser.error('the fixed time quantum must be positive')
+        settings = dict(input=identity(args.input), options=identity(args.options), hint=identity(args.hint),
+                        objective=args.objective, allMonthly=args.all_monthly, timeQuantumUs=args.time_quantum_us,
+                        capacityCuts=args.capacity_cuts, code=source_identity())
+        queue.mkdir(parents=True)
+    elif not (queue / 'queue.sqlite3').is_file():
+        parser.error('the requested proof queue does not exist')
+    with closing(sqlite3.connect(queue / 'queue.sqlite3')) as db:
+        if args.action == 'init':
+            initialize(db, settings)
+        elif args.action == 'split':
+            split(db, args.node, json.loads(args.decision.read_text(encoding='utf-8-sig')))
+        elif args.action == 'run':
+            if any(not isfinite(value) or value <= 0 for value in (args.wall_seconds, args.max_private_gib)):
+                parser.error('wall and process memory budgets must be positive finite numbers')
+            print(json.dumps(run_leaf(db, queue, args.node, args.wall_seconds, args.max_private_gib)))
+            return
+        print(json.dumps(show(db), ensure_ascii=False, indent=2))
+
+
+if __name__ == '__main__':
+    main()

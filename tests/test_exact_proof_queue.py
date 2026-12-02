@@ -1,0 +1,73 @@
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(ROOT / 'backend'))
+
+from exact_proof_queue import classify, initialize, show, split
+
+
+class TestProofQueue(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.settings = dict(objective='monthlyChangeovers', allMonthly=True, timeQuantumUs=1000)
+        initialize(self.db, self.settings)
+
+    def test_persistent_binary_cover_and_undecided_leaf(self):
+        decision = dict(kind='cp-machine', lotKey='DEMO', opIndex=0, machine='CP-1')
+        split(self.db, 'root', decision)
+        report = show(self.db)
+        self.assertEqual(report['outcome'], 'open')
+        self.assertEqual([leaf['path'][0] for leaf in report['leaves']], [
+            dict(decision=decision, positive=False), dict(decision=decision, positive=True),
+        ])
+        self.db.execute("UPDATE nodes SET outcome = 'model-infeasible' WHERE id = 'root/0'")
+        self.assertEqual(show(self.db)['outcome'], 'open')
+        self.db.execute("UPDATE nodes SET outcome = 'model-infeasible' WHERE id = 'root/1'")
+        self.assertIn('awaits-coverage-and-independent-review', show(self.db)['outcome'])
+        self.db.execute("DELETE FROM nodes WHERE id = 'root/1'")
+        with self.assertRaisesRegex(ValueError, 'both complementary paths'):
+            show(self.db)
+
+    def test_only_matching_exact_outcomes_are_recorded(self):
+        path = [dict(decision=dict(kind='lot-in-month', lotKey='DEMO'), positive=True)]
+        result = dict(mode='full', proofPartition=path, allMonthly=True, modelTimeQuantumUs=1000,
+                      strictImprovement=dict(objective='monthlyChangeovers'), schedule=None,
+                      stages=[dict(objective='monthlyChangeovers', status='INFEASIBLE')])
+        self.assertEqual(classify(result, path, self.settings), 'model-infeasible')
+        self.assertIsNone(classify(result, [], self.settings))
+        self.assertIsNone(classify(dict(result, modelTimeQuantumUs=1), path, self.settings))
+        self.assertIsNone(classify(dict(result, stages=[dict(objective='monthlyChangeovers', status='UNKNOWN')]),
+                                   path, self.settings))
+
+    def test_both_start_branches_on_a_coarse_grid(self):
+        try:
+            from exact_scheduler import solve_exact
+        except ModuleNotFoundError as issue:
+            if issue.name != 'ortools':
+                raise
+            self.skipTest('install requirements-exact.txt to exercise the CP-SAT partition model')
+        fixture = json.loads((ROOT / 'examples/exact-small.json').read_text(encoding='utf-8'))
+        reference = solve_exact(fixture, wall_seconds=8, all_monthly=True)
+        task = reference['schedule']['cpTasks'][0]
+        # The cut need not be on the solver grid, and changing a partition
+        # must not change that grid or omit its first allowed tick.
+        decision = dict(kind='cp-start-before', lotKey=task['lotKey'], opIndex=task['opIndex'],
+                        timestampMs=task['start'] + 1)
+        values = []
+        for positive in (True, False):
+            result = solve_exact(fixture, wall_seconds=8, all_monthly=True,
+                                 partition=[dict(decision=decision, positive=positive)])
+            self.assertEqual(result['modelTimeQuantumUs'], reference['modelTimeQuantumUs'])
+            self.assertIsNotNone(result['schedule'])
+            op = next(row for row in result['schedule']['cpTasks']
+                      if (row['lotKey'], row['opIndex']) == (task['lotKey'], task['opIndex']))
+            self.assertEqual(op['start'] < decision['timestampMs'], positive)
+            values.append(result['rank'])
+        self.assertEqual(max(values), reference['rank'])

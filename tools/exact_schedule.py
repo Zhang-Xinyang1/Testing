@@ -54,6 +54,11 @@ def main():
                         help='refine the time grid by a common divisor, 1 enables whole microseconds')
     parser.add_argument('--all-monthly', action='store_true',
                         help='seek a feasible plan completing every scoreable Lot before month end')
+    parser.add_argument('--proof-partition', type=Path, help='JSON complementary decision path for a proof leaf')
+    parser.add_argument('--record-model-digest', action='store_true',
+                        help='hash the actual CP-SAT proto before each objective solve')
+    parser.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none',
+                        help='redundant CP capacity constraints for full monthly completion')
     parser.add_argument('--cp-order-template', type=Path,
                         help='optional JSON rows of lotKey, opIndex and proposed machine, card or order marker')
     parser.add_argument('--neighborhood-size', type=int, default=6)
@@ -136,7 +141,8 @@ def main():
             if key in template:
                 parser.error('duplicate operation in the CP order template')
             template[key] = row
-        prepared = monotonic()
+    partition = _read(args.proof_partition) if args.proof_partition else []
+    prepared = monotonic()
     remaining = args.wall_seconds - (prepared - started)
     if remaining > 0:
         response = solve_exact(data, options, wall_seconds=remaining, workers=args.workers,
@@ -149,7 +155,8 @@ def main():
                                neighborhood_flexible_calendar=args.neighborhood_flexible_calendar,
                                all_monthly=args.all_monthly,
                                neighborhood_fill_on_time=args.neighborhood_fill_on_time,
-                               cp_order_template=template)
+                               cp_order_template=template, partition=partition,
+                               capacity_cut_mode=args.capacity_cuts, record_model_digest=args.record_model_digest)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')
