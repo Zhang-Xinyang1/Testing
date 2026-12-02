@@ -387,6 +387,8 @@ def solve_candidate(args, name, temperature, output, row, data, digest, options,
                                       neighborhood_window_hours=args.neighborhood_window_hours)
             if args.strict_improve:
                 search_options["strict_improve"] = args.strict_improve
+            if args.require_monthly_lot:
+                search_options["required_monthly_lots"] = args.require_monthly_lot
             return solve_exact(
                 data, options, wall_seconds=budget, workers=args.workers,
                 hint=hint, mode=args.mode, progress=progress, **search_options,
@@ -437,6 +439,8 @@ def run_candidate(args, name, temperature, case_dir, version, data, digest, opti
                    neighborhoodWindowHours=args.neighborhood_window_hours)
     if args.strict_improve:
         row["strictImprove"] = args.strict_improve
+    if args.require_monthly_lot:
+        row["requiredMonthlyLots"] = args.require_monthly_lot
     write_json(output / "options.json", options)
     try:
         if args.affinity == "reference":
@@ -510,6 +514,8 @@ def main():
     parser.add_argument("--neighborhood-offset", type=int)
     parser.add_argument("--neighborhood-window-hours", type=int)
     parser.add_argument("--strict-improve", choices=OBJECTIVES, help="require a strict improvement in one objective")
+    parser.add_argument("--require-monthly-lot", action="append", default=[], metavar="LOT_KEY",
+                        help="require a particular lot to complete strictly before month end; repeatable")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--affinity", choices=("reference", "unrestricted"), default="reference")
     parser.add_argument("--logical-core", type=int)
