@@ -71,7 +71,7 @@ def _promote(archive, case, path, metrics_path, metrics):
         return consider(database, archive, case, path, provenance | audit)
 
 
-def _release_aligned_template(data, options, donor):
+def _release_aligned_template(data, options, donor, protect_delivery=False):
     from exact_lot_symmetry import canonical_lot_hint, first_resource_time, template_release_classes
     from exact_scheduler import _load_lots, _production_calendar
     from input_rules import resolve_wip
@@ -84,14 +84,23 @@ def _release_aligned_template(data, options, donor):
     _load_lots(ctx)
     ready = {lot['key']: lot['ready'] for lot in ctx['lots']}
     classes = template_release_classes(ctx)
+    if protect_delivery:
+        from exact_release_matching import priority_release_classes
+
+        classes = priority_release_classes(donor, classes, ready)
     aligned = canonical_lot_hint(donor, classes)
 
     def conflicts(template):
-        delays = [ready[lot['key']] - start for lot in template['lots'] if lot['key'] in ready
+        delays = [(lot, ready[lot['key']] - start) for lot in template['lots'] if lot['key'] in ready
                   and (start := first_resource_time(lot)) is not None and start < ready[lot['key']]]
-        return {'lots': len(delays), 'totalHours': sum(delays) / HOUR}
+        impacted_deliveries = sum(lot.get('complete') is not None
+                                  and template['start'] <= lot['complete'] < template['monthEnd']
+                                  for lot, _ in delays)
+        return {'lots': len(delays), 'totalHours': sum(delay for _, delay in delays) / HOUR,
+                'donorMonthlyLotsAffected': impacted_deliveries}
 
-    return aligned, dict(equivalentGroups=len(classes), before=conflicts(donor), after=conflicts(aligned))
+    return aligned, dict(policy='donor-delivery' if protect_delivery else 'release-order',
+                         equivalentGroups=len(classes), before=conflicts(donor), after=conflicts(aligned))
 
 
 def run(args):
@@ -105,7 +114,7 @@ def run(args):
     target, target_source = _archived_schedule(args.fixtures, args.archive, args.target_case, right)
     alignment = None
     if args.relabel_by_release:
-        donor, alignment = _release_aligned_template(data, options, donor)
+        donor, alignment = _release_aligned_template(data, options, donor, args.protect_donor_delivery)
     neighborhood = None
     mode = 'fixed-order-calendar'
     search_options = {}
@@ -206,6 +215,8 @@ def main(argv=None):
     parser.add_argument('--core', type=int)
     parser.add_argument('--relabel-by-release', action='store_true',
                         help='match interchangeable donor routes to the target Lot release order')
+    parser.add_argument('--protect-donor-delivery', action='store_true',
+                        help='prioritize donor trajectories that currently meet the month cutoff when matching')
     parser.add_argument('--release-neighborhood-size', type=int,
                         help='allow changes to donor CP and BAKE order around release-affected lots')
     parser.add_argument('--release-neighborhood-offset', type=int, default=0,
@@ -218,6 +229,8 @@ def main(argv=None):
         parser.error('--seconds must be finite and positive')
     if args.release_neighborhood_size is not None and args.release_neighborhood_size <= 0:
         parser.error('--release-neighborhood-size must be positive')
+    if args.protect_donor_delivery and not args.relabel_by_release:
+        parser.error('--protect-donor-delivery requires --relabel-by-release')
     if args.release_neighborhood_offset < 0 or (args.release_neighborhood_offset and args.release_neighborhood_size is None):
         parser.error('--release-neighborhood-offset requires a size and must be nonnegative')
     if args.donor_case == args.target_case:

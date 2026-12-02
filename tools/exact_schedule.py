@@ -65,6 +65,8 @@ def main():
     parser.add_argument('--cp-refinements', type=Path, help='read and update a CP predecessor refinement snapshot')
     parser.add_argument('--lazy-link-seconds', type=float,
                         help='seek a full witness by favoring active linked CP predecessors within each round')
+    parser.add_argument('--lazy-physical-arcs', action='store_true',
+                        help='also materialize conditional CP arcs from the observed machine order')
     parser.add_argument('--bake-encoding', choices=('explicit', 'pooled', 'sorted'), default='explicit')
     parser.add_argument('--compact-cards', action='store_true',
                         help='reduce equivalent CP card models for a full primary or strict monthly-changeover solve')
@@ -224,7 +226,8 @@ def main():
                                bake_encoding=args.bake_encoding, compact_cards=args.compact_cards,
                                strict_reference=strict_reference, lazy_link_seconds=args.lazy_link_seconds,
                                resource_order_template=resource_template, neighborhood_selection=neighborhood_selection,
-                               primary_only=args.primary_only, lot_symmetry=args.lot_symmetry)
+                               primary_only=args.primary_only, lot_symmetry=args.lot_symmetry,
+                               lazy_physical_arcs=args.lazy_physical_arcs)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')

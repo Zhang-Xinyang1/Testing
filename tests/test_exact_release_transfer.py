@@ -77,6 +77,9 @@ class ReleaseReplayTest(unittest.TestCase):
         candidate = solve_exact(target_data, wall_seconds=5, hint=target, mode='fixed-order-calendar',
                                 resource_order_template=aligned)
         self.assertEqual(candidate['rank'][0], 2)
+        _, priority = transfer._release_aligned_template(target_data, {}, donor, protect_delivery=True)
+        self.assertEqual(priority['policy'], 'donor-delivery')
+        self.assertEqual(priority['after']['donorMonthlyLotsAffected'], 0)
 
     def test_replay_diagnoses_fixed_order_loss_and_neighborhood_recovers_delivery(self):
         from diagnostics import inspect_run
@@ -123,7 +126,8 @@ class ReleaseReplayTest(unittest.TestCase):
 
             args = SimpleNamespace(fixtures=root, archive=archive, donor_case='single', target_case='nine',
                                    out=root / 'trial', seconds=5, core=None, dry_run=False, promote=True,
-                                   release_neighborhood_size=None, release_neighborhood_offset=0, relabel_by_release=False)
+                                   release_neighborhood_size=None, release_neighborhood_offset=0,
+                                   relabel_by_release=False, protect_donor_delivery=False)
             target_reference = dict(incumbents['nine'])
             with (patch.object(transfer, 'work_root', side_effect=lambda _, name: sources[name]),
                   patch.object(transfer, 'verify_schedule', side_effect=audit),

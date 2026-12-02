@@ -610,7 +610,7 @@ def _add_solution_hint(model, solver):
 
 
 def _solve_lazy_stage(model, solver, name, lazy_cp, progress, record_model_digest, stop_at_valid, save_refinements,
-                      link_seconds):
+                      link_seconds, physical_arcs=False):
     deadline = monotonic() + solver.parameters.max_time_in_seconds
     rounds = []
     use_links = link_seconds is not None
@@ -646,7 +646,12 @@ def _solve_lazy_stage(model, solver, name, lazy_cp, progress, record_model_diges
             return status, witness, rounds
         if monotonic() >= deadline and save_refinements is None:
             return cp_model.UNKNOWN, witness, rounds
-        lazy_cp.refine(solver)
+        added = lazy_cp.refine(solver)
+        physical_added, _ = lazy_cp.refine_physical_order(solver) if physical_arcs else (0, {})
+        result.update(selectedArcRefinements=added, physicalArcRefinements=physical_added)
+        if progress is not None:
+            progress(dict(event='relaxation-refined', objective=name, round=len(rounds),
+                          selectedArcs=added, physicalArcs=physical_added, linkedArcs=lazy_cp.linked_arcs))
         if save_refinements is not None:
             save_refinements(lazy_cp.refinement_snapshot())
         if monotonic() >= deadline:
@@ -656,7 +661,7 @@ def _solve_lazy_stage(model, solver, name, lazy_cp, progress, record_model_diges
 
 def _solution_stages(model, objectives, deadline, workers, seed, progress, scope,
                      primary_upper, lightly_preprocess, challenge, all_monthly, record_model_digest, lazy_cp,
-                     save_refinements, solver_presolve, single_objective, lazy_link_seconds):
+                     save_refinements, solver_presolve, single_objective, lazy_link_seconds, lazy_physical_arcs):
     first_index = OBJECTIVES.index(challenge) if challenge else 0
     stages, best, proven_prefix = [], None, first_index == 0
     if lightly_preprocess and not challenge and not all_monthly and lazy_cp is None and not single_objective:
@@ -728,7 +733,7 @@ def _solution_stages(model, objectives, deadline, workers, seed, progress, scope
         else:
             status, witness, rounds = _solve_lazy_stage(model, solver, name, lazy_cp, progress,
                                                         record_model_digest, name == challenge, save_refinements,
-                                                        lazy_link_seconds)
+                                                        lazy_link_seconds, lazy_physical_arcs)
             model_digest = rounds[-1]['modelProtoSha256']
         row = dict(objective=name, status=solver.status_name(status), wallSeconds=monotonic()-started,
                    solverWallSeconds=(solver.wall_time if rounds is None else sum(r['wallSeconds'] for r in rounds)),
@@ -850,7 +855,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 partition=(), capacity_cut_mode='none', record_model_digest=False, cp_encoding='explicit',
                 cp_refinements=(), save_refinements=None, solver_presolve=None, bake_encoding='explicit',
                 compact_cards=False, strict_reference=None, lazy_link_seconds=None,
-                resource_order_template=None, neighborhood_selection=None, primary_only=False, lot_symmetry=False):
+                resource_order_template=None, neighborhood_selection=None, primary_only=False, lot_symmetry=False,
+                lazy_physical_arcs=False):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -885,6 +891,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     if lazy_link_seconds is not None and (cp_encoding != 'lazy' or not isfinite(lazy_link_seconds)
             or lazy_link_seconds <= 0):
         raise ValueError('前驱链接搜索需要按需前驱模式及正的单轮预算')
+    if lazy_physical_arcs and cp_encoding != 'lazy':
+        raise ValueError('按实际机台顺序补边需要按需前驱模式')
     if solver_presolve is not None and type(solver_presolve) is not bool and solver_presolve != 'light':
         raise ValueError('无效的求解器预处理选项')
     if bake_encoding not in ('explicit', 'pooled', 'sorted') or (bake_encoding != 'explicit' and mode != 'full'):
@@ -1148,7 +1156,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                                      strict_improve, all_monthly, record_model_digest, lazy_cp,
                                      save_refinements, solver_presolve,
                                      primary_only or compact_cards or lazy_link_seconds is not None,
-                                     lazy_link_seconds)
+                                     lazy_link_seconds, lazy_physical_arcs)
     schedule, rank = None, None
     render_started = monotonic()
     if solver is not None:
@@ -1206,6 +1214,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 cardDominance=card_stats,
                 requestedSolverPresolve=solver_presolve,
                 lazyLinkRoundBudget=lazy_link_seconds,
+                lazyPhysicalArcs=lazy_physical_arcs,
                 routeWindowOperations=len(route_bounds.timing_windows) if route_bounds is not None else 0,
                 routeInfeasibleLots=len(route_bounds.infeasible_lots) if route_bounds is not None else 0,
                 capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,

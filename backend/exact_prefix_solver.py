@@ -77,13 +77,22 @@ def _extract_prefix(ctx, routes, cp, bake, calendar, solver, grid):
 
 
 def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers', hint=None, reference=None,
-                 time_quantum_us=None, cp_encoding='explicit', progress=None):
+                 time_quantum_us=None, cp_encoding='explicit', progress=None, lazy_physical_arcs=False,
+                 minimum_wafers=None, lazy_link_seconds=None):
     """Solve a primary maximum or strict production-rank challenge on an extendible prefix."""
     started = monotonic()
     if not isfinite(wall_seconds) or wall_seconds <= 0 or objective not in OBJECTIVES:
         raise ValueError('Invalid finite prefix budget or objective')
     if cp_encoding not in ('explicit', 'lazy') or (objective == 'monthlyChangeovers' and reference is None):
         raise ValueError('The monthly CP tier requires a complete reference schedule and a supported encoding')
+    if lazy_physical_arcs and cp_encoding != 'lazy':
+        raise ValueError('Physical arcs require lazy CP encoding')
+    if minimum_wafers is not None and (objective != 'completedWafers' or reference is not None
+            or type(minimum_wafers) is not int or minimum_wafers < 0):
+        raise ValueError('A minimum wafer target requires the primary objective without a strict reference')
+    if lazy_link_seconds is not None and (cp_encoding != 'lazy' or not isfinite(lazy_link_seconds)
+            or lazy_link_seconds <= 0 or (minimum_wafers is None and reference is None)):
+        raise ValueError('Link guidance needs a finite round budget and an explicit proof or feasibility target')
     options = dict(options or {}, strategy='attainment', optimizationObjective='overall-mps')
     data = normalize_platforms(data)
     data['wip'] = resolve_wip(data)
@@ -117,6 +126,8 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
     prefix, target = {}, None
     if objective == 'completedWafers':
         expression = wafers
+        if minimum_wafers is not None:
+            model.add(wafers >= minimum_wafers)
         if reference is not None:
             target = int(overall_objective(reference)[0]) + 1
             model.add(wafers >= target)
@@ -147,7 +158,8 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
         solver.parameters.symmetry_level = 0
         if cp_encoding == 'lazy':
             status, _, rounds = _solve_lazy_stage(model, solver, objective, cp, progress, True,
-                                                  reference is not None, None, None)
+                                                  reference is not None or minimum_wafers is not None,
+                                                  None, lazy_link_seconds, lazy_physical_arcs)
             stage['searchRounds'] = rounds
             model_hash = rounds[-1]['modelProtoSha256']
         else:
@@ -156,7 +168,8 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
         stage.update(status=solver.status_name(status), modelProtoSha256=model_hash, branches=solver.num_branches,
                      solverWallSeconds=solver.wall_time, budgetSeconds=remaining)
         if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-            stage.update(value=solver.value(expression), bound=solver.best_objective_bound,
+            stage.update(value=solver.value(expression),
+                         bound=solver.best_objective_bound if lazy_link_seconds is None else None,
                          completedWafers=solver.value(wafers), monthlyChangeovers=solver.value(cp.monthly_changes))
             schedule = _extract_prefix(ctx, routes, cp, bake, calendar, solver, grid)
     return make_json_safe(dict(prefix=schedule, stage=stage, inputSha256=fingerprint,
@@ -164,4 +177,6 @@ def solve_prefix(data, options=None, *, wall_seconds, objective='completedWafers
                                modelTimeQuantumUs=grid.quantum, sourceTimeQuantumUs=grid.constant_quantum,
                                cutoffMs=grid.absolute(domain.cutoff), horizonMs=grid.absolute(domain.horizon),
                                domain=asdict(domain), assumedPrefix=prefix, strictTarget=target,
-                               cpEncoding=cp_encoding, timing=stats | dict(totalSeconds=monotonic() - started)))
+                               minimumWafers=minimum_wafers, lazyLinkRoundBudget=lazy_link_seconds,
+                               cpEncoding=cp_encoding, lazyPhysicalArcs=lazy_physical_arcs,
+                               timing=stats | dict(totalSeconds=monotonic() - started)))

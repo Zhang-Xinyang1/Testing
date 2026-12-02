@@ -170,6 +170,7 @@ def classify(result, path, settings):
             or result.get('bakeEncoding', 'explicit') != settings.get('bakeEncoding', 'explicit')
             or bool(result.get('cardDominance')) != settings.get('compactCards', False)
             or result.get('lotSymmetry', False) != settings.get('lotSymmetry', False)
+            or result.get('lazyPhysicalArcs', False) != settings.get('lazyPhysicalArcs', False)
             or result.get('lazyLinkRoundBudget') != settings.get('lazyLinkSeconds')):
         return None
     challenge = result.get('strictImprovement')
@@ -229,6 +230,8 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
             command.append('--lot-symmetry')
         if settings.get('lazyLinkSeconds') is not None:
             command.extend(('--lazy-link-seconds', str(settings['lazyLinkSeconds'])))
+        if settings.get('lazyPhysicalArcs'):
+            command.append('--lazy-physical-arcs')
         detail = dict(node=node, command=command, wallBudgetSeconds=wall_seconds, maxPrivateGiB=private_gib,
                       frozenSettings=settings, reproducedCode=actual_code, partitionSha256=digest(predicates))
         refinement_path = None
@@ -284,6 +287,7 @@ def main():
     creation.add_argument('--lot-symmetry', action='store_true')
     creation.add_argument('--solver-presolve', choices=('auto', 'on', 'off', 'light'), default='auto')
     creation.add_argument('--lazy-link-seconds', type=float)
+    creation.add_argument('--lazy-physical-arcs', action='store_true')
     division = commands.add_parser('split')
     division.add_argument('node')
     division.add_argument('--decision', type=Path, required=True)
@@ -310,6 +314,8 @@ def main():
         if args.lazy_link_seconds is not None and (args.cp_encoding != 'lazy'
                 or not isfinite(args.lazy_link_seconds) or args.lazy_link_seconds <= 0):
             parser.error('link guidance requires lazy CP encoding and a positive finite round budget')
+        if args.lazy_physical_arcs and args.cp_encoding != 'lazy':
+            parser.error('physical CP refinement requires lazy encoding')
         settings = dict(input=identity(args.input), options=identity(args.options), hint=identity(args.hint),
                         objective=args.objective, allMonthly=args.all_monthly, timeQuantumUs=args.time_quantum_us,
                         capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding,
@@ -317,6 +323,7 @@ def main():
                         compactCards=args.compact_cards,
                         lotSymmetry=args.lot_symmetry,
                         lazyLinkSeconds=args.lazy_link_seconds,
+                        lazyPhysicalArcs=args.lazy_physical_arcs,
                         solverPresolve=args.solver_presolve, code=source_identity())
         settings['strict-reference'] = identity(args.strict_reference)
         queue.mkdir(parents=True)
