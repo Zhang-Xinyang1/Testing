@@ -6,10 +6,12 @@ import unittest
 from test_exact_scheduler import START, data_for, ortools
 
 if ortools is not None:
+    from borrow_rules import grace_evidence
     from diagnostics import inspect_run
-    from exact_graph_retiming import render_fixed_calendar_order
+    from exact_graph_retiming import _link_schedule, render_fixed_calendar_order
     from exact_scheduler import solve_exact
-    from scheduler import HOUR, parse_date
+    from scheduler import HOUR, MIN, parse_date
+    from test_borrow_grace import fixture as grace_fixture, solve as production_with_grace
 
 
 @unittest.skipIf(ortools is None, 'Install requirements-exact.txt for offline solver tests')
@@ -47,6 +49,41 @@ class GraphRetimingTest(unittest.TestCase):
         self.assertFalse([finding for finding in findings if finding['code'].startswith('R')], findings)
         with self.assertRaisesRegex(ValueError, 'ineligible machine or card'):
             render_fixed_calendar_order(data, source, {key: dict(machine=other, card='C2')})
+
+    def test_graph_holds_the_delayed_reservation_and_its_cp_witness(self):
+        data = grace_fixture()
+        source = production_with_grace(data)
+        tasks, lots = _link_schedule(source)
+        record = source['borrows'][0]
+        evidence = record['grace']
+        key = evidence['lotKey'], evidence['opIndex']
+        task = tasks[key]
+        machine = source['machines'][0]
+        delay = 5 * MIN
+        old_span = [record['start'], record['end']]
+        for field in ('start', 'blockStart', 'end'):
+            task[field] += delay
+        lots[key[0]]['complete'] = task['end']
+        for field in ('start', 'end', 'delay'):
+            record[field] += delay
+        record['grace'] = grace_evidence(record, task, evidence['nominalStart'], evidence['nominalEnd'],
+                                         task['start'], task['end'])
+        self.assertIsNotNone(record['grace'])
+        for field in ('_blocks', 'reserved'):
+            machine[field] = [[record['start'], record['end']] if list(span) == old_span else span
+                              for span in machine[field]]
+        machine['borrows'] = [record]
+        findings, wafers = inspect_run(dict(input=data, result=source))
+        self.assertFalse([finding for finding in findings if finding['code'].startswith('R')], findings)
+        result = render_fixed_calendar_order(data, source)
+        witness = next(row for row in result['cpTasks'] if (row['lotKey'], row['opIndex']) == key)
+        self.assertEqual((witness['start'], witness['end']), (task['start'], task['end']))
+        self.assertEqual(result['borrows'], source['borrows'])
+        findings, replayed = inspect_run(dict(input=data, result=result))
+        self.assertEqual(replayed, wafers)
+        self.assertFalse([finding for finding in findings if finding['code'].startswith('R')], findings)
+        with self.assertRaisesRegex(ValueError, 'disabled'):
+            render_fixed_calendar_order(data, source, options={'borrowTwoWaferGrace': False})
 
 
 if __name__ == '__main__':

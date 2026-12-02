@@ -84,7 +84,7 @@ class LocalSchedule(NamedTuple):
 
 
 class ScheduleGraph:
-    def __init__(self, ctx, gap, locked_cp=(), cp_anchors=None):
+    def __init__(self, ctx, gap, locked_cp=(), cp_anchors=None, *, fixed_cp_times=None):
         self.ctx = ctx
         self.gap = gap
         self.start, self.cutoff = ctx['start'], ctx['monthEnd']
@@ -120,6 +120,7 @@ class ScheduleGraph:
                     batch_ids[batch['id']] = idx
                     chain.append(idx)
             self.chains.append(chain)
+        self.fixed_cp_times = {cp_ids[key]: interval for key, interval in (fixed_cp_times or {}).items()}
         for lot in ctx['lots']:
             route = []
             for task in lot['routeTasks']:
@@ -221,6 +222,14 @@ class ScheduleGraph:
                 if at > begin[key]:
                     self.fixed_predecessor_conflict = True
                     return None
+            elif key in self.fixed_cp_times:
+                started, end[key] = self.fixed_cp_times[key]
+                begin[key] = started - setup_ms
+                if (begin[key] < at or res is None
+                        or self.gap(self.resources[res]['_blocks'], begin[key], end[key] - begin[key], True)
+                        != begin[key]):
+                    self.fixed_predecessor_conflict = True
+                    return None
             else:
                 if res is not None:
                     at = self.gap(self.resources[res]['_blocks'], at, setup_ms + op.processing + op.cooldown, True)
@@ -286,7 +295,7 @@ class ScheduleGraph:
                     continue
                 machine = self.resources[self.assigned[index]]
                 prior, category, recipe_ms, card_ms = solution.prep[index]
-                start = begin + recipe_ms + card_ms
+                start = self.fixed_cp_times[index][0] if index in self.fixed_cp_times else begin + recipe_ms + card_ms
                 if task['machine'] != machine['id'] or task['start'] != start or task['end'] != end:
                     move = {
                         'lotKey': task['lotKey'], 'lotId': task['lotId'], 'ppn': task['prod'], 'step': task['step'],

@@ -4,7 +4,7 @@ from collections import defaultdict
 from copy import deepcopy
 from math import isfinite
 
-from borrow_rules import nominal_window
+from borrow_rules import grace_evidence, nominal_window
 from cp_reassignment import ScheduleGraph, _wip_protection
 from exact_scheduler import _production_calendar
 from input_rules import resolve_wip
@@ -73,6 +73,22 @@ def _link_schedule(plan):
     return cp, lots
 
 
+def _borrow_cp_times(plan, cp):
+    fixed = {}
+    for record in plan['borrows']:
+        grace = record.get('grace')
+        if not grace or grace['evidenceSource'] == 'fixed-wip':
+            continue
+        key = grace['lotKey'], grace['opIndex']
+        task = cp.get(key)
+        expected = (grace_evidence(record, task, grace['nominalStart'], grace['nominalEnd'],
+                                   task['start'], task['end']) if task is not None else None)
+        if expected is None or expected != grace or record['start'] != task['end']:
+            raise ValueError('The source borrowing appointment has no valid CP time witness')
+        fixed[key] = (task['start'], task['end'])
+    return fixed
+
+
 def _choose_cp_order(graph, data, cp, lots, choices):
     machines = {row['id']: index for index, row in enumerate(graph.machines)}
     cards = {row['recipe']: row['cards'] for row in data.get('recipes', ())}
@@ -92,6 +108,8 @@ def _choose_cp_order(graph, data, cp, lots, choices):
             raise ValueError('CP order template requires a known machine and a finite order time')
         previous, destination = graph.assigned[index], machines[machine]
         recipe = task['recipe']
+        if index in graph.fixed_cp_times and destination != previous:
+            raise ValueError('A CP borrowing witness must stay on its original machine')
         if previous in graph.locked_cp or destination in graph.locked_cp:
             if (machine, card, clock) != (task['machine'], task['card'], task['start']):
                 raise ValueError('The CP template would change a fixed-WIP machine order')
@@ -153,13 +171,17 @@ def _render_order(prepared, source, fingerprint, choices, options, borrow_starts
             raise ValueError('The borrowing appointment is on a fixed-WIP machine')
     _move_date_borrows(plan, borrow_starts or {})
     cp, lots = _link_schedule(plan)
-    graph = ScheduleGraph(plan, gap, locked, anchors)
+    graph = ScheduleGraph(plan, gap, locked, anchors, fixed_cp_times=_borrow_cp_times(plan, cp))
     _choose_cp_order(graph, prepared, cp, lots, choices or {})
     witness = graph.calculate()
     if witness is None:
         raise ValueError('The selected order cannot be realized against the fixed calendar graph')
     graph.apply(witness)
-    ctx = _production_calendar(prepared, dict(options or {}))
+    controls = dict(options or {})
+    if any(row.get('grace') for row in plan['borrows']):
+        if not controls.setdefault('borrowTwoWaferGrace', source.get('options', {}).get('borrowTwoWaferGrace', False)):
+            raise ValueError('The fixed graph retains borrowing exceptions disabled in these run controls')
+    ctx = _production_calendar(prepared, controls)
     ctx.update({key: plan[key] for key in ('lots', 'machines', 'chambers', 'cards', 'pmRecords', 'borrows', 'batches', 'wip')})
     result = render_decoded_schedule(ctx, witness.span, True)
     result['changeovers']['inputSha256'] = fingerprint
