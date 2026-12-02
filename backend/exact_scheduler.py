@@ -871,7 +871,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 cp_refinements=(), save_refinements=None, solver_presolve=None, bake_encoding='explicit',
                 compact_cards=False, strict_reference=None, lazy_link_seconds=None,
                 resource_order_template=None, neighborhood_selection=None, primary_only=False, lot_symmetry=False,
-                lazy_physical_arcs=False, fixed_template_operations=(), template_suffix_start_floor=None):
+                lazy_physical_arcs=False, fixed_template_operations=(), template_suffix_start_floor=None,
+                monthly_changeover_cap=None):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -886,6 +887,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         raise ValueError('严格改进基准须指定目标层级')
     if primary_only and strict_improve not in (None, OBJECTIVES[0]):
         raise ValueError('仅求主目标时不能检验其他评分层级')
+    if monthly_changeover_cap is not None and (type(monthly_changeover_cap) is not int or monthly_changeover_cap < 0
+            or mode != 'full' or not all_monthly or strict_improve is not None or primary_only):
+        raise ValueError('月内换线上限要求完整全月模型、非负整数门槛和单独的换线挑战')
+    capped_goal = OBJECTIVES[1] if monthly_changeover_cap is not None else None
     if cp_order_template and not fixed_order:
         raise ValueError('CP 次序候选只适用于固定顺序模式')
     if resource_order_template is not None and (cp_order_template or group_neighborhood
@@ -977,9 +982,12 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         resource_hint = hint
     cp_data, cp_hint, card_stats = data, resource_hint, None
     if compact_cards:
+        goal = strict_improve or capped_goal
+        fixed_wafers = (challenge_rank[0] if challenge_rank is not None else
+                        int(sum(lot['wafer'] for lot in ctx['lots'])) if capped_goal else None)
         reduction = build_card_dominance(
-            data, mode=mode, objective=strict_improve or OBJECTIVES[0], strict_improve=strict_improve,
-            fixed_wafers=challenge_rank[0] if challenge_rank is not None else None, partition=partition)
+            data, mode=mode, objective=goal or OBJECTIVES[0], strict_improve=goal,
+            fixed_wafers=fixed_wafers, partition=partition)
         cp_data = dict(data, recipes=[dict(row, cards=reduction.cards_by_recipe[row['recipe']])
                                       for row in data.get('recipes', ())])
         if cp_hint is not None:
@@ -1140,6 +1148,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     primary_upper = sum(lot['wafer'] for lot in ctx['lots'] if lot['key'] in routes
                         and routes[lot['key']][-1].end.proto.domain[0] < grid.at(ctx['monthEnd']))
     objectives = (wafers, cp.monthly_changes, cp.whole_changes, finish, occupied)
+    if monthly_changeover_cap is not None:
+        model.add(cp.monthly_changes <= monthly_changeover_cap)
     encoding_seconds = model.hint_seconds
     modeling_seconds = monotonic() - started - encoding_seconds
     assumed_prefix, strict_target = None, None
@@ -1148,7 +1158,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         score = overall_objective(timing_hint)
         model.add_hint(finish, grid.at(-score[3]))
         model.add_hint(occupied, grid.at(-score[4]))
-        if (not strict_improve and resource_order_template is None
+        if (not (strict_improve or capped_goal) and resource_order_template is None
                 and (mode != 'nominal-calendar' or not any(row.get('grace') for row in hint['borrows']))):
             _incumbent_floor(model, objectives, _rank_targets(score, grid))
     if strict_improve:
@@ -1172,6 +1182,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                       activeVariables=active_vars, hintedVariables=hint_vars,
                       modelTimeQuantumUs=grid.quantum, sourceTimeQuantumUs=grid.constant_quantum,
                       timeAnchorQuantumUs=anchor_quantum,
+                      monthlyChangeoverCap=monthly_changeover_cap,
                       bakeOccupiedEndCandidates=len(bake_end_candidates),
                       lotSymmetryGroups=len(lot_classes), lotOrderingRows=symmetry_rows,
                       capacityCuts=asdict(capacity_cuts) if capacity_cuts is not None else None,
@@ -1196,6 +1207,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         scope += '-with-explicit-neighborhood-selection'
     if all_monthly:
         scope += '-with-all-lots-in-month'
+    if capped_goal:
+        scope += '-with-monthly-changeover-cap'
     if cp_order_template:
         scope += '-with-selected-cp-order'
     if resource_order_template is not None:
@@ -1215,9 +1228,9 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
     solver, stages = _solution_stages(model, objectives, deadline, workers,
                                      int(options.get('seed', 0)), progress, scope, primary_upper,
                                      hint is not None and not restricted and len(cp_ops) >= 256,
-                                     strict_improve, all_monthly, record_model_digest, lazy_cp,
+                                     strict_improve or capped_goal, all_monthly, record_model_digest, lazy_cp,
                                      save_refinements, solver_presolve,
-                                     primary_only or compact_cards or lazy_link_seconds is not None,
+                                     primary_only or compact_cards or capped_goal is not None or lazy_link_seconds is not None,
                                      lazy_link_seconds, lazy_physical_arcs)
     schedule, rank = None, None
     render_started = monotonic()
@@ -1264,6 +1277,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                                    if strict_improve else None),
                 requiredMonthlyLots=list(required_monthly_lots),
                 allMonthly=all_monthly,
+                monthlyChangeoverCap=monthly_changeover_cap,
                 proofPartition=list(partition),
                 primaryOnly=primary_only,
                 lotSymmetry=lot_symmetry,

@@ -84,6 +84,7 @@ def show(db):
     else:
         outcome = 'open'
     return dict(outcome=outcome, objective=settings['objective'], allMonthly=settings['allMonthly'],
+                monthlyChangeoverCap=settings.get('monthlyChangeoverCap'),
                 modelDomain=settings.get('modelDomain', 'full'), leaves=leaves)
 
 
@@ -192,8 +193,11 @@ def classify(result, path, settings):
         return None
     if result.get('mode') != 'full' or result.get('allMonthly') != settings['allMonthly']:
         return None
+    cap = settings.get('monthlyChangeoverCap')
+    if result.get('monthlyChangeoverCap') != cap:
+        return None
     challenge = result.get('strictImprovement')
-    expected = settings['objective'] or 'completedWafers'
+    expected = 'monthlyChangeovers' if cap is not None else settings['objective'] or 'completedWafers'
     if settings['objective'] and (not challenge or challenge.get('objective') != expected):
         return None
     relevant = next((stage for stage in result.get('stages', ()) if stage['objective'] == expected), None)
@@ -236,6 +240,8 @@ def _proof_command(settings, predicates, result_path, events, wall_seconds):
             command.extend(('--strict-improve', settings['objective']))
         if settings['allMonthly']:
             command.append('--all-monthly')
+        if settings.get('monthlyChangeoverCap') is not None:
+            command.extend(('--monthly-changeover-cap', str(settings['monthlyChangeoverCap'])))
         if settings.get('compactCards'):
             command.append('--compact-cards')
         if settings.get('lotSymmetry'):
@@ -297,6 +303,7 @@ def run_leaf(db, directory, node, wall_seconds, private_gib):
                           strictImprovement=result.get('strictImprovement'), actualQuantumUs=result.get('modelTimeQuantumUs'),
                           sourceTimeQuantumUs=result.get('sourceTimeQuantumUs'),
                           timeAnchorQuantumUs=result.get('timeAnchorQuantumUs', result.get('sourceTimeQuantumUs')),
+                          monthlyChangeoverCap=result.get('monthlyChangeoverCap'),
                           inputSha256=result.get('inputSha256'), score=result.get('score'))
             if settings.get('modelDomain') == 'prefix':
                 detail.update(assumedPrefix=result.get('assumedPrefix'), strictTarget=result.get('strictTarget'),
@@ -326,6 +333,7 @@ def main():
     creation.add_argument('--prefix-monthly-windows', action='store_true')
     creation.add_argument('--prefix-completion-seconds', type=float)
     creation.add_argument('--all-monthly', action='store_true')
+    creation.add_argument('--monthly-changeover-cap', type=int)
     creation.add_argument('--time-quantum-us', type=int, required=True)
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
     creation.add_argument('--cp-encoding', choices=('explicit', 'lazy', 'sorted'), default='explicit')
@@ -354,6 +362,9 @@ def main():
             parser.error('--strict-reference requires --objective')
         if args.time_quantum_us <= 0:
             parser.error('the fixed time quantum must be positive')
+        if args.monthly_changeover_cap is not None and (args.monthly_changeover_cap < 0 or args.objective is not None
+                or not args.all_monthly or args.model_domain != 'full'):
+            parser.error('a monthly changeover cap requires a complete all-monthly model and no incumbent objective')
         if args.model_domain == 'prefix' and (args.objective not in OBJECTIVES[:2] or args.all_monthly
                 or args.cp_encoding == 'sorted' or args.bake_encoding == 'explicit'
                 or args.compact_cards or args.lot_symmetry or args.capacity_cuts != 'none'
@@ -375,6 +386,7 @@ def main():
             parser.error('physical CP refinement requires lazy encoding')
         settings = dict(input=identity(args.input), options=identity(args.options), hint=identity(args.hint),
                         objective=args.objective, allMonthly=args.all_monthly, timeQuantumUs=args.time_quantum_us,
+                        monthlyChangeoverCap=args.monthly_changeover_cap,
                         modelDomain=args.model_domain, prefixMonthlyWindows=args.prefix_monthly_windows,
                         prefixCompletionSeconds=args.prefix_completion_seconds,
                         capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding,

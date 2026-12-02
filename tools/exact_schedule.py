@@ -55,6 +55,8 @@ def main():
                         help='refine the time grid by a common divisor, 1 enables whole microseconds')
     parser.add_argument('--all-monthly', action='store_true',
                         help='seek a feasible plan completing every scoreable Lot before month end')
+    parser.add_argument('--monthly-changeover-cap', type=int,
+                        help='challenge an inclusive monthly changeover budget in the complete all-monthly model')
     parser.add_argument('--proof-partition', type=Path, help='JSON complementary decision path for a proof leaf')
     parser.add_argument('--record-model-digest', action='store_true',
                         help='hash the actual CP-SAT proto before each objective solve')
@@ -234,7 +236,8 @@ def main():
                                strict_reference=strict_reference, lazy_link_seconds=args.lazy_link_seconds,
                                resource_order_template=resource_template, neighborhood_selection=neighborhood_selection,
                                primary_only=args.primary_only, lot_symmetry=args.lot_symmetry,
-                               lazy_physical_arcs=args.lazy_physical_arcs, fixed_template_operations=fixed_template)
+                               lazy_physical_arcs=args.lazy_physical_arcs, fixed_template_operations=fixed_template,
+                               monthly_changeover_cap=args.monthly_changeover_cap)
     else:
         response = dict(schedule=None, stages=[], rank=None, mode=args.mode, optimal=False,
                         status='budget-exhausted-before-model')

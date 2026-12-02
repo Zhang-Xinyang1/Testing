@@ -38,6 +38,20 @@ def data_for(flows, lots, **resources):
 
 @unittest.skipIf(ortools is None, 'Install requirements-exact.txt for offline solver tests')
 class ExactSchedulerTest(unittest.TestCase):
+    def test_monthly_changeover_cap_checks_feasibility_at_full_delivery(self):
+        data = data_for({'A': [['CP1', 'R', 30]], 'B': [['CP1', 'S', 30]]},
+                        [('A', 1, START), ('B', 1, START)])
+        hint = solve_exact(data, wall_seconds=5)['schedule']
+        impossible = solve_exact(data, wall_seconds=5, all_monthly=True, monthly_changeover_cap=0,
+                                 hint=hint, compact_cards=True, cp_encoding='lazy')
+        self.assertEqual(impossible['monthlyChangeoverCap'], 0)
+        self.assertEqual([(row['objective'], row['status']) for row in impossible['stages']],
+                         [('monthlyChangeovers', 'INFEASIBLE')])
+        covered = solve_exact(data, wall_seconds=5, all_monthly=True, monthly_changeover_cap=1,
+                              hint=hint, cp_encoding='lazy')
+        self.assertEqual(covered['rank'][:3], (2, -1, -1))
+        self.assertEqual(covered['stages'][0]['objective'], 'monthlyChangeovers')
+
     def run_case(self, data):
         solved = solve_exact(data, wall_seconds=15, workers=1)
         self.assertTrue(solved['optimal'], solved['stages'])
