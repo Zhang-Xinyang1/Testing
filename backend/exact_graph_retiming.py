@@ -9,7 +9,7 @@ from cp_reassignment import ScheduleGraph, _wip_protection
 from exact_scheduler import _production_calendar
 from input_rules import resolve_wip
 from platforms import card_type_allows, dedicated_card_types, normalize_platforms
-from scheduler import gap, groups, input_fingerprint, make_json_safe, render_decoded_schedule
+from scheduler import DAY, gap, groups, input_fingerprint, is_plan_time, local_day, make_json_safe, parse_date, render_decoded_schedule
 
 
 def _operation_key(task):
@@ -53,6 +53,37 @@ def _move_date_borrows(plan, starts):
             if row['id'] in starts:
                 current = records[row['id']]
                 row.update(start=current['start'], end=current['end'])
+
+
+def move_ordinary_appointments(plan, borrow_starts, maintenance_starts):
+    """Apply a joint clock placement to a private copy of a verified calendar."""
+    resources = {row['id']: row for row in plan['machines']+plan['chambers']}
+    pm = {row['id']: row for row in plan['pmRecords']}
+    if maintenance_starts.keys() - pm.keys():
+        raise ValueError('Unknown maintenance appointment in graph retiming')
+    edits = []
+    for key, start in maintenance_starts.items():
+        row = pm[key]
+        duration = row['end']-row['start']
+        earliest = local_day(parse_date(row['early']))
+        latest = local_day(parse_date(row['over']))+DAY-duration
+        if (type(start) not in (float, int) or not isfinite(start) or row['fixed']
+                or not earliest <= start <= latest or not is_plan_time(start)):
+            raise ValueError('Maintenance must move within an allowed workday window')
+        for resource in row['resources']:
+            for field in ('pm', '_blocks'):
+                resources[resource][field].remove([row['start'], row['end']])
+        edits.append((row, start, start+duration))
+    _move_date_borrows(plan, borrow_starts)
+    for row, start, end in edits:
+        for name in row['resources']:
+            resource = resources[name]
+            if any(start < right and left < end for left, right in resource['_blocks']):
+                raise ValueError('Moved maintenance intersects another reservation')
+            for field in ('pm', '_blocks'):
+                resource[field].append([start, end])
+                resource[field].sort()
+        row.update(start=start, end=end)
 
 
 def _link_schedule(plan):
@@ -138,7 +169,8 @@ def _choose_cp_order(graph, data, cp, lots, choices):
         graph.chains[index] = [operation for _, operation in sorted(queue)]
 
 
-def render_fixed_calendar_order(data, source, choices=None, *, options=None, borrow_starts=None, run_ms=0):
+def render_fixed_calendar_order(data, source, choices=None, *, options=None, borrow_starts=None,
+                                maintenance_starts=None, run_ms=0):
     """Render a feasible candidate using selected CP order and actual appointments.
 
     ``choices`` is keyed by ``(lotKey, opIndex)``. Each row may prefer a
@@ -151,7 +183,8 @@ def render_fixed_calendar_order(data, source, choices=None, *, options=None, bor
     fingerprint = input_fingerprint(prepared)
     if source['changeovers']['inputSha256'] != fingerprint:
         raise ValueError('Schedule graph source belongs to a different frozen input')
-    return _render_order(prepared, source, fingerprint, choices, options, borrow_starts, run_ms)
+    return _render_order(prepared, source, fingerprint, choices, options, borrow_starts, run_ms,
+                         maintenance_starts=maintenance_starts)
 
 
 def render_release_order(data, template, *, options=None):
@@ -171,18 +204,20 @@ def render_release_order(data, template, *, options=None):
     return _render_order(prepared, template, input_fingerprint(prepared), None, options, None, 0)
 
 
-def _render_order(prepared, source, fingerprint, choices, options, borrow_starts, run_ms):
+def _render_order(prepared, source, fingerprint, choices, options, borrow_starts, run_ms, *, maintenance_starts=None):
     controls = _retiming_controls(prepared, source, options)
     plan = deepcopy(source)
     plan['data'] = prepared
     locked, anchors, proof = _wip_protection(plan)
     if proof['unsupported']:
         raise ValueError('Cannot reconcile fixed WIP in the accepted resource graph')
-    if borrow_starts:
+    if borrow_starts or maintenance_starts:
         blocked = {plan['machines'][index]['id'] for index in locked}
-        if any(row['id'] in borrow_starts and row['eqp'] in blocked for row in plan['borrows']):
+        if any(row['id'] in (borrow_starts or {}) and row['eqp'] in blocked for row in plan['borrows']):
             raise ValueError('The borrowing appointment is on a fixed-WIP machine')
-    _move_date_borrows(plan, borrow_starts or {})
+        if any(row['id'] in (maintenance_starts or {}) and blocked.intersection(row['resources']) for row in plan['pmRecords']):
+            raise ValueError('The maintenance appointment is on a fixed-WIP machine')
+        move_ordinary_appointments(plan, borrow_starts or {}, maintenance_starts or {})
     cp, lots = _link_schedule(plan)
     graph = ScheduleGraph(plan, gap, locked, anchors, fixed_cp_times=_borrow_cp_times(plan, cp))
     _choose_cp_order(graph, prepared, cp, lots, choices or {})

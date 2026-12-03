@@ -1,4 +1,4 @@
-"""Replay an explicit CP or ordinary borrowing order and independently audit it."""
+"""Replay an explicit CP order or calendar placement and independently audit it."""
 
 import argparse
 from pathlib import Path
@@ -20,6 +20,7 @@ def main():
     origin.add_argument('--hint', type=Path)
     parser.add_argument('--template', type=Path, help='complete plan containing a CP order template')
     parser.add_argument('--borrow-starts', type=Path, help='local appointment-ID-to-epoch-millisecond JSON mapping')
+    parser.add_argument('--maintenance-starts', type=Path, help='local maintenance-ID-to-epoch-millisecond JSON mapping')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--core', type=int)
     parser.add_argument('--budget-seconds', type=float, default=100)
@@ -44,8 +45,10 @@ def main():
         if len(choices) != len(rows):
             raise ValueError('Duplicate operations in the CP order template')
     starts = read_json(args.borrow_starts) if args.borrow_starts else None
+    maintenance = read_json(args.maintenance_starts) if args.maintenance_starts else None
     rendering = monotonic()
-    candidate = render_fixed_calendar_order(data, source, choices, options=options, borrow_starts=starts)
+    candidate = render_fixed_calendar_order(data, source, choices, options=options, borrow_starts=starts,
+                                             maintenance_starts=maintenance)
     candidate['runMs'] = round(1000 * (args.prior_search_seconds + monotonic() - started))
     verifying = monotonic()
     audit, trajectories = audit_schedule(candidate)
@@ -59,6 +62,8 @@ def main():
                    version=version, sourceScheduleSha256=sha, sourceScore=before['score'], reference=reference,
                    templateSha256=file_sha256(args.template) if args.template else None,
                    borrowStartsSha256=file_sha256(args.borrow_starts) if args.borrow_starts else None,
+                   maintenanceStartsSha256=file_sha256(args.maintenance_starts) if args.maintenance_starts else None,
+                   maintenanceAppointmentsMoved=len(maintenance or {}),
                    borrowedAppointmentsMoved=len(starts or {}), renderSeconds=verifying-rendering,
                    independentVerificationSeconds=monotonic()-verifying, audit=audit,
                    newScheduleVersusHint=audit['businessSignature'] != before['businessSignature'],

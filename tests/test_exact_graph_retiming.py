@@ -10,7 +10,7 @@ if ortools is not None:
     from diagnostics import inspect_run
     from exact_graph_retiming import _link_schedule, render_fixed_calendar_order
     from exact_scheduler import solve_exact
-    from scheduler import HOUR, MIN, parse_date
+    from scheduler import HOUR, MIN, parse_date, run
     from test_borrow_grace import fixture as grace_fixture, solve as production_with_grace
 
 
@@ -72,6 +72,26 @@ class GraphRetimingTest(unittest.TestCase):
         self.assertFalse([finding for finding in findings if finding['code'].startswith('R')], findings)
         with self.assertRaisesRegex(ValueError, 'ineligible machine or card'):
             render_fixed_calendar_order(data, source, {key: dict(machine=other, card='C2')})
+
+    def test_moves_ordinary_borrow_and_maintenance_as_one_calendar_change(self):
+        day = '2026-09-01'
+        data = data_for({'P': [['CP1', 'R', 60]]}, [('P', 1, START)],
+                        borrow=[dict(eqp='CP-A', date=day, hours=2)],
+                        pm=[dict(eqp='CP-A', early=day, due=day, over=day, hours=2)])
+        source = run(data, dict(algorithm='greedy'))
+        original = deepcopy(source)
+        reserved, planned = source['borrows'][0], source['pmRecords'][0]
+        self.assertNotEqual(reserved['start'], planned['start'])
+        result = render_fixed_calendar_order(data, source, borrow_starts={reserved['id']: planned['start']},
+                                             maintenance_starts={planned['id']: reserved['start']})
+        self.assertEqual(source, original)
+        self.assertEqual(result['borrows'][0]['start'], planned['start'])
+        self.assertEqual(result['pmRecords'][0]['start'], reserved['start'])
+        findings, wafers = inspect_run(dict(input=data, result=result))
+        self.assertEqual(wafers, 1)
+        self.assertFalse([finding for finding in findings if finding['code'].startswith('R')], findings)
+        with self.assertRaisesRegex(ValueError, 'workday window'):
+            render_fixed_calendar_order(data, source, maintenance_starts={planned['id']: reserved['start']+24*HOUR})
 
     def test_graph_holds_the_delayed_reservation_and_its_cp_witness(self):
         data = grace_fixture()
