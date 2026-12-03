@@ -1,0 +1,194 @@
+{
+  "scope": "allcp full delivery at most 63 changeovers",
+  "inputSha256": "d2cf8e3f453f5286824dc05de26c09cef39a86b51f4eaaa4370121b3c607df04",
+  "jointTableSha256": "8eb4b380428e2f1042a4425ba53aa9ec0f3d848bc390e0dd94a5f3fbaee87a2d",
+  "sourceEnvelopes": {
+    "CP-R26": {
+      "firstRecipe": "CP-R25",
+      "cutoffMs": 151200000,
+      "mandatoryPureStartingAtOrAfterMs": 448620000,
+      "firstReadyMs": 607020000
+    },
+    "CP-R30": {
+      "firstRecipe": "CP-R29",
+      "cutoffMs": 938640000,
+      "mandatoryPureStartingAtOrAfterMs": 186000000,
+      "firstReadyMs": 1131840000
+    }
+  },
+  "forcedR01EndMs": 1370040000,
+  "heldUntilMs": 1238400000,
+  "eligibleChargedR01Operations": 48,
+  "chargedR01PrefixUpperMs": 876120000,
+  "carriers": [
+    {
+      "device": "CP-02",
+      "fixedMs": 13500000,
+      "appointmentsUpperMs": 80280000,
+      "lossLowerMs": 268500000
+    },
+    {
+      "device": "CP-03",
+      "fixedMs": 13500000,
+      "appointmentsUpperMs": 67320000,
+      "lossLowerMs": 281460000
+    },
+    {
+      "device": "CP-04",
+      "fixedMs": 13500000,
+      "appointmentsUpperMs": 87120000,
+      "lossLowerMs": 261660000
+    },
+    {
+      "device": "CP-05",
+      "fixedMs": 13500000,
+      "appointmentsUpperMs": 40320000,
+      "lossLowerMs": 308460000
+    },
+    {
+      "device": "CP-06",
+      "fixedMs": 13500000,
+      "appointmentsUpperMs": 138240000,
+      "lossLowerMs": 210540000
+    },
+    {
+      "device": "CP-07",
+      "fixedMs": 13500000,
+      "appointmentsUpperMs": 54360000,
+      "lossLowerMs": 294420000
+    },
+    {
+      "device": "CP-08",
+      "fixedMs": 13500000,
+      "appointmentsUpperMs": 123479999,
+      "lossLowerMs": 225300001
+    },
+    {
+      "device": "CP-09",
+      "fixedMs": 13500000,
+      "appointmentsUpperMs": 113400000,
+      "lossLowerMs": 235380000
+    }
+  ],
+  "lossLowerMs": 210540000,
+  "priorRemainingAFreeUpperMs": 105480000,
+  "chargedAdditionalCardMountMs": 7200000,
+  "previouslyExcluded": 63,
+  "additionalExcluded": [
+    3,
+    17,
+    63
+  ],
+  "nowExcluded": 66,
+  "remaining": [
+    19,
+    20,
+    34,
+    36,
+    43,
+    44,
+    45,
+    46
+  ],
+  "profiles": [
+    {
+      "index": 3,
+      "profileSha256": "56fed1122cdf4ca001e65abbf9d1c6a7cbeff61390396352d06ef865ef488069",
+      "slackAfterAdditionalCardMs": [
+        -6120000,
+        19800000
+      ],
+      "excluded": true
+    },
+    {
+      "index": 17,
+      "profileSha256": "9470623582ee3b251edf2f40570047321ebb4b96d859cb5d6cfcf224307ef831",
+      "slackAfterAdditionalCardMs": [
+        35700000,
+        -3420000
+      ],
+      "excluded": true
+    },
+    {
+      "index": 19,
+      "profileSha256": "d7b23ef3a597b1aac90dfd81cbd29c01c08cbc7c9c6a50a43609b078bd4b290c",
+      "slackAfterAdditionalCardMs": [
+        98280000,
+        48780000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 20,
+      "profileSha256": "b135fa7e3e202ea90f56887465ac9375b9c9641c89babaedbd15694b37b805b4",
+      "slackAfterAdditionalCardMs": [
+        98280000,
+        96180000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 34,
+      "profileSha256": "d69e005016ddc08471f23a0c0ad872fd2759675e96f6329300b536430c53e845",
+      "slackAfterAdditionalCardMs": [
+        13380000,
+        48780000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 36,
+      "profileSha256": "bc815158377fa40da279118db721b7dd3049ededc2ea927eba8d4cbf7f4f5fcb",
+      "slackAfterAdditionalCardMs": [
+        13380000,
+        96180000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 43,
+      "profileSha256": "9b23e0bc0f94dd2e63605c12d9441ab88591009a0ef9d0558f38255c0df90d3d",
+      "slackAfterAdditionalCardMs": [
+        11340000,
+        48780000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 44,
+      "profileSha256": "f38340b10e6e3acf37f649a8cf44648e332fd88377489c63666307cc1c3fbbd5",
+      "slackAfterAdditionalCardMs": [
+        59280000,
+        55980000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 45,
+      "profileSha256": "8afbe762a3f4e7075d7c9149f5076e0b7e908d690e468c3945b395143829599b",
+      "slackAfterAdditionalCardMs": [
+        11340000,
+        96180000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 46,
+      "profileSha256": "30bb0b7dd2a035881f186fc57c1fb2750deb72d8b2ed9aaf7b582278971e70e5",
+      "slackAfterAdditionalCardMs": [
+        59280000,
+        103380000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 63,
+      "profileSha256": "ccd1b73a77981459f616f4665e8831bd7413dca7376c7964cb41e523316590bc",
+      "slackAfterAdditionalCardMs": [
+        59280000,
+        -3420000
+      ],
+      "excluded": true
+    }
+  ]
+}
