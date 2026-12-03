@@ -1,0 +1,231 @@
+{
+  "inputSha256": "d2cf8e3f453f5286824dc05de26c09cef39a86b51f4eaaa4370121b3c607df04",
+  "frozenCertificateSha256": "ba62fa5272d14669d556098f555f613491a26aafb8bc516a835da016c8856331",
+  "scope": "All 10,381 wafers, at most 63 monthly changes, CP-A R29 and R30 on the same machine",
+  "baselineFullProfilesExcluded": 66,
+  "profilesAtThreshold": 74,
+  "fullyExcludedByThisCertificate": 0,
+  "firstRecipe": "CP-R29",
+  "laterRecipe": "CP-R30",
+  "heldRecipe": "CP-R01",
+  "firstMandatoryPureMs": 595620000,
+  "upstreamCohortPureMs": 477000000,
+  "cohortRows": 13,
+  "sourceOwnerCompletionBounds": [
+    {
+      "machine": "CP-01",
+      "firstCompletionLowerMs": 759780000,
+      "cohortCompletionLowerMs": 1306620000
+    },
+    {
+      "machine": "CP-02",
+      "firstCompletionLowerMs": 718200000,
+      "cohortCompletionLowerMs": 1202400000
+    },
+    {
+      "machine": "CP-03",
+      "firstCompletionLowerMs": 696240000,
+      "cohortCompletionLowerMs": 1189440000
+    },
+    {
+      "machine": "CP-04",
+      "firstCompletionLowerMs": 686880000,
+      "cohortCompletionLowerMs": 1209240000
+    },
+    {
+      "machine": "CP-05",
+      "firstCompletionLowerMs": 649800000,
+      "cohortCompletionLowerMs": 1162440000
+    },
+    {
+      "machine": "CP-06",
+      "firstCompletionLowerMs": 707400000,
+      "cohortCompletionLowerMs": 1260360000
+    },
+    {
+      "machine": "CP-07",
+      "firstCompletionLowerMs": 641520000,
+      "cohortCompletionLowerMs": 1162080000
+    },
+    {
+      "machine": "CP-08",
+      "firstCompletionLowerMs": 638280000,
+      "cohortCompletionLowerMs": 1163520000
+    },
+    {
+      "machine": "CP-09",
+      "firstCompletionLowerMs": 667080000,
+      "cohortCompletionLowerMs": 1235520000
+    }
+  ],
+  "latestCohortMemberFinishLowerMs": 1162080000,
+  "heldRecipeEligibleChargedOperations": 48,
+  "heldRecipeEligiblePureUpperMs": 1063320000,
+  "cohortClasses": [
+    {
+      "count": 8,
+      "upstreamProcessingMs": 51000000,
+      "minimumTransitMs": 109020000,
+      "heldOperationProcessingMs": 16500000,
+      "byHeldDeviceMinimumLossMs": {
+        "CP-02": 103860000,
+        "CP-03": 143460000,
+        "CP-04": 123660000,
+        "CP-05": 170460000,
+        "CP-06": 72540000,
+        "CP-07": 156420000,
+        "CP-08": 87300000,
+        "CP-09": 64680000
+      }
+    },
+    {
+      "count": 4,
+      "upstreamProcessingMs": 15000000,
+      "minimumTransitMs": 211200000,
+      "heldOperationProcessingMs": 12000000,
+      "byHeldDeviceMinimumLossMs": {
+        "CP-02": 201540000,
+        "CP-03": 192660000,
+        "CP-04": 221340000,
+        "CP-05": 268140000,
+        "CP-06": 170220000,
+        "CP-07": 254100000,
+        "CP-08": 184980000,
+        "CP-09": 120900000
+      }
+    },
+    {
+      "count": 1,
+      "upstreamProcessingMs": 9000000,
+      "minimumTransitMs": 201600000,
+      "heldOperationProcessingMs": 7200000,
+      "byHeldDeviceMinimumLossMs": {
+        "CP-02": 187140000,
+        "CP-03": 187860000,
+        "CP-04": 206940000,
+        "CP-05": 253740000,
+        "CP-06": 155820000,
+        "CP-07": 239700000,
+        "CP-08": 170580000,
+        "CP-09": 106500000
+      }
+    }
+  ],
+  "byHeldDeviceMinimumLossMs": {
+    "CP-02": 103860000,
+    "CP-03": 143460000,
+    "CP-04": 123660000,
+    "CP-05": 170460000,
+    "CP-06": 72540000,
+    "CP-07": 156420000,
+    "CP-08": 87300000,
+    "CP-09": 64680000
+  },
+  "minimumConditionalCapacityLossMs": 64680000,
+  "profiles": [
+    {
+      "profileIndex": 19,
+      "profileSha256": "d7b23ef3a597b1aac90dfd81cbd29c01c08cbc7c9c6a50a43609b078bd4b290c",
+      "regionalResidualMs": [
+        98040000,
+        48300000
+      ],
+      "conditionalResidualMs": [
+        33360000,
+        -16380000
+      ],
+      "coLocationExcluded": true
+    },
+    {
+      "profileIndex": 20,
+      "profileSha256": "b135fa7e3e202ea90f56887465ac9375b9c9641c89babaedbd15694b37b805b4",
+      "regionalResidualMs": [
+        98040000,
+        95700000
+      ],
+      "conditionalResidualMs": [
+        33360000,
+        31020000
+      ],
+      "coLocationExcluded": false
+    },
+    {
+      "profileIndex": 34,
+      "profileSha256": "d69e005016ddc08471f23a0c0ad872fd2759675e96f6329300b536430c53e845",
+      "regionalResidualMs": [
+        13140000,
+        48300000
+      ],
+      "conditionalResidualMs": [
+        -51540000,
+        -16380000
+      ],
+      "coLocationExcluded": true
+    },
+    {
+      "profileIndex": 36,
+      "profileSha256": "bc815158377fa40da279118db721b7dd3049ededc2ea927eba8d4cbf7f4f5fcb",
+      "regionalResidualMs": [
+        13140000,
+        95700000
+      ],
+      "conditionalResidualMs": [
+        -51540000,
+        31020000
+      ],
+      "coLocationExcluded": true
+    },
+    {
+      "profileIndex": 43,
+      "profileSha256": "9b23e0bc0f94dd2e63605c12d9441ab88591009a0ef9d0558f38255c0df90d3d",
+      "regionalResidualMs": [
+        11100000,
+        48300000
+      ],
+      "conditionalResidualMs": [
+        -53580000,
+        -16380000
+      ],
+      "coLocationExcluded": true
+    },
+    {
+      "profileIndex": 44,
+      "profileSha256": "f38340b10e6e3acf37f649a8cf44648e332fd88377489c63666307cc1c3fbbd5",
+      "regionalResidualMs": [
+        59040000,
+        55500000
+      ],
+      "conditionalResidualMs": [
+        -5640000,
+        -9180000
+      ],
+      "coLocationExcluded": true
+    },
+    {
+      "profileIndex": 45,
+      "profileSha256": "8afbe762a3f4e7075d7c9149f5076e0b7e908d690e468c3945b395143829599b",
+      "regionalResidualMs": [
+        11100000,
+        95700000
+      ],
+      "conditionalResidualMs": [
+        -53580000,
+        31020000
+      ],
+      "coLocationExcluded": true
+    },
+    {
+      "profileIndex": 46,
+      "profileSha256": "30bb0b7dd2a035881f186fc57c1fb2750deb72d8b2ed9aaf7b582278971e70e5",
+      "regionalResidualMs": [
+        59040000,
+        102900000
+      ],
+      "conditionalResidualMs": [
+        -5640000,
+        38220000
+      ],
+      "coLocationExcluded": true
+    }
+  ]
+}
