@@ -261,9 +261,17 @@ def solve_device_cover_cuts(groups_by_device, record, *, wall_seconds, workers=1
 def build_device_group_cover(data, certificate, profile_sha, machine_type, flexible_recipe, late_wave=None,
                              ordered_cards=False):
     """Replay a certificate and generate a complete physical grouping relaxation for one profile."""
+    from exact_profile_anchor_certificate import replay_profile_capacity_evidence
+
+    replayed = replay_profile_capacity_evidence(data, certificate)
+    return _groups_from_replayed_profile(data, replayed, profile_sha, machine_type, flexible_recipe,
+                                         late_wave=late_wave, ordered_cards=ordered_cards)
+
+
+def _groups_from_replayed_profile(data, evidence, profile_sha, machine_type, flexible_recipe, *, late_wave, ordered_cards):
     from exact_changeover_bound import _indices, _machines
     from exact_grid_device_capacity import grid_device_capacity_certificate
-    from exact_profile_anchor_certificate import OPEN, replay_profile_capacity_evidence
+    from exact_profile_anchor_certificate import OPEN
     from exact_profile_calendar_pruning import _available_owner_work, _relative_calendars, _required_operations
     from exact_profile_prefix_idle import _anchor_states
     from exact_profile_route_prefix import _source_routes, profile_route_earliest
@@ -271,7 +279,6 @@ def build_device_group_cover(data, certificate, profile_sha, machine_type, flexi
     from input_rules import resolve_wip
     from platforms import normalize_platforms
 
-    evidence = replay_profile_capacity_evidence(data, certificate)
     profile = next((row for row in evidence['profiles'] if row['profileSha256'] == profile_sha), None)
     if not profile or profile['outcome'] != OPEN or 'operationMachineDomains' not in profile:
         raise ValueError('The selected profile requires open source-replayed physical domains')
