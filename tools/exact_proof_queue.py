@@ -209,6 +209,8 @@ def classify(result, path, settings):
         return None
     if result.get('monthlyTypeCalendarPropagation', False) != settings.get('monthlyTypeCalendarPropagation', False):
         return None
+    if result.get('monthlyTypeOwnerSeparation') != settings.get('monthlyTypeOwnerSeparation'):
+        return None
     if result.get('profileOwnerHints', False) != bool(settings.get('profile-owner-hints')):
         return None
     challenge = result.get('strictImprovement')
@@ -267,6 +269,8 @@ def _proof_command(settings, predicates, result_path, events, wall_seconds):
             command.append('--monthly-type-grid-prefix')
         if settings.get('monthlyTypeCalendarPropagation'):
             command.append('--monthly-type-calendar-propagation')
+        if settings.get('monthlyTypeOwnerSeparation'):
+            command.extend(('--monthly-type-owner-separation', *settings['monthlyTypeOwnerSeparation']))
         if settings.get('compactCards'):
             command.append('--compact-cards')
     if settings.get('lotSymmetry'):
@@ -367,6 +371,7 @@ def main():
     creation.add_argument('--monthly-type-prefix-idle', nargs=2, metavar=('TYPE', 'RECIPE'))
     creation.add_argument('--monthly-type-grid-prefix', action='store_true')
     creation.add_argument('--monthly-type-calendar-propagation', action='store_true')
+    creation.add_argument('--monthly-type-owner-separation', nargs=4, metavar=('TYPE', 'FIRST', 'SECOND', 'CARRIED'))
     creation.add_argument('--profile-owner-hints', type=Path)
     creation.add_argument('--time-quantum-us', type=int, required=True)
     creation.add_argument('--capacity-cuts', choices=('none', 'processing', 'setup'), default='none')
@@ -402,8 +407,9 @@ def main():
             parser.error('a monthly changeover cap requires a complete all-monthly model and no incumbent objective')
         if args.monthly_type_region and (args.monthly_changeover_cap is None or len(args.monthly_type_region) != 2):
             parser.error('exactly two type regions can strengthen a monthly changeover cap')
+        calendar_propagation = bool(args.monthly_type_calendar_propagation or args.monthly_type_owner_separation)
         typed_capacity = bool(args.monthly_type_card_capacity or args.monthly_type_prefix_idle
-                              or args.monthly_type_grid_prefix or args.monthly_type_calendar_propagation)
+                              or args.monthly_type_grid_prefix or calendar_propagation)
         if typed_capacity and not args.monthly_type_region:
             parser.error('typed card capacity requires the full joint type-cover options')
         if args.profile_owner_hints and not args.monthly_type_region:
@@ -434,7 +440,8 @@ def main():
                         monthlyTypeCardCapacity=typed_capacity,
                         monthlyTypePrefixIdle=args.monthly_type_prefix_idle,
                         monthlyTypeGridPrefix=args.monthly_type_grid_prefix,
-                        monthlyTypeCalendarPropagation=args.monthly_type_calendar_propagation,
+                        monthlyTypeCalendarPropagation=calendar_propagation,
+                        monthlyTypeOwnerSeparation=args.monthly_type_owner_separation,
                         modelDomain=args.model_domain, prefixMonthlyWindows=args.prefix_monthly_windows,
                         prefixCompletionSeconds=args.prefix_completion_seconds,
                         capacityCuts=args.capacity_cuts, cpEncoding=args.cp_encoding,

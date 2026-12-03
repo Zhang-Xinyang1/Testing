@@ -12,7 +12,7 @@ from platforms import normalize_platforms
 from scheduler import gap, groups, input_fingerprint, make_json_safe, render_decoded_schedule
 
 
-def _move_deferred_batches(plan, lots, deferred):
+def _move_deferred_batches(plan, lots, deferred, placed=()):
     outgoing = defaultdict(list)
     for key, index in deferred.items():
         for task in lots[key]['routeTasks']:
@@ -38,18 +38,21 @@ def _move_deferred_batches(plan, lots, deferred):
             retained.append(original)
             by_chamber[original['chamber']].append(original)
             old_clocks[original['id']] = tuple(original[key] for key in ('start', 'processStart', 'release', 'end'))
-        if not move:
-            continue
-        counter += 1
-        key = f'B-{counter:06d}'
-        tail = [lots[key] for key, _ in move]
-        batch = dict(original, id=key, lots=tail, wafers=sum(lot['wafer'] for lot in tail),
-                     platform=tail[0]['platform'], week=tail[0]['week'])
-        retained.append(batch)
-        by_chamber[original['chamber']].append(batch)
-        new_bakes.add(key)
-        for _, task in move:
-            task.update(batchId=key, chamber=batch['chamber'])
+        groups = defaultdict(list)
+        for lot, task in move:
+            operation = lot, task['opIndex']
+            groups[operation if operation in placed else None].append((lot, task))
+        for moves in groups.values():
+            counter += 1
+            key = f'B-{counter:06d}'
+            tail = [lots[lot] for lot, _ in moves]
+            batch = dict(original, id=key, lots=tail, wafers=sum(lot['wafer'] for lot in tail),
+                         platform=tail[0]['platform'], week=tail[0]['week'])
+            retained.append(batch)
+            by_chamber[original['chamber']].append(batch)
+            new_bakes.add(key)
+            for _, task in moves:
+                task.update(batchId=key, chamber=batch['chamber'])
     plan['batches'] = retained
     for chamber in plan['chambers']:
         chamber['batches'] = sorted(by_chamber[chamber['id']],
@@ -61,6 +64,47 @@ def _move_deferred_batches(plan, lots, deferred):
         if bake_tasks:
             lot.update(batchId=bake_tasks[-1]['batchId'], bakeChamber=bake_tasks[-1]['chamber'])
     return old_clocks, new_bakes
+
+
+def _place_bakes(plan, lots, placed, clocks, late_bakes):
+    chambers = {chamber['id']: chamber for chamber in plan['chambers']}
+    batches = {batch['id']: batch for batch in plan['batches']}
+    clock_fields = ('start', 'processStart', 'processEnd', 'release', 'end')
+    for (lot, index), position in placed.items():
+        task = lots[lot]['routeTasks'][index]
+        current_id = task['batchId']
+        batch = batches[current_id]
+        chamber = chambers.get(position['chamber'])
+        time = position['start']
+        if type(time) not in (float, int) or not isfinite(time) or not chamber or not chamber['available']:
+            raise ValueError('A BAKE position requires an available chamber and a finite start')
+        late_bakes.remove(current_id)
+        if 'batch' in position:
+            receiver = batches.get(position['batch'])
+            if (not receiver or receiver['id'] not in clocks or receiver['recipe'] != batch['recipe']
+                    or receiver['chamber'] != chamber['id'] or receiver['start'] != time
+                    or len(receiver['lots']) >= 4
+                    or any(member['key'] == lot for member in receiver['lots'])):
+                raise ValueError('A receiving batch must retain its recipe, chamber and start')
+            receiver['lots'].extend(batch['lots'])
+            receiver['wafers'] += batch['wafers']
+            del batches[current_id]
+            task.update(batchId=receiver['id'], chamber=chamber['id'])
+        else:
+            shift = time - batch['start']
+            for field in clock_fields:
+                batch[field] += shift
+            batch.update(chamber=chamber['id'], eqp=chamber['eqp'])
+            task['chamber'] = chamber['id']
+            clocks[current_id] = tuple(batch[field] for field in ('start', 'processStart', 'release', 'end'))
+    plan['batches'] = list(batches.values())
+    for chamber in chambers.values():
+        chamber['batches'] = sorted((b for b in batches.values() if b['chamber'] == chamber['id']),
+                                    key=lambda batch: (batch['id'] in late_bakes, batch['start'], batch['id']))
+    for lot in {key for key, _ in placed}:
+        tasks = [task for task in lots[lot]['routeTasks'] if task['step'] == 'BAKE']
+        lots[lot].update(bakeTasks=[task['batchId'] for task in tasks], batchId=tasks[-1]['batchId'],
+                         bakeChamber=tasks[-1]['chamber'])
 
 
 def _move_cp(plan, cp, lots, inserted, deferred, locked_machines):
@@ -89,12 +133,15 @@ def _move_cp(plan, cp, lots, inserted, deferred, locked_machines):
     return deferred_cp
 
 
-def replay_late_positions(data, source, inserted, deferred, *, options=None):
+def replay_late_positions(data, source, inserted, deferred, *, options=None, bake_positions=None,
+                          allow_monthly_donors=False):
     """Keep protected CP processing clocks, original batch clocks and appointments.
 
     The inserted positions name the machine, card and pure-processing end of
-    a CP operation. The late donors' suffixes use existing resource sequences
-    after the month boundary. The caller independently audits any result.
+    a CP operation. BAKE positions name a chamber and start, optionally joining
+    an existing batch. Deferred suffixes are completed after the month. Existing
+    monthly Lots stay protected unless individually named as deferred donors and
+    explicitly enabled. The caller independently audits the complete result.
     """
     normalized = normalize_platforms(data)
     normalized['wip'] = resolve_wip(normalized)
@@ -108,21 +155,36 @@ def replay_late_positions(data, source, inserted, deferred, *, options=None):
     if wip['unsupported']:
         raise ValueError('The source has unsupported fixed WIP')
     cp, lots = _link_schedule(plan)
-    entering = {lot for lot, _ in inserted}
+    bake_positions = bake_positions or {}
+    entering = {lot for lot, _ in inserted.keys() | bake_positions.keys()}
     affected = entering | deferred.keys()
-    if (not inserted or not deferred or entering & deferred.keys()
-            or affected - lots.keys() or any(lots[key]['complete'] < plan['monthEnd'] for key in affected)):
-        raise ValueError('Only independent already-late Lots may supply or receive these positions')
+    if (not entering or not deferred or entering & deferred.keys() or affected - lots.keys()
+            or any(lots[key]['complete'] < plan['monthEnd'] for key in entering)
+            or (not allow_monthly_donors and any(lots[key]['complete'] < plan['monthEnd'] for key in deferred))):
+        raise ValueError('The positions require distinct late targets and eligible deferred donors')
     if any(type(index) is not int or not 0 <= index < len(lots[key]['routeTasks']) for key, index in deferred.items()):
         raise ValueError('Every deferred suffix must start at an original route operation')
-    required_monthly = entering | {lot['key'] for lot in lots.values()
-                                   if plan['start'] <= lot['complete'] < plan['monthEnd']}
+    required_monthly = entering | ({lot['key'] for lot in lots.values()
+                                    if plan['start'] <= lot['complete'] < plan['monthEnd']} - deferred.keys())
     borrow_pins = _borrow_cp_times(plan, cp)
     if any(key in inserted or (key[0] in deferred and key[1] >= deferred[key[0]]) for key in borrow_pins):
         raise ValueError('A borrowing witness cannot be moved')
     locked_machines = {plan['machines'][index]['id'] for index in locked}
     deferred_cp = _move_cp(plan, cp, lots, inserted, deferred, locked_machines)
-    clocks, late_bakes = _move_deferred_batches(plan, lots, deferred)
+    moving_bakes = dict(deferred)
+    for lot, index in bake_positions:
+        if (type(index) is not int or not 0 <= index < len(lots[lot]['routeTasks'])
+                or lots[lot]['routeTasks'][index]['step'] != 'BAKE'):
+            raise ValueError('A placed BAKE must name an original BAKE operation')
+        moving_bakes[lot] = min(moving_bakes.get(lot, index), index)
+    for lot in entering & moving_bakes.keys():
+        suffix = {(lot, task['opIndex']) for task in lots[lot]['routeTasks']
+                  if task['step'] == 'BAKE' and task['opIndex'] >= moving_bakes[lot]}
+        if suffix - bake_positions.keys():
+            raise ValueError('BAKE positions must describe the entire repositioned furnace suffix')
+    clocks, late_bakes = _move_deferred_batches(plan, lots, moving_bakes, placed=bake_positions)
+    if bake_positions:
+        _place_bakes(plan, lots, bake_positions, clocks, late_bakes)
     fixed_cp = {key: (task['start'], task['end']) for key, task in cp.items() if key not in deferred_cp}
     graph = ScheduleGraph(plan, gap, locked, anchors, fixed_cp_times=fixed_cp)
     recipe_cards = {row['recipe']: set(row['cards']) for row in normalized['recipes']}

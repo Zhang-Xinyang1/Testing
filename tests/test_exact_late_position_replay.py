@@ -7,7 +7,7 @@ from test_exact_scheduler import START, data_for, ortools
 
 if ortools is not None:
     from diagnostics import inspect_run
-    from exact_late_position_replay import _move_cp, _move_deferred_batches, replay_late_positions
+    from exact_late_position_replay import _move_cp, _move_deferred_batches, _place_bakes, replay_late_positions
     from scheduler import HOUR, MIN, run
 
 
@@ -79,6 +79,30 @@ class LatePositionReplayTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exists|exist'):
             _move_cp(plan, cp, lots, {('T', 0): dict(machine='M2', card='C1', end=50)}, {}, {'M2'})
         self.assertEqual(task['machine'], 'M1')
+
+    def test_placed_member_can_join_retained_batch_without_retiming_it(self):
+        def member(key, batch):
+            return dict(key=key, wafer=5, platform='A', week='W1',
+                        routeTasks=[dict(step='BAKE', opIndex=0, batchId=batch, chamber='C1')])
+
+        def batch(key, start, members):
+            return dict(id=key, chamber='C1', eqp='O', recipe='R', start=start, processStart=start+2,
+                        processEnd=start+8, release=start+8, end=start+10,
+                        lots=members, wafers=5*len(members))
+
+        target, donor, keep = member('T', 'B-2'), member('D', 'B-2'), member('K', 'B-1')
+        source = [batch('B-1', 0, [keep]), batch('B-2', 20, [target, donor])]
+        plan = dict(batches=source, chambers=[dict(id='C1', available=True, eqp='O', batches=source)])
+        lots = {row['key']: row for row in (target, donor, keep)}
+        positions = {('T', 0): dict(chamber='C1', start=0, batch='B-1')}
+        clocks, late = _move_deferred_batches(plan, lots, {'T': 0, 'D': 0}, placed=positions)
+        self.assertEqual(len(late), 2)
+        _place_bakes(plan, lots, positions, clocks, late)
+        received, deferred = plan['chambers'][0]['batches']
+        self.assertEqual(tuple(received[key] for key in ('start', 'processStart', 'release', 'end')), (0, 2, 8, 10))
+        self.assertEqual([member['key'] for member in received['lots']], ['K', 'T'])
+        self.assertEqual((received['wafers'], target['batchId']), (10, 'B-1'))
+        self.assertEqual(([member['key'] for member in deferred['lots']], late), (['D'], {deferred['id']}))
 
 
 if __name__ == '__main__':

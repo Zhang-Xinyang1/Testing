@@ -80,7 +80,7 @@ def _joint_subset(cover, rows, **details):
 
 
 def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle_anchor=None, grid_prefix=False,
-                              calendar_propagation=False):
+                              calendar_propagation=False, owner_separation=None):
     """Filter the branch using a replay of a stronger original-capacity test."""
     if (not branch_cover.get('hasRelaxedCover') or complete_cover.get('jointStatus') != 'COMPLETE'
             or complete_cover.get('pureTypeIntroductionsLowerBound') != complete_cover['through']):
@@ -93,7 +93,8 @@ def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle
     if calendar_propagation:
         from exact_profile_calendar_pruning import joint_profile_calendar_certificate
 
-        certificate = joint_profile_calendar_certificate(data, **parameters, include_domains=True, cohort_losses=True)
+        certificate = joint_profile_calendar_certificate(data, **parameters, include_domains=True, cohort_losses=True,
+                                                          owner_separation=owner_separation)
     else:
         certificate = joint_profile_anchor_certificate(data, **parameters, typed_card_cover=True, grid_prefix=grid_prefix)
     profiles = {tuple(require_joint_profile(complete_cover, row['fixedJointProfile'])): row
@@ -107,7 +108,12 @@ def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle
         for row in allowed:
             for lot, operation, machines in profiles[tuple(row)]['operationMachineDomains']:
                 machine_domains[lot, operation].update(machines)
-    subset = _joint_subset(branch_cover, allowed, calendarMachineDomains=dict(machine_domains))
+    separated = ()
+    if owner_separation and allowed and all(profiles[tuple(row)]['iterations'][-1].get('ownerSeparation')
+                                           for row in allowed):
+        separated = (tuple(owner_separation[:3]),)
+    subset = _joint_subset(branch_cover, allowed, calendarMachineDomains=dict(machine_domains),
+                           separatedOwners=separated)
     return subset, {
         'status': 'verified', 'certificateSha256': certificate['certificateSha256'],
         'globallyExcludedProfiles': certificate['excludedProfileCount'],
@@ -116,11 +122,12 @@ def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle
         'lastMonthlyFinishMs': certificate.get('lastMonthlyFinishMs',
                                                 certificate.get('gridPrefixCapacity', {}).get('lastMonthlyFinishMs')),
         'calendarDomainRows': len(machine_domains),
+        'separatedOwners': [list(rule) for rule in separated],
     }
 
 
 def add_monthly_type_profiles(model, cp, operations, machines, type_order, supported,
-                              installed=None, introduction_cap=None, joint=None, owner_hints=()):
+                              installed=None, introduction_cap=None, joint=None, owner_hints=(), separated_owners=()):
     """Restrict the set of production types, independent of machine order."""
     type_index = {kind: index for index, kind in enumerate(type_order)}
     machine_types = {cp.machine_indices[machine['id']]: type_index[machine['type']]
@@ -202,6 +209,12 @@ def add_monthly_type_profiles(model, cp, operations, machines, type_order, suppo
             model.add_allowed_assignments([footprints[recipe] for recipe in order], rows)
         elif not rows:
             model.add(False)
+    for kind, first, second in separated_owners:
+        index = type_index[kind]
+        if (first, index) in new_owners and (second, index) in new_owners:
+            model.add(new_owners[first, index] != new_owners[second, index])
+        else:
+            raise ValueError('The separation certificate requires both active recipe owners on every remaining row')
     hinted = set()
     for item in owner_hints:
         if not isinstance(item, dict) or set(item) != {'recipe', 'machineType', 'machine'}:

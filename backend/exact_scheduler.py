@@ -878,7 +878,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 lazy_physical_arcs=False, fixed_template_operations=(), template_suffix_start_floor=None,
                 monthly_changeover_cap=None, monthly_type_regions=(), monthly_type_card_capacity=False,
                 monthly_type_prefix_idle=None, monthly_type_grid_prefix=False, monthly_type_calendar_propagation=False,
-                profile_owner_hints=None, cp_reorder_machines=()):
+                monthly_type_owner_separation=None, profile_owner_hints=None, cp_reorder_machines=()):
     """Build, solve and render. The caller supplies any incumbent without decoding it here."""
     started = monotonic()
     deadline = started + wall_seconds - min(2, wall_seconds * 0.02)
@@ -902,6 +902,10 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         if len(monthly_type_prefix_idle) != 2:
             raise ValueError('初态空闲容量筛选需要指定机型和配方')
         monthly_type_card_capacity = True
+    if monthly_type_owner_separation is not None:
+        if len(monthly_type_owner_separation) != 4:
+            raise ValueError('分机容量筛选需要指定机型及三个配方')
+        monthly_type_calendar_propagation = True
     monthly_type_card_capacity = monthly_type_card_capacity or monthly_type_grid_prefix or monthly_type_calendar_propagation
     if monthly_type_regions and (not capped_goal or len(monthly_type_regions) != 2):
         raise ValueError('配方机型容量筛选需要完整全月换线门槛及两个区域')
@@ -1131,7 +1135,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
             cover, card_capacity = prune_typed_card_profiles(data, complete_cover, cover,
                                                             prefix_idle_anchor=monthly_type_prefix_idle,
                                                             grid_prefix=monthly_type_grid_prefix,
-                                                            calendar_propagation=monthly_type_calendar_propagation)
+                                                            calendar_propagation=monthly_type_calendar_propagation,
+                                                            owner_separation=monthly_type_owner_separation)
         owner_hints = ()
         if profile_owner_hints is not None:
             from exact_joint_profile_identity import require_joint_profile
@@ -1190,7 +1195,8 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
         type_cover.update(add_monthly_type_profiles(model, cp, cp_ops, ctx['machines'], cover['typeOrder'],
                                                    cover['supportedTypeMasks'], installed=installed,
                                                    introduction_cap=monthly_changeover_cap if installed is not None else None,
-                                                   joint=joint, owner_hints=owner_hints))
+                                                   joint=joint, owner_hints=owner_hints,
+                                                   separated_owners=cover.get('separatedOwners', ())))
     add_partition_constraints(model, partition_choices, routes, monthly, cp, grid)
     capacity_cuts = None
     if all_monthly and mode == 'full' and capacity_cut_mode != 'none':
@@ -1393,6 +1399,7 @@ def solve_exact(data, options=None, *, wall_seconds, workers=1, hint=None, mode=
                 monthlyTypePrefixIdle=list(monthly_type_prefix_idle) if monthly_type_prefix_idle is not None else None,
                 monthlyTypeGridPrefix=monthly_type_grid_prefix,
                 monthlyTypeCalendarPropagation=monthly_type_calendar_propagation,
+                monthlyTypeOwnerSeparation=list(monthly_type_owner_separation) if monthly_type_owner_separation else None,
                 profileOwnerHints=profile_owner_hints is not None,
                 monthlyTypeCover=type_cover,
                 proofPartition=list(partition),

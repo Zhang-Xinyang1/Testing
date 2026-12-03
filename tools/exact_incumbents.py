@@ -118,6 +118,13 @@ def run_candidates(roots, name):
                 "inputSha256": metric["reference"]["inputSha256"],
             }
             schedule = temperature / "schedule.json.gz"
+            if schedule.is_file() and metric.get("independentlyReplayed") is True and metric.get("nativeSolve") is False:
+                yield schedule, source | {
+                    "kind": "verified-replay",
+                    "expectedSha256": metric["scheduleSha256"],
+                    "claimedScore": metric["audit"]["score"],
+                    "optimalInEntireModel": False,
+                }
             if schedule.is_file() and metric.get("solverReturnedFeasible"):
                 solver = metric.get("solver", {})
                 yield schedule, source | {
