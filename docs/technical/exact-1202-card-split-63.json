@@ -1,0 +1,240 @@
+{
+  "scope": "allcp full monthly delivery; at most 63 counted changeovers",
+  "inputSha256": "d2cf8e3f453f5286824dc05de26c09cef39a86b51f4eaaa4370121b3c607df04",
+  "jointTableSha256": "8eb4b380428e2f1042a4425ba53aa9ec0f3d848bc390e0dd94a5f3fbaee87a2d",
+  "sourceOnlyR05Operations": 20,
+  "mountDurationMs": 7200000,
+  "requiredAOnlyR05Ms": 907740000,
+  "earliestAOnlyR07WithOneOwnerMs": 1045080000,
+  "previousAOnlyR07ProcessingMs": 755520000,
+  "conditionalMachinePrefix": {
+    "cutoffMs": 1045080000,
+    "fixedOccupiedMs": 14400000,
+    "maximumMovableOccupiedMs": 135360000,
+    "availableLowerMs": 895320000,
+    "pureProcessingUpperMs": 755520000,
+    "idleLowerMs": 139800000
+  },
+  "originalAFreeMaximumMs": 127080000,
+  "allOpenProfilesRequireTwoDistinctOwners": true,
+  "previousExcluded": 56,
+  "additionalExcluded": 7,
+  "excluded": 63,
+  "remaining": [
+    3,
+    17,
+    19,
+    20,
+    34,
+    36,
+    43,
+    44,
+    45,
+    46,
+    63
+  ],
+  "residualRegionOrder": [
+    "CP-A",
+    "CP-A,CP-C"
+  ],
+  "profiles": [
+    {
+      "index": 3,
+      "profileSha256": "56fed1122cdf4ca001e65abbf9d1c6a7cbeff61390396352d06ef865ef488069",
+      "originalAFreeMs": 22680000,
+      "sameOwnerLossExceedsAMs": 117120000,
+      "residualAfterSplitMs": [
+        1080000,
+        27000000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 14,
+      "profileSha256": "b2ee65bc517ff499d7c13a9f1c7ea13e47b88f640c851ed791c2004e4361adb4",
+      "originalAFreeMs": 18600000,
+      "sameOwnerLossExceedsAMs": 121200000,
+      "residualAfterSplitMs": [
+        -3000000,
+        -3420000
+      ],
+      "excluded": true
+    },
+    {
+      "index": 17,
+      "profileSha256": "9470623582ee3b251edf2f40570047321ebb4b96d859cb5d6cfcf224307ef831",
+      "originalAFreeMs": 64500000,
+      "sameOwnerLossExceedsAMs": 75300000,
+      "residualAfterSplitMs": [
+        42900000,
+        3780000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 19,
+      "profileSha256": "d7b23ef3a597b1aac90dfd81cbd29c01c08cbc7c9c6a50a43609b078bd4b290c",
+      "originalAFreeMs": 127080000,
+      "sameOwnerLossExceedsAMs": 12720000,
+      "residualAfterSplitMs": [
+        105480000,
+        55980000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 20,
+      "profileSha256": "b135fa7e3e202ea90f56887465ac9375b9c9641c89babaedbd15694b37b805b4",
+      "originalAFreeMs": 127080000,
+      "sameOwnerLossExceedsAMs": 12720000,
+      "residualAfterSplitMs": [
+        105480000,
+        103380000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 25,
+      "profileSha256": "3e4b4997b123dfe719c09edff04f2298faef8d18ba6aea444ba0a6dc6ea3a556",
+      "originalAFreeMs": 15780000,
+      "sameOwnerLossExceedsAMs": 124020000,
+      "residualAfterSplitMs": [
+        -5820000,
+        63180000
+      ],
+      "excluded": true
+    },
+    {
+      "index": 26,
+      "profileSha256": "dd4702827d9a3a9990c0895c122bc796a5cf40840bab9c2d20df9b71c263f693",
+      "originalAFreeMs": 15780000,
+      "sameOwnerLossExceedsAMs": 124020000,
+      "residualAfterSplitMs": [
+        -5820000,
+        110580000
+      ],
+      "excluded": true
+    },
+    {
+      "index": 34,
+      "profileSha256": "d69e005016ddc08471f23a0c0ad872fd2759675e96f6329300b536430c53e845",
+      "originalAFreeMs": 42180000,
+      "sameOwnerLossExceedsAMs": 97620000,
+      "residualAfterSplitMs": [
+        20580000,
+        55980000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 36,
+      "profileSha256": "bc815158377fa40da279118db721b7dd3049ededc2ea927eba8d4cbf7f4f5fcb",
+      "originalAFreeMs": 42180000,
+      "sameOwnerLossExceedsAMs": 97620000,
+      "residualAfterSplitMs": [
+        20580000,
+        103380000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 43,
+      "profileSha256": "9b23e0bc0f94dd2e63605c12d9441ab88591009a0ef9d0558f38255c0df90d3d",
+      "originalAFreeMs": 40140000,
+      "sameOwnerLossExceedsAMs": 99660000,
+      "residualAfterSplitMs": [
+        18540000,
+        55980000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 44,
+      "profileSha256": "f38340b10e6e3acf37f649a8cf44648e332fd88377489c63666307cc1c3fbbd5",
+      "originalAFreeMs": 88080000,
+      "sameOwnerLossExceedsAMs": 51720000,
+      "residualAfterSplitMs": [
+        66480000,
+        63180000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 45,
+      "profileSha256": "8afbe762a3f4e7075d7c9149f5076e0b7e908d690e468c3945b395143829599b",
+      "originalAFreeMs": 40140000,
+      "sameOwnerLossExceedsAMs": 99660000,
+      "residualAfterSplitMs": [
+        18540000,
+        103380000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 46,
+      "profileSha256": "30bb0b7dd2a035881f186fc57c1fb2750deb72d8b2ed9aaf7b582278971e70e5",
+      "originalAFreeMs": 88080000,
+      "sameOwnerLossExceedsAMs": 51720000,
+      "residualAfterSplitMs": [
+        66480000,
+        110580000
+      ],
+      "excluded": false
+    },
+    {
+      "index": 53,
+      "profileSha256": "84a093d28711c1bf68ca23de9ac14d52f0381907e965aa69c160e17f2ea6aa3c",
+      "originalAFreeMs": 127080000,
+      "sameOwnerLossExceedsAMs": 12720000,
+      "residualAfterSplitMs": [
+        105480000,
+        -3420000
+      ],
+      "excluded": true
+    },
+    {
+      "index": 56,
+      "profileSha256": "9f65db70c1ad359a49edb428fbc4cde074760fb297d52574e64c3a218bab506a",
+      "originalAFreeMs": 15780000,
+      "sameOwnerLossExceedsAMs": 124020000,
+      "residualAfterSplitMs": [
+        -5820000,
+        3780000
+      ],
+      "excluded": true
+    },
+    {
+      "index": 59,
+      "profileSha256": "2d5522d03e6dc0e5d78666820d54108c07e62bbb104708b38d925295b9ca19a0",
+      "originalAFreeMs": 42180000,
+      "sameOwnerLossExceedsAMs": 97620000,
+      "residualAfterSplitMs": [
+        20580000,
+        -3420000
+      ],
+      "excluded": true
+    },
+    {
+      "index": 62,
+      "profileSha256": "0d92cf3ed581e7d249e200c2b255c7420221118ff292efbafccdc4306788b08b",
+      "originalAFreeMs": 40140000,
+      "sameOwnerLossExceedsAMs": 99660000,
+      "residualAfterSplitMs": [
+        18540000,
+        -3420000
+      ],
+      "excluded": true
+    },
+    {
+      "index": 63,
+      "profileSha256": "ccd1b73a77981459f616f4665e8831bd7413dca7376c7964cb41e523316590bc",
+      "originalAFreeMs": 88080000,
+      "sameOwnerLossExceedsAMs": 51720000,
+      "residualAfterSplitMs": [
+        66480000,
+        3780000
+      ],
+      "excluded": false
+    }
+  ]
+}
