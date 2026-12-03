@@ -21,6 +21,8 @@ def main():
     parser.add_argument('--grid-prefix', action='store_true', help='cut at the last strictly monthly source-clock tick')
     parser.add_argument('--calendar-propagation', action='store_true',
                         help='propagate whole-operation capacity, appointment windows and carried idle to a fixed point')
+    parser.add_argument('--cohort-losses', action='store_true',
+                        help='apply regional-only capacity deductions for carried cohorts')
     parser.add_argument('--include-domains', action='store_true', help='include the surviving per-operation machine domains')
     parser.add_argument('--replay', type=Path)
     parser.add_argument('--out', type=Path, help='private full evidence outside the repository')
@@ -32,10 +34,10 @@ def main():
     if args.replay is None and (args.out is None or len(args.region or ()) != 2 or args.threshold is None):
         parser.error('Generating evidence requires --out, --threshold and two --region flags')
     if args.replay and (args.region or args.threshold is not None or args.typed_card_cover or args.prefix_idle_anchor
-                        or args.grid_prefix or args.calendar_propagation or args.include_domains):
+                        or args.grid_prefix or args.calendar_propagation or args.include_domains or args.cohort_losses):
         parser.error('Replay uses the recorded regions, threshold and card coverage settings')
-    if args.include_domains and not args.calendar_propagation:
-        parser.error('Machine domains require calendar propagation')
+    if (args.include_domains or args.cohort_losses) and not args.calendar_propagation:
+        parser.error('Machine domains and cohort deductions require calendar propagation')
 
     payload = read_json(args.input)
     data = payload.get('input', payload)
@@ -51,7 +53,7 @@ def main():
         evidence = joint_profile_calendar_certificate(data, threshold=args.threshold,
                                                       regions=[area.split(',') for area in args.region],
                                                       prefix_idle_anchor=args.prefix_idle_anchor,
-                                                      include_domains=args.include_domains)
+                                                      include_domains=args.include_domains, cohort_losses=args.cohort_losses)
     else:
         evidence = joint_profile_anchor_certificate(data, threshold=args.threshold,
                                                     regions=[area.split(',') for area in args.region],

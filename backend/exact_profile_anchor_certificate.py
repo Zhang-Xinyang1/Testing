@@ -124,6 +124,9 @@ def _grid_prefix_areas(data, areas):
 def joint_profile_anchor_certificate(data, *, threshold, regions, typed_card_cover=False, prefix_idle_anchor=None,
                                      grid_prefix=False):
     """Recompute every source-derived row and exclude only strict capacity excesses."""
+    if any(not row.get('cards') or any(not isinstance(card, str) or not card.strip() for card in row['cards'])
+           for row in data.get('recipes', ())):
+        raise ValueError('Profile capacity requires named production needle-card choices')
     prepared = _prepare(data, threshold, regions, False, use_joint_profiles=True, use_anchor_idle=True)
     source = _joint_selectors(prepared)
     names = prepared.record['typeOrder']

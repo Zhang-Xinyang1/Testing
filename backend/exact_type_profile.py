@@ -93,7 +93,7 @@ def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle
     if calendar_propagation:
         from exact_profile_calendar_pruning import joint_profile_calendar_certificate
 
-        certificate = joint_profile_calendar_certificate(data, **parameters, include_domains=True)
+        certificate = joint_profile_calendar_certificate(data, **parameters, include_domains=True, cohort_losses=True)
     else:
         certificate = joint_profile_anchor_certificate(data, **parameters, typed_card_cover=True, grid_prefix=grid_prefix)
     profiles = {tuple(require_joint_profile(complete_cover, row['fixedJointProfile'])): row

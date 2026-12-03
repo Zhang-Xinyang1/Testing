@@ -7,6 +7,7 @@ from exact_changeover_bound import _indices, _machine_masks, _machines, _require
 from exact_grid_device_capacity import grid_device_capacity_certificate
 from exact_ordinary_time_grid import _duration
 from exact_profile_anchor_certificate import EXCLUDED, OPEN, joint_profile_anchor_certificate
+from exact_profile_cohort_loss import cohort_capacity_losses
 from exact_profile_domain_capacity import RequiredCp, tighten_profile_capacity
 from exact_profile_prefix_idle import _CpWork, _anchor_states, _strongest_for_mask
 from exact_saturated_shared_capacity import _digest, _prepare
@@ -121,7 +122,7 @@ def _mask_digest(domains):
     return _digest([[lot, index, mask] for (lot, index), mask in sorted(domains.items())])
 
 
-def _replay_profile(data, prepared, base, profile, jobs, calendar, state):
+def _replay_profile(data, prepared, base, profile, jobs, calendar, state, cohort_losses):
     from exact_profile_route_prefix import profile_route_earliest
 
     owner_capacity, cards, states, fixed, movable, device_types, machine_groups = state
@@ -166,6 +167,21 @@ def _replay_profile(data, prepared, base, profile, jobs, calendar, state):
         report.update(calendarTightenedOperations=sum(domains[key] != mask for key, mask in after_calendar.items()),
                       afterCalendarDomainSha256=_mask_digest(after_calendar), strengthenedIdle=witnesses)
         if after_idle == idle and after_calendar == domains:
+            if cohort_losses:
+                origin = calendar['originMs']
+                relative = {key: {machine: start-origin for machine, start in choices.items()}
+                            for key, choices in earliest.items()}
+                residuals = {row['machineMask']: row['remainingMs'] for row in steps[-1]['regions']}
+                deductions = cohort_capacity_losses(
+                    jobs, domains, relative, device_order=prepared.machines, type_masks=machine_groups,
+                    carried_states={name: (recipe, card) for name, (recipe, card, _) in states.items()},
+                    fixed=fixed, appointments=movable, regions=residuals, true_idle=idle,
+                    quantum_ms=calendar['chargedWorkQuantumMs'])
+                report['regionalCohortLosses'] = list(deductions.values())
+                over = next((row for row in deductions.values() if row['remainingMs'] < 0), None)
+                if over is not None:
+                    conflict = dict(reason='regional-carried-cohort-capacity', machineMask=over['machineMask'],
+                                    remainingMs=over['remainingMs'])
             break
         idle, domains = after_idle, after_calendar
     return dict(profileIndex=profile['profileIndex'], fixedJointProfile=target, profileSha256=profile['profileSha256'],
@@ -174,7 +190,8 @@ def _replay_profile(data, prepared, base, profile, jobs, calendar, state):
                 tightenedOperations=sum(mask != initial[key] for key, mask in domains.items())), domains
 
 
-def joint_profile_calendar_certificate(data, *, threshold, regions, prefix_idle_anchor=None, include_domains=False):
+def joint_profile_calendar_certificate(data, *, threshold, regions, prefix_idle_anchor=None, include_domains=False,
+                                       cohort_losses=False):
     """Propagate all original profile leaves. Evidence applies only at saturation."""
     base = joint_profile_anchor_certificate(data, threshold=threshold, regions=regions, typed_card_cover=True,
                                             prefix_idle_anchor=prefix_idle_anchor, grid_prefix=True)
@@ -199,7 +216,7 @@ def joint_profile_calendar_certificate(data, *, threshold, regions, prefix_idle_
             record = {key: profile[key] for key in ('profileIndex', 'fixedJointProfile', 'profileSha256', 'outcome')}
             record['inheritedEvidenceSha256'] = profile['evidenceSha256']
         else:
-            record, domains = _replay_profile(data, prepared, base, profile, jobs, calendar, state)
+            record, domains = _replay_profile(data, prepared, base, profile, jobs, calendar, state, cohort_losses)
             if include_domains and record['outcome'] == OPEN:
                 record['operationMachineDomains'] = [[lot, index, [prepared.machines[i] for i in _indices(mask)]]
                                                      for (lot, index), mask in sorted(domains.items())]
@@ -210,13 +227,16 @@ def joint_profile_calendar_certificate(data, *, threshold, regions, prefix_idle_
                  lastMonthlyFinishMs=calendar['lastMonthlyFinishMs'], chargedWorkQuantumMs=calendar['chargedWorkQuantumMs'],
                  deviceCapacitySha256=_digest(calendar), excludedProfileCount=sum(r['outcome'] == EXCLUDED for r in profiles),
                  includeDomains=include_domains, profiles=profiles)
+    if cohort_losses:
+        value['cohortLosses'] = True
     return value | {'certificateSha256': _digest(value)}
 
 
 def replay_joint_profile_calendar_certificate(data, evidence):
     result = joint_profile_calendar_certificate(data, threshold=evidence['threshold'], regions=evidence['regions'],
                                                 prefix_idle_anchor=evidence.get('prefixIdleAnchor'),
-                                                include_domains=evidence['includeDomains'])
+                                                include_domains=evidence['includeDomains'],
+                                                cohort_losses=evidence.get('cohortLosses', False))
     if result != evidence:
         raise ValueError('The calendar propagation certificate differs from its original-input replay')
     return result

@@ -12,6 +12,12 @@ from test_exact_changeover_bound import AFTER, BEFORE, data_for
 
 
 class ProfileCalendarPruningTests(unittest.TestCase):
+    def test_empty_card_identifier_is_not_charged_as_a_known_mount(self):
+        data = data_for([('L1', 'R1', 'CP-A', 60)], fixed=[(0, 'R0', BEFORE, AFTER, False)])
+        data['recipes'][0]['cards'].append('')
+        with self.assertRaisesRegex(ValueError, 'named production needle-card choices'):
+            joint_profile_calendar_certificate(data, threshold=1, regions=(('CP-A',), ('CP-A',)))
+
     def test_propagation_replays_and_keeps_the_only_qualified_physical_owner(self):
         data = data_for([('L1', 'R1', 'CP-A', 60)], fixed=[(0, 'R0', BEFORE, AFTER, False)])
         data['flows']['WIP0'] = [['CP1', 'R0', 60]]
