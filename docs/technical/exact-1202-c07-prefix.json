@@ -1,0 +1,102 @@
+{
+  "inputSha256": "d2cf8e3f453f5286824dc05de26c09cef39a86b51f4eaaa4370121b3c607df04",
+  "sourceCertificateSha256": "ba62fa5272d14669d556098f555f613491a26aafb8bc516a835da016c8856331",
+  "fullWaferCondition": 10381,
+  "monthlyChangeoverThreshold": 63,
+  "closedProfilesAdded": 0,
+  "provenFullModelLevels": 1,
+  "upstreamEarliestProductiveStartMs": 16380000,
+  "firstCohortWorkPerOperationMs": 54000000,
+  "transferLagMs": 93600000,
+  "minimumSecondArrivalMs": 217980000,
+  "perCarrier": {
+    "CP-19": {
+      "prefixMs": 216000000,
+      "maximumCalendarOccupationMs": 14400000,
+      "maximumChargedProcessingMs": 161520000,
+      "capacityLossLowerMs": 40080000
+    },
+    "CP-20": {
+      "prefixMs": 216000000,
+      "maximumCalendarOccupationMs": 14400000,
+      "maximumChargedProcessingMs": 161520000,
+      "capacityLossLowerMs": 40080000
+    },
+    "CP-21": {
+      "prefixMs": 216000000,
+      "maximumCalendarOccupationMs": 14400000,
+      "maximumChargedProcessingMs": 161520000,
+      "capacityLossLowerMs": 40080000
+    },
+    "CP-22": {
+      "prefixMs": 216000000,
+      "maximumCalendarOccupationMs": 28080000,
+      "maximumChargedProcessingMs": 161520000,
+      "capacityLossLowerMs": 26400000
+    },
+    "CP-23": {
+      "prefixMs": 108000000,
+      "maximumCalendarOccupationMs": 14400000,
+      "maximumChargedProcessingMs": 64800000,
+      "capacityLossLowerMs": 28800000
+    },
+    "CP-24": {
+      "prefixMs": 216000000,
+      "maximumCalendarOccupationMs": 23310000,
+      "maximumChargedProcessingMs": 161520000,
+      "capacityLossLowerMs": 31170000
+    }
+  },
+  "profiles": [
+    {
+      "profileIndex": 19,
+      "profileSha256": "d7b23ef3a597b1aac90dfd81cbd29c01c08cbc7c9c6a50a43609b078bd4b290c",
+      "minimumRetentionMs": 280080000,
+      "priorChargedIdleMs": 17100000,
+      "physicalMachineLossLowerMs": 26400000,
+      "extraJointRegionLossMs": 9300000,
+      "jointResidualBeforeMs": 48300000,
+      "jointResidualAfterMs": 39000000
+    },
+    {
+      "profileIndex": 20,
+      "profileSha256": "b135fa7e3e202ea90f56887465ac9375b9c9641c89babaedbd15694b37b805b4",
+      "minimumRetentionMs": 280080000,
+      "priorChargedIdleMs": 17100000,
+      "physicalMachineLossLowerMs": 26400000,
+      "extraJointRegionLossMs": 9300000,
+      "jointResidualBeforeMs": 95700000,
+      "jointResidualAfterMs": 86400000
+    },
+    {
+      "profileIndex": 34,
+      "profileSha256": "d69e005016ddc08471f23a0c0ad872fd2759675e96f6329300b536430c53e845",
+      "minimumRetentionMs": 425580000,
+      "priorChargedIdleMs": 17100000,
+      "physicalMachineLossLowerMs": 26400000,
+      "extraJointRegionLossMs": 9300000,
+      "jointResidualBeforeMs": 48300000,
+      "jointResidualAfterMs": 39000000
+    },
+    {
+      "profileIndex": 36,
+      "profileSha256": "bc815158377fa40da279118db721b7dd3049ededc2ea927eba8d4cbf7f4f5fcb",
+      "minimumRetentionMs": 425580000,
+      "priorChargedIdleMs": 17100000,
+      "physicalMachineLossLowerMs": 26400000,
+      "extraJointRegionLossMs": 9300000,
+      "jointResidualBeforeMs": 95700000,
+      "jointResidualAfterMs": 86400000
+    },
+    {
+      "profileIndex": 43,
+      "profileSha256": "9b23e0bc0f94dd2e63605c12d9441ab88591009a0ef9d0558f38255c0df90d3d",
+      "minimumRetentionMs": 425580000,
+      "priorChargedIdleMs": 17100000,
+      "physicalMachineLossLowerMs": 26400000,
+      "extraJointRegionLossMs": 9300000,
+      "jointResidualBeforeMs": 48300000,
+      "jointResidualAfterMs": 39000000
+    }
+  ]
+}
