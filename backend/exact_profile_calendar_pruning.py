@@ -9,7 +9,8 @@ from exact_ordinary_time_grid import _duration
 from exact_profile_anchor_certificate import EXCLUDED, OPEN, joint_profile_anchor_certificate
 from exact_profile_cohort_loss import cohort_capacity_losses
 from exact_profile_domain_capacity import RequiredCp, tighten_profile_capacity
-from exact_profile_owner_separation import separate_recipe_owners, separated_component_charge
+from exact_profile_owner_separation import (separate_recipe_owners, separate_some_recipe_owners,
+                                            separated_component_charge)
 from exact_profile_prefix_idle import _CpWork, _anchor_states, _strongest_for_mask
 from exact_saturated_shared_capacity import _digest, _prepare
 from input_rules import resolve_wip
@@ -123,6 +124,21 @@ def _mask_digest(domains):
     return _digest([[lot, index, mask] for (lot, index), mask in sorted(domains.items())])
 
 
+def _charge_owner_regions(kind, additional_typed, profile, machine_groups, residuals, deductions, quantum):
+    evidence = []
+    for region in profile['regions']:
+        if kind not in region['types']:
+            continue
+        mask = sum(machine_groups[name] for name in region['types'])
+        baseline = region['cardComponentMountMs']
+        raised = max(baseline, region['typedCardMountMs'] + additional_typed)
+        extra = (raised-baseline) // quantum * quantum
+        remaining = deductions.get(mask, {}).get('remainingMs', residuals[mask])
+        evidence.append(dict(machineMask=mask, types=region['types'], remainingBeforeMs=remaining,
+                             previousCardMountLowerMs=baseline, extraMountMs=extra, remainingMs=remaining-extra))
+    return evidence, next((row for row in evidence if row['remainingMs'] < 0), None)
+
+
 def _owner_separation_record(rule, routes, typed_cards, prepared, profile, selected, jobs, domains,
                              earliest, calendar, machine_groups, idle, fixed, movable, residuals, deductions):
     kind, first, second, carried = rule
@@ -142,24 +158,43 @@ def _owner_separation_record(rule, routes, typed_cards, prepared, profile, selec
         fixed=fixed, movable=movable, origin=calendar['originMs'], device_names=prepared.machines, quantum=quantum)
     if proof is None:
         return None, None
-    evidence = []
-    for region in profile['regions']:
-        if kind not in region['types']:
-            continue
-        mask = sum(machine_groups[name] for name in region['types'])
-        baseline = region['cardComponentMountMs']
-        raised = max(baseline, region['typedCardMountMs'] + charge['extraTypedMountMs'])
-        extra = (raised-baseline) // quantum * quantum
-        remaining = deductions.get(mask, {}).get('remainingMs', residuals[mask])
-        evidence.append(dict(machineMask=mask, types=region['types'], remainingBeforeMs=remaining,
-                             previousCardMountLowerMs=baseline, extraMountMs=extra, remainingMs=remaining-extra))
-    over = next((row for row in evidence if row['remainingMs'] < 0), None)
+    evidence, over = _charge_owner_regions(kind, charge['extraTypedMountMs'], profile, machine_groups,
+                                           residuals, deductions, quantum)
     conflict = (dict(reason='distinct-recipe-owner-card-capacity', machineMask=over['machineMask'],
                      remainingMs=over['remainingMs']) if over else None)
     return dict(separation=proof, mountCharge=charge, regions=evidence), conflict
 
 
-def _replay_profile(data, prepared, base, profile, jobs, calendar, state, cohort_losses, owner_separation):
+def _owner_chain_record(rule, routes, typed_cards, prior, prepared, profile, selected, jobs, domains,
+                        earliest, calendar, machine_groups, idle, fixed, movable, residuals, deductions):
+    kind, first, second, third, fourth, carried = rule
+    type_index = prepared.record['typeOrder'].index(kind)
+    required = {recipe for recipe, mask in selected.items() if mask & (1 << type_index)}
+    if not {first, second, third, fourth, carried} <= required:
+        return None, None
+    requirements, costs = typed_cards
+    components = [separated_component_charge(requirements[type_index], costs, required, *pair)
+                  for pair in ((first, second), (third, fourth))]
+    if any(component is None or component['extraTypedMountMs'] <= 0 for component in components):
+        return None, None
+    machine_type = machine_groups[kind]
+    quantum = calendar['chargedWorkQuantumMs']
+    proof = separate_some_recipe_owners(
+        rule, routes=routes, jobs=jobs, domains=domains, earliest=earliest, machine_type=machine_type,
+        recipe_carriers=prepared.carried, idle=idle.get((kind, carried), 0), regional_slack=residuals[machine_type],
+        fixed=fixed, movable=movable, origin=calendar['originMs'], device_names=prepared.machines, quantum=quantum)
+    if proof is None:
+        return None, None
+    minimum = min(component['extraTypedMountMs'] for component in components)
+    combined = prior['mountCharge']['extraTypedMountMs'] + minimum
+    evidence, over = _charge_owner_regions(kind, combined, profile, machine_groups, residuals, deductions, quantum)
+    conflict = (dict(reason='ordered-recipe-chain-card-capacity', machineMask=over['machineMask'],
+                     remainingMs=over['remainingMs']) if over else None)
+    return dict(separation=proof, alternativeMountCharges=components, additionalTypedMountMs=minimum,
+                combinedTypedMountMs=combined, regions=evidence), conflict
+
+
+def _replay_profile(data, prepared, base, profile, jobs, calendar, state, cohort_losses, owner_separation, owner_chain):
     from exact_profile_route_prefix import profile_route_earliest
 
     owner_capacity, cards, states, fixed, movable, device_types, machine_groups = state
@@ -226,6 +261,13 @@ def _replay_profile(data, prepared, base, profile, jobs, calendar, state, cohort
                     machine_groups, idle, fixed, movable, residuals, deductions)
                 if proof:
                     report['ownerSeparation'] = proof
+                    if not conflict and owner_chain is not None:
+                        _, routes, typed_cards = owner_separation
+                        chain, conflict = _owner_chain_record(owner_chain, routes, typed_cards, proof, prepared,
+                                                              profile, selected, jobs, domains, earliest, calendar,
+                                                              machine_groups, idle, fixed, movable, residuals, deductions)
+                        if chain:
+                            report['orderedOwnerChain'] = chain
             break
         idle, domains = after_idle, after_calendar
     return dict(profileIndex=profile['profileIndex'], fixedJointProfile=target, profileSha256=profile['profileSha256'],
@@ -235,7 +277,7 @@ def _replay_profile(data, prepared, base, profile, jobs, calendar, state, cohort
 
 
 def joint_profile_calendar_certificate(data, *, threshold, regions, prefix_idle_anchor=None, include_domains=False,
-                                       cohort_losses=False, owner_separation=None):
+                                       cohort_losses=False, owner_separation=None, owner_chain=None):
     """Propagate all original profile leaves. Evidence applies only at saturation."""
     base = joint_profile_anchor_certificate(data, threshold=threshold, regions=regions, typed_card_cover=True,
                                             prefix_idle_anchor=prefix_idle_anchor, grid_prefix=True)
@@ -255,6 +297,12 @@ def joint_profile_calendar_certificate(data, *, threshold, regions, prefix_idle_
     device_types = {machine['id']: machine['type'] for machine in machines}
     state = owner_capacity, cards, states, fixed, movable, device_types, _machine_groups(prepared)
     owner_context = None
+    if owner_chain is not None:
+        kind, *recipes, carried = owner_chain
+        if (not owner_separation or kind != owner_separation[0] or len(recipes) != 4
+                or len(set(recipes+[carried])) != 5 or set(recipes) & set(owner_separation[1:3])
+                or not set(recipes+[carried]) <= prepared.supported.keys()):
+            raise ValueError('The ordered owner chain requires two new disjoint pairs and a carried recipe')
     if owner_separation is not None:
         from exact_profile_anchor_certificate import _card_components
         from exact_profile_route_prefix import _source_routes
@@ -273,7 +321,7 @@ def joint_profile_calendar_certificate(data, *, threshold, regions, prefix_idle_
             record['inheritedEvidenceSha256'] = profile['evidenceSha256']
         else:
             record, domains = _replay_profile(data, prepared, base, profile, jobs, calendar, state, cohort_losses,
-                                              owner_context)
+                                              owner_context, owner_chain)
             if include_domains and record['outcome'] == OPEN:
                 record['operationMachineDomains'] = [[lot, index, [prepared.machines[i] for i in _indices(mask)]]
                                                      for (lot, index), mask in sorted(domains.items())]
@@ -288,6 +336,8 @@ def joint_profile_calendar_certificate(data, *, threshold, regions, prefix_idle_
         value['cohortLosses'] = True
     if owner_separation is not None:
         value['ownerSeparationRule'] = list(owner_separation)
+    if owner_chain is not None:
+        value['orderedOwnerChainRule'] = list(owner_chain)
     return value | {'certificateSha256': _digest(value)}
 
 
@@ -296,7 +346,8 @@ def replay_joint_profile_calendar_certificate(data, evidence):
                                                 prefix_idle_anchor=evidence.get('prefixIdleAnchor'),
                                                 include_domains=evidence['includeDomains'],
                                                 cohort_losses=evidence.get('cohortLosses', False),
-                                                owner_separation=evidence.get('ownerSeparationRule'))
+                                                owner_separation=evidence.get('ownerSeparationRule'),
+                                                owner_chain=evidence.get('orderedOwnerChainRule'))
     if result != evidence:
         raise ValueError('The calendar propagation certificate differs from its original-input replay')
     return result

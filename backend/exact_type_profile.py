@@ -80,7 +80,7 @@ def _joint_subset(cover, rows, **details):
 
 
 def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle_anchor=None, grid_prefix=False,
-                              calendar_propagation=False, owner_separation=None):
+                              calendar_propagation=False, owner_separation=None, owner_chain=None):
     """Filter the branch using a replay of a stronger original-capacity test."""
     if (not branch_cover.get('hasRelaxedCover') or complete_cover.get('jointStatus') != 'COMPLETE'
             or complete_cover.get('pureTypeIntroductionsLowerBound') != complete_cover['through']):
@@ -94,7 +94,7 @@ def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle
         from exact_profile_calendar_pruning import joint_profile_calendar_certificate
 
         certificate = joint_profile_calendar_certificate(data, **parameters, include_domains=True, cohort_losses=True,
-                                                          owner_separation=owner_separation)
+                                                          owner_separation=owner_separation, owner_chain=owner_chain)
     else:
         certificate = joint_profile_anchor_certificate(data, **parameters, typed_card_cover=True, grid_prefix=grid_prefix)
     profiles = {tuple(require_joint_profile(complete_cover, row['fixedJointProfile'])): row
@@ -112,8 +112,11 @@ def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle
     if owner_separation and allowed and all(profiles[tuple(row)]['iterations'][-1].get('ownerSeparation')
                                            for row in allowed):
         separated = (tuple(owner_separation[:3]),)
+    chains = ()
+    if owner_chain and allowed and all(profiles[tuple(row)]['iterations'][-1].get('orderedOwnerChain') for row in allowed):
+        chains = (tuple(owner_chain[:5]),)
     subset = _joint_subset(branch_cover, allowed, calendarMachineDomains=dict(machine_domains),
-                           separatedOwners=separated)
+                           separatedOwners=separated, ownerChains=chains)
     return subset, {
         'status': 'verified', 'certificateSha256': certificate['certificateSha256'],
         'globallyExcludedProfiles': certificate['excludedProfileCount'],
@@ -123,11 +126,13 @@ def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle
                                                 certificate.get('gridPrefixCapacity', {}).get('lastMonthlyFinishMs')),
         'calendarDomainRows': len(machine_domains),
         'separatedOwners': [list(rule) for rule in separated],
+        'ownerChains': [list(rule) for rule in chains],
     }
 
 
 def add_monthly_type_profiles(model, cp, operations, machines, type_order, supported,
-                              installed=None, introduction_cap=None, joint=None, owner_hints=(), separated_owners=()):
+                              installed=None, introduction_cap=None, joint=None, owner_hints=(), separated_owners=(),
+                              owner_chains=()):
     """Restrict the set of production types, independent of machine order."""
     type_index = {kind: index for index, kind in enumerate(type_order)}
     machine_types = {cp.machine_indices[machine['id']]: type_index[machine['type']]
@@ -215,6 +220,15 @@ def add_monthly_type_profiles(model, cp, operations, machines, type_order, suppo
             model.add(new_owners[first, index] != new_owners[second, index])
         else:
             raise ValueError('The separation certificate requires both active recipe owners on every remaining row')
+    for kind, first, second, third, fourth in owner_chains:
+        index = type_index[kind]
+        keys = [(recipe, index) for recipe in (first, second, third, fourth)]
+        if any(key not in new_owners for key in keys):
+            raise ValueError('An ordered chain requires all four active recipe owners on every remaining row')
+        a, b, c, d = (new_owners[key] for key in keys)
+        split = model.new_bool_var('owner_chain_split')
+        model.add(a != b).only_enforce_if(split)
+        model.add(c != d).only_enforce_if(~split)
     hinted = set()
     for item in owner_hints:
         if not isinstance(item, dict) or set(item) != {'recipe', 'machineType', 'machine'}:

@@ -1,5 +1,7 @@
 """Necessary card preparation when saturated recipe segments cannot share a device."""
 
+from collections import defaultdict
+
 from exact_changeover_bound import _indices
 from exact_profile_prefix_idle import maximum_prefix_idle
 from exact_saturated_shared_capacity import RECIPE_PREP
@@ -85,3 +87,102 @@ def separated_component_charge(requirements, costs, selected, first, second):
     after = sum(min(costs[card] for card in needed[recipe]) for recipe in pair)
     return dict(componentRecipes=sorted(pair), typeMountLowerMs=before, distinctOwnerMountLowerMs=after,
                 extraTypedMountMs=after-before)
+
+
+def _release_envelope(keys, starts, jobs):
+    volumes = defaultdict(int)
+    for key in keys:
+        volumes[starts[key]] += jobs[key].duration
+    accumulated = 0
+    bound = (0, 0, 0)
+    for release, volume in sorted(volumes.items(), reverse=True):
+        accumulated += volume
+        bound = max(bound, (release+accumulated, release, accumulated))
+    return bound
+
+
+def _route_start_bounds(routes, jobs, domains, earliest, machine_type, origin, pairs):
+    """Propagate all-before-all timing under a finite list of co-location hypotheses."""
+    route_offsets = []
+    by_recipe = defaultdict(list)
+    for lot, _, _, route in routes:
+        offsets, elapsed = [], 0
+        for index, (_, recipe, duration) in enumerate(route):
+            key = lot, index
+            if key in jobs:
+                offsets.append((key, elapsed))
+                if not domains[key] & ~machine_type:
+                    by_recipe[recipe].append(key)
+            elapsed += duration
+        if offsets:
+            route_offsets.append(offsets)
+    for first, second in pairs:
+        if not any(left[0] == right[0] and left[1] < right[1]
+                   for left in by_recipe[first] for right in by_recipe[second]):
+            return None, ()
+    starts = {key: min(choices.values())-origin for key, choices in earliest.items()}
+    trace = []
+    # Any finite number of monotone passes gives valid implications. The cap
+    # keeps cyclic hypotheses bounded without treating iteration as a proof.
+    for _ in range(2*len(pairs)+2):
+        for route in route_offsets:
+            first_key, first_elapsed = route[0]
+            delay = starts[first_key]-first_elapsed
+            for key, elapsed in route:
+                starts[key] = max(starts[key], elapsed+delay)
+                delay = starts[key]-elapsed
+        envelope = []
+        changed = False
+        for first, second in pairs:
+            finish, release, work = _release_envelope(by_recipe[first], starts, jobs)
+            first_start = finish + RECIPE_PREP
+            envelope.append(dict(firstRecipe=first, secondRecipe=second, releaseThresholdMs=release,
+                                 processingAtOrAfterThresholdMs=work, earliestSecondStartMs=first_start))
+            for key in by_recipe[second]:
+                if first_start > starts[key]:
+                    starts[key] = first_start
+                    changed = True
+        trace.append(envelope)
+        if not changed:
+            break
+    return starts, trace
+
+
+def separate_some_recipe_owners(rule, *, routes, jobs, domains, earliest, machine_type, recipe_carriers,
+                               idle, regional_slack, fixed, movable, origin, device_names, quantum):
+    """Disprove simultaneous co-location for both ordered pairs on this type."""
+    kind, first, second, third, fourth, carried = rule
+    pairs = ((first, second), (third, fourth))
+    if any(recipe_carriers.get(recipe, 0) & machine_type for pair in pairs for recipe in pair):
+        return None
+    carriers = recipe_carriers.get(carried, 0) & machine_type
+    if not carriers or regional_slack < 0:
+        return None
+    targets = [key for key, job in jobs.items() if job.recipe == carried and not domains[key] & ~machine_type]
+    valid = [key for key in targets if not domains[key] & ~carriers]
+    if not valid:
+        return None
+    starts, trace = _route_start_bounds(routes, jobs, domains, earliest, machine_type, origin, pairs)
+    if starts is None:
+        return None
+    decision, witnesses = None, None
+    largest = -1
+    for key in valid:
+        evidence = []
+        for index in _indices(domains[key]):
+            device = device_names[index]
+            supply = [(max(starts[op], earliest[op][device]-origin), jobs[op].duration) for op in targets
+                      if device in earliest[op]]
+            cutoff = max(starts[key], earliest[key][device]-origin)
+            prefix = maximum_prefix_idle(fixed[device], movable.get(device, ()), supply, cutoff)
+            evidence.append(dict(machine=device, earliestTargetStartMs=cutoff, **prefix))
+        loss = min(row['idleLowerMs'] for row in evidence)
+        if loss > largest:
+            largest, decision, witnesses = loss, key, evidence
+    extra = largest // quantum * quantum - idle // quantum * quantum
+    if extra <= regional_slack:
+        return None
+    return dict(machineType=kind, orderedPairs=[list(pair) for pair in pairs], carriedRecipe=carried,
+                impactedOperation=list(decision), carriedStartLowerMs=starts[decision],
+                envelopeIterations=trace, capacityLossIfBothSharedMs=largest, existingIdleMs=idle,
+                extraLossIfBothSharedMs=extra, regionRemainingMs=regional_slack, carrierWitnesses=witnesses)

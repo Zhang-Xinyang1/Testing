@@ -69,6 +69,8 @@ def main():
                         help='use replayed calendar- and workload-pruned machine domains for saturated profiles')
     parser.add_argument('--monthly-type-owner-separation', nargs=4, metavar=('TYPE', 'FIRST', 'SECOND', 'CARRIED'),
                         help='replay a source-backed distinct-owner condition on saturated profiles')
+    parser.add_argument('--monthly-type-owner-chain', nargs=6, metavar=('TYPE', 'FIRST', 'SECOND', 'THIRD', 'FOURTH', 'CARRIED'),
+                        help='replay the ordered two-pair physical ownership condition')
     parser.add_argument('--profile-owner-hints', type=Path,
                         help='optional suggested CP machine owners for a verified saturated profile')
     parser.add_argument('--proof-partition', type=Path, help='JSON complementary decision path for a proof leaf')
@@ -263,6 +265,7 @@ def main():
                                monthly_type_grid_prefix=args.monthly_type_grid_prefix,
                                monthly_type_calendar_propagation=args.monthly_type_calendar_propagation,
                                monthly_type_owner_separation=args.monthly_type_owner_separation,
+                               monthly_type_owner_chain=args.monthly_type_owner_chain,
                                profile_owner_hints=_read(args.profile_owner_hints) if args.profile_owner_hints else None,
                                cp_reorder_machines=args.reorder_cp_machine)
     else:
