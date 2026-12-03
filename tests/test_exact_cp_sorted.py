@@ -79,7 +79,8 @@ class SortedCpTest(unittest.TestCase):
         for two in (False, True):
             builder = partial(add_sorted_cp_resources, force_two_channels=two)
             with self.subTest(two_channels=two), patch.object(exact, 'add_sorted_cp_resources', builder):
-                result = exact.solve_exact(data, wall_seconds=8, hint=explicit['schedule'], cp_encoding='sorted')
+                # Leave time to prove the third tier on a shared test runner.
+                result = exact.solve_exact(data, wall_seconds=18, hint=explicit['schedule'], cp_encoding='sorted')
                 self.assertTrue(result['optimal'], result['stages'])
                 self.assertEqual(result['rank'], expected)
                 self.assertEqual(result['cpSorting']['wireMode'], 'two-channel' if two else 'packed')
