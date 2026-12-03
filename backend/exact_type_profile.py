@@ -80,7 +80,8 @@ def _joint_subset(cover, rows, **details):
 
 
 def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle_anchor=None, grid_prefix=False,
-                              calendar_propagation=False, owner_separation=None, owner_chain=None):
+                              calendar_propagation=False, owner_separation=None, owner_chain=None,
+                              propagate_owner_mounts=False):
     """Filter the branch using a replay of a stronger original-capacity test."""
     if (not branch_cover.get('hasRelaxedCover') or complete_cover.get('jointStatus') != 'COMPLETE'
             or complete_cover.get('pureTypeIntroductionsLowerBound') != complete_cover['through']):
@@ -94,7 +95,8 @@ def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle
         from exact_profile_calendar_pruning import joint_profile_calendar_certificate
 
         certificate = joint_profile_calendar_certificate(data, **parameters, include_domains=True, cohort_losses=True,
-                                                          owner_separation=owner_separation, owner_chain=owner_chain)
+                                                          owner_separation=owner_separation, owner_chain=owner_chain,
+                                                          propagate_owner_mounts=propagate_owner_mounts)
     else:
         certificate = joint_profile_anchor_certificate(data, **parameters, typed_card_cover=True, grid_prefix=grid_prefix)
     profiles = {tuple(require_joint_profile(complete_cover, row['fixedJointProfile'])): row
@@ -127,6 +129,7 @@ def prune_typed_card_profiles(data, complete_cover, branch_cover, *, prefix_idle
         'calendarDomainRows': len(machine_domains),
         'separatedOwners': [list(rule) for rule in separated],
         'ownerChains': [list(rule) for rule in chains],
+        'propagateOwnerMounts': propagate_owner_mounts,
     }
 
 

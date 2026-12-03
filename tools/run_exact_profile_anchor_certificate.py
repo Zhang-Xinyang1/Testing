@@ -27,6 +27,8 @@ def main():
                         help='test whether two new recipe segments must use different physical devices')
     parser.add_argument('--owner-chain', nargs=6, metavar=('TYPE', 'FIRST', 'SECOND', 'THIRD', 'FOURTH', 'CARRIED'),
                         help='test whether at least one of two recipe pairs must use different physical devices')
+    parser.add_argument('--propagate-owner-mounts', action='store_true',
+                        help='propagate the mandatory physical preparation proofs into remaining domains')
     parser.add_argument('--include-domains', action='store_true', help='include the surviving per-operation machine domains')
     parser.add_argument('--replay', type=Path)
     parser.add_argument('--out', type=Path, help='private full evidence outside the repository')
@@ -39,12 +41,12 @@ def main():
         parser.error('Generating evidence requires --out, --threshold and two --region flags')
     if args.replay and (args.region or args.threshold is not None or args.typed_card_cover or args.prefix_idle_anchor
                         or args.grid_prefix or args.calendar_propagation or args.include_domains or args.cohort_losses
-                        or args.owner_separation or args.owner_chain):
+                        or args.owner_separation or args.owner_chain or args.propagate_owner_mounts):
         parser.error('Replay uses the recorded regions, threshold and card coverage settings')
     if (args.include_domains or args.cohort_losses or args.owner_separation or args.owner_chain) and not args.calendar_propagation:
         parser.error('Machine domains and regional capacity deductions require calendar propagation')
-    if args.owner_chain and not args.owner_separation:
-        parser.error('The ordered owner chain requires an independent owner-separation proof')
+    if (args.owner_chain or args.propagate_owner_mounts) and not args.owner_separation:
+        parser.error('The ordered chain and mount propagation require an independent owner-separation proof')
 
     payload = read_json(args.input)
     data = payload.get('input', payload)
@@ -61,7 +63,8 @@ def main():
                                                       regions=[area.split(',') for area in args.region],
                                                       prefix_idle_anchor=args.prefix_idle_anchor,
                                                       include_domains=args.include_domains, cohort_losses=args.cohort_losses,
-                                                      owner_separation=args.owner_separation, owner_chain=args.owner_chain)
+                                                      owner_separation=args.owner_separation, owner_chain=args.owner_chain,
+                                                      propagate_owner_mounts=args.propagate_owner_mounts)
     else:
         evidence = joint_profile_anchor_certificate(data, threshold=args.threshold,
                                                     regions=[area.split(',') for area in args.region],

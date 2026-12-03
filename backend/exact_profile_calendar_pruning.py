@@ -79,7 +79,7 @@ def _initial_idle(base, profile, selected, machine_types):
     return idle
 
 
-def _region_budget(profile, clock_capacity, machine_groups, idle):
+def _region_budget(profile, clock_capacity, machine_groups, idle, extra_mounts):
     quantum = clock_capacity['chargedWorkQuantumMs']
     regions = []
     for row in profile['regions']:
@@ -89,8 +89,9 @@ def _region_budget(profile, clock_capacity, machine_groups, idle):
         # are disjoint. Processing, recipe and card preparation are also integral.
         integral_idle = sum(value // quantum * quantum for (kind, _), value in idle.items() if kind in kinds)
         available = sum(clock_capacity['types'][kind]['chargedCapacityUpperMs'] for kind in kinds)
-        fees = row['newRecipePreparationMs'] + row['cardComponentMountMs'] + integral_idle
-        regions.append((sum(machine_groups[kind] for kind in kinds), available, fees))
+        mask = sum(machine_groups[kind] for kind in kinds)
+        fees = row['newRecipePreparationMs'] + row['cardComponentMountMs'] + integral_idle + extra_mounts.get(mask, 0)
+        regions.append((mask, available, fees))
     return regions
 
 
@@ -194,7 +195,8 @@ def _owner_chain_record(rule, routes, typed_cards, prior, prepared, profile, sel
                 combinedTypedMountMs=combined, regions=evidence), conflict
 
 
-def _replay_profile(data, prepared, base, profile, jobs, calendar, state, cohort_losses, owner_separation, owner_chain):
+def _replay_profile(data, prepared, base, profile, jobs, calendar, state, cohort_losses, owner_separation, owner_chain,
+                    extra_mounts=None, start_domains=None):
     from exact_profile_route_prefix import profile_route_earliest
 
     owner_capacity, cards, states, fixed, movable, device_types, machine_groups = state
@@ -204,13 +206,13 @@ def _replay_profile(data, prepared, base, profile, jobs, calendar, state, cohort
     typed = tuple(machine_groups[kind] for kind in kinds)
     assignments = {recipe: sum(typed[index] for index in _indices(mask)) for recipe, mask in selected.items()}
     initial = {key: job.eligible & assignments[job.recipe] for key, job in jobs.items()}
-    domains = initial.copy()
+    domains = (initial if start_domains is None else start_domains).copy()
     idle = _initial_idle(base, profile, selected, kinds)
     history = []
     conflict = None
     while True:
         before = _mask_digest(domains)
-        regions = _region_budget(profile, calendar, machine_groups, idle)
+        regions = _region_budget(profile, calendar, machine_groups, idle, extra_mounts or {})
         domains, steps, conflict = tighten_profile_capacity(jobs, domains, regions, typed, prepared.carried, owner_capacity)
         report = dict(beforeDomainSha256=before, afterCapacityDomainSha256=_mask_digest(domains), capacitySteps=steps)
         history.append(report)
@@ -276,8 +278,30 @@ def _replay_profile(data, prepared, base, profile, jobs, calendar, state, cohort
                 tightenedOperations=sum(mask != initial[key] for key, mask in domains.items())), domains
 
 
+def _propagate_owner_mounts(data, prepared, base, profile, jobs, calendar, state, cohort_losses, record, domains):
+    latest = record['iterations'][-1]
+    proof = latest.get('orderedOwnerChain') or latest.get('ownerSeparation')
+    extra_mounts = {row['machineMask']: row['extraMountMs'] for row in proof['regions']} if proof else {}
+    if not any(extra_mounts.values()):
+        return record, domains
+    # Feed only mandatory physical preparation. Cohort losses overlap with
+    # optional lot processing and cannot be treated as operational idle.
+    strengthened, refined = _replay_profile(data, prepared, base, profile, jobs, calendar, state,
+                                            cohort_losses, None, None, extra_mounts=extra_mounts, start_domains=domains)
+    result = dict(record, ownerMountPropagation=dict(previousFinalDomainSha256=record['finalDomainSha256'],
+                  extraMountsMs=[[mask, charge] for mask, charge in sorted(extra_mounts.items())],
+                  iterations=strengthened['iterations'], outcome=strengthened['outcome'], reason=strengthened['reason']))
+    if strengthened['outcome'] == EXCLUDED:
+        result.update(outcome=EXCLUDED, reason=dict(reason='physical-owner-mount-propagation',
+                                                   conflict=strengthened['reason']))
+    result.update(finalDomainSha256=strengthened['finalDomainSha256'],
+                  tightenedOperations=strengthened['tightenedOperations'])
+    return result, refined
+
+
 def joint_profile_calendar_certificate(data, *, threshold, regions, prefix_idle_anchor=None, include_domains=False,
-                                       cohort_losses=False, owner_separation=None, owner_chain=None):
+                                       cohort_losses=False, owner_separation=None, owner_chain=None,
+                                       propagate_owner_mounts=False):
     """Propagate all original profile leaves. Evidence applies only at saturation."""
     base = joint_profile_anchor_certificate(data, threshold=threshold, regions=regions, typed_card_cover=True,
                                             prefix_idle_anchor=prefix_idle_anchor, grid_prefix=True)
@@ -297,6 +321,8 @@ def joint_profile_calendar_certificate(data, *, threshold, regions, prefix_idle_
     device_types = {machine['id']: machine['type'] for machine in machines}
     state = owner_capacity, cards, states, fixed, movable, device_types, _machine_groups(prepared)
     owner_context = None
+    if propagate_owner_mounts and owner_separation is None:
+        raise ValueError('Mandatory mount propagation requires a physical owner separation proof')
     if owner_chain is not None:
         kind, *recipes, carried = owner_chain
         if (not owner_separation or kind != owner_separation[0] or len(recipes) != 4
@@ -322,6 +348,9 @@ def joint_profile_calendar_certificate(data, *, threshold, regions, prefix_idle_
         else:
             record, domains = _replay_profile(data, prepared, base, profile, jobs, calendar, state, cohort_losses,
                                               owner_context, owner_chain)
+            if propagate_owner_mounts and record['outcome'] == OPEN:
+                record, domains = _propagate_owner_mounts(data, prepared, base, profile, jobs, calendar, state,
+                                                          cohort_losses, record, domains)
             if include_domains and record['outcome'] == OPEN:
                 record['operationMachineDomains'] = [[lot, index, [prepared.machines[i] for i in _indices(mask)]]
                                                      for (lot, index), mask in sorted(domains.items())]
@@ -338,6 +367,8 @@ def joint_profile_calendar_certificate(data, *, threshold, regions, prefix_idle_
         value['ownerSeparationRule'] = list(owner_separation)
     if owner_chain is not None:
         value['orderedOwnerChainRule'] = list(owner_chain)
+    if propagate_owner_mounts:
+        value['propagateOwnerMounts'] = True
     return value | {'certificateSha256': _digest(value)}
 
 
@@ -347,7 +378,8 @@ def replay_joint_profile_calendar_certificate(data, evidence):
                                                 include_domains=evidence['includeDomains'],
                                                 cohort_losses=evidence.get('cohortLosses', False),
                                                 owner_separation=evidence.get('ownerSeparationRule'),
-                                                owner_chain=evidence.get('orderedOwnerChainRule'))
+                                                owner_chain=evidence.get('orderedOwnerChainRule'),
+                                                propagate_owner_mounts=evidence.get('propagateOwnerMounts', False))
     if result != evidence:
         raise ValueError('The calendar propagation certificate differs from its original-input replay')
     return result
