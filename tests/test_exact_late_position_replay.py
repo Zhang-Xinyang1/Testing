@@ -104,6 +104,23 @@ class LatePositionReplayTest(unittest.TestCase):
         self.assertEqual((received['wafers'], target['batchId']), (10, 'B-1'))
         self.assertEqual(([member['key'] for member in deferred['lots']], late), (['D'], {deferred['id']}))
 
+    def test_insert_into_a_genuine_gap_without_deferring_a_donor(self):
+        data = data_for({'KEEP': [['CP1','R',60]], 'TARGET': [['CP1','R',60]]},
+                        [('KEEP',1,START), ('TARGET',1,START)])
+        options = dict(algorithm='greedy')
+        source = run(data,options)
+        target = next(row for row in source['lots'] if row['prod']=='TARGET')
+        original_clock = source['monthEnd'] + HOUR
+        for task in source['cpTasks'] + source['machines'][0]['tasks']:
+            if task['lotKey']==target['key']:
+                task.update(blockStart=original_clock,start=original_clock,end=original_clock+HOUR)
+        target['complete']=original_clock+HOUR
+        selected = {(target['key'],0):dict(machine='CP-A',card='C1',end=source['start']+3*HOUR)}
+        result = replay_late_positions(data,source,selected,{},options=options)
+        findings,wafers = inspect_run(dict(input=data,result=result))
+        self.assertEqual(wafers,2)
+        self.assertFalse([item for item in findings if item['code'].startswith('R')],findings)
+
 
 if __name__ == '__main__':
     unittest.main()

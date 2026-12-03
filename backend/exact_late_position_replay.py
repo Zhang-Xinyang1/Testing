@@ -158,7 +158,7 @@ def replay_late_positions(data, source, inserted, deferred, *, options=None, bak
     bake_positions = bake_positions or {}
     entering = {lot for lot, _ in inserted.keys() | bake_positions.keys()}
     affected = entering | deferred.keys()
-    if (not entering or not deferred or entering & deferred.keys() or affected - lots.keys()
+    if (not entering or entering & deferred.keys() or affected - lots.keys()
             or any(lots[key]['complete'] < plan['monthEnd'] for key in entering)
             or (not allow_monthly_donors and any(lots[key]['complete'] < plan['monthEnd'] for key in deferred))):
         raise ValueError('The positions require distinct late targets and eligible deferred donors')

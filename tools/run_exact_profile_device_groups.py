@@ -17,6 +17,10 @@ def main():
     parser.add_argument('--profile-index', type=int, required=True)
     parser.add_argument('--machine-type', required=True)
     parser.add_argument('--flexible-carry', required=True)
+    parser.add_argument('--last-wave', nargs=2, metavar=('FIRST', 'SECOND'),
+                        help='derive the physical restriction forced by the last job of an ordered recipe wave')
+    parser.add_argument('--ordered-cards', action='store_true',
+                        help='charge noncontinuous card use using only admissible recipe orders')
     parser.add_argument('--wall-seconds', type=float, default=30)
     parser.add_argument('--encoding', choices=('cuts', 'groups'), default='cuts')
     parser.add_argument('--core', type=int)
@@ -41,7 +45,8 @@ def main():
     certificate = receipt['certificate']
     index = next(row for row in certificate['profiles'] if row['profileIndex'] == args.profile_index)
     record, groups = build_device_group_cover(payload.get('input', payload), certificate, index['profileSha256'],
-                                              args.machine_type, args.flexible_carry)
+                                              args.machine_type, args.flexible_carry, late_wave=args.last_wave,
+                                              ordered_cards=args.ordered_cards)
     if payload.get('inputSha256', record['inputSha256']) != record['inputSha256']:
         raise ValueError('The reconstructed device groups have a different business input hash')
     preparation = monotonic() - begun

@@ -25,6 +25,16 @@ class PhysicalGroupTests(unittest.TestCase):
         rejected = solve_exact_device_cover(available, 2, 5, wall_seconds=2)
         self.assertEqual(rejected['status'], 'INFEASIBLE')
 
+    def test_ordered_card_relaxation_pays_for_return_to_an_earlier_card(self):
+        arguments = dict(recipes=('first','second','third'), work=(1,1,1),
+                         requirements={'first':{'X'}, 'second':{'Y'}, 'third':{'X'}},
+                         card_costs={'X':2,'Y':3}, predecessors=(0,1,2), allowed_mask=7,
+                         capacity=20, recipe_setup=1, initial_card='X')
+        simple = {g.mask:g for g in enumerate_device_groups(**arguments)}
+        ordered = {g.mask:g for g in enumerate_device_groups(**arguments, ordered_cards=True)}
+        self.assertEqual(simple[7].card_setup, 3)
+        self.assertEqual(ordered[7].card_setup, 5)
+
     def test_compact_groups_cut_infeasible_assignments_or_initial_work(self):
         empty = RecipeGroup(0,0,0,0,0,7)
         groups = {'M1': (empty,RecipeGroup(1,4,1,0,0,1),RecipeGroup(2,4,1,0,0,1)),
