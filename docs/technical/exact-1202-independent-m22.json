@@ -1,0 +1,290 @@
+{
+  "baselineCommit": "405062afc74612e86485b53c5e4fdd8af3db3d0e",
+  "executionTag": "xmc-exact-20261202-owner-mount-propagation-m22",
+  "executionCommit": "47012f9d4b887bd5b9cd4b583fcecc0785eccbfc",
+  "searchBudget": "extended cumulative",
+  "lexicographicOrder": [
+    "monthlyWafers:max",
+    "monthlyChangeovers:min",
+    "wholeChangeovers:min",
+    "lastScoringLotEpochMs:min",
+    "occupiedThroughEpochMs:min"
+  ],
+  "targetCount": 30,
+  "provenFullModelLevels": 1,
+  "provenLevelsByInput": {
+    "allcp": [
+      "monthlyWafers"
+    ]
+  },
+  "allCpMinimumChangeoverRange": [
+    63,
+    180
+  ],
+  "accepted": [
+    {
+      "case": "nine",
+      "label": "九波",
+      "seed": 73129,
+      "demand": 11000,
+      "scoringLots": 476,
+      "onTimeLots": 470,
+      "baseline": [
+        10321,
+        433,
+        512,
+        1791336060000,
+        1791336060000
+      ],
+      "verified": [
+        10865,
+        242,
+        263,
+        1791865440000,
+        1791865440000
+      ],
+      "monthlyGain": 544,
+      "gapToDemandUpper": 135,
+      "fixedWip": 0,
+      "cpOperations": 1610,
+      "ovenBatches": 456,
+      "maintenanceRecords": 11,
+      "borrowRecords": 119,
+      "rejectedByHardChecks": 0,
+      "inputSha256": "d79a0ff69ad4121377afb8b7faeb7798ea824dec36235a406394dea4166d9c88",
+      "optionsSha256": "1f5e80fca2e5ed413a393534a2660d295dd24a58fd9e0895bd511409892bbda5",
+      "gzipScheduleSha256": "a65ad4dec9574a4082be83e22f25aa362a6c3b7a307156c0739e26d56f85f57e"
+    },
+    {
+      "case": "altseed",
+      "label": "九波",
+      "seed": 73130,
+      "demand": 11000,
+      "scoringLots": 476,
+      "onTimeLots": 470,
+      "baseline": [
+        10132,
+        469,
+        552,
+        1791396600000,
+        1791396600000
+      ],
+      "verified": [
+        10865,
+        242,
+        263,
+        1791865440000,
+        1791865440000
+      ],
+      "monthlyGain": 733,
+      "gapToDemandUpper": 135,
+      "fixedWip": 0,
+      "cpOperations": 1610,
+      "ovenBatches": 456,
+      "maintenanceRecords": 11,
+      "borrowRecords": 119,
+      "rejectedByHardChecks": 0,
+      "inputSha256": "d79a0ff69ad4121377afb8b7faeb7798ea824dec36235a406394dea4166d9c88",
+      "optionsSha256": "a97f8e910c0443c1c9b689324c00a7e6175da25f4a1eb1264ee8e7d9045f8112",
+      "gzipScheduleSha256": "a65ad4dec9574a4082be83e22f25aa362a6c3b7a307156c0739e26d56f85f57e"
+    },
+    {
+      "case": "single",
+      "label": "一次投料",
+      "seed": 73129,
+      "demand": 11000,
+      "scoringLots": 476,
+      "onTimeLots": 470,
+      "baseline": [
+        10049,
+        564,
+        677,
+        1791756120000,
+        1791756120000
+      ],
+      "verified": [
+        10865,
+        242,
+        262,
+        1791495240000,
+        1791495240000
+      ],
+      "monthlyGain": 816,
+      "gapToDemandUpper": 135,
+      "fixedWip": 0,
+      "cpOperations": 1610,
+      "ovenBatches": 456,
+      "maintenanceRecords": 11,
+      "borrowRecords": 119,
+      "rejectedByHardChecks": 0,
+      "inputSha256": "f94d1e1c15f028c36ca5e22a3c1cfd28bb59ed835d9301f7cd989b1aee5d5311",
+      "optionsSha256": "1f5e80fca2e5ed413a393534a2660d295dd24a58fd9e0895bd511409892bbda5",
+      "gzipScheduleSha256": "a48c3b80253915703e6dec50bf82ad5b6a78303ddc6248bf88983cf3de474b42"
+    },
+    {
+      "case": "wip",
+      "label": "混合在制",
+      "seed": 73129,
+      "demand": 10900,
+      "scoringLots": 472,
+      "onTimeLots": 470,
+      "baseline": [
+        10141,
+        467,
+        560,
+        1791398220000,
+        1791398220000
+      ],
+      "verified": [
+        10865,
+        243,
+        251,
+        1791199320000,
+        1791199320000
+      ],
+      "monthlyGain": 724,
+      "gapToDemandUpper": 35,
+      "fixedWip": 4,
+      "cpOperations": 1594,
+      "ovenBatches": 448,
+      "maintenanceRecords": 11,
+      "borrowRecords": 119,
+      "rejectedByHardChecks": 0,
+      "inputSha256": "66353fc435f8e2cfb2dd4d55fd05e24c12fd7747fda9ef37336d8f1221bfb8a8",
+      "optionsSha256": "1f5e80fca2e5ed413a393534a2660d295dd24a58fd9e0895bd511409892bbda5",
+      "gzipScheduleSha256": "722c2357fee757e57ba878e71818925c96c8c09df101c8f5a0f6233f1d0924c4"
+    },
+    {
+      "case": "thirteen",
+      "label": "十三波",
+      "seed": 48117,
+      "demand": 11000,
+      "scoringLots": 476,
+      "onTimeLots": 463,
+      "baseline": [
+        10030,
+        359,
+        434,
+        1791562380000,
+        1791562380000
+      ],
+      "verified": [
+        10765,
+        307,
+        343,
+        1792055640000,
+        1792055640000
+      ],
+      "monthlyGain": 735,
+      "gapToDemandUpper": 235,
+      "fixedWip": 0,
+      "cpOperations": 1610,
+      "ovenBatches": 423,
+      "maintenanceRecords": 11,
+      "borrowRecords": 119,
+      "rejectedByHardChecks": 0,
+      "inputSha256": "f6f989570c21cd4f0dbd9d44c1d9962f62f647577a09b3c110789db08198fbad",
+      "optionsSha256": "dbba4dc9f8b83bb87af28f0af6104d9a69d556e2b548d7792872df0a8ba9b7bd",
+      "gzipScheduleSha256": "309472f856d66d6b337a8fea9cc4c455a52bf2e0d9d7904523a375dae2ec615e"
+    },
+    {
+      "case": "thirteen-seed73129",
+      "label": "十三波",
+      "seed": 73129,
+      "demand": 11000,
+      "scoringLots": 476,
+      "onTimeLots": 463,
+      "baseline": [
+        10030,
+        359,
+        434,
+        1791562380000,
+        1791562380000
+      ],
+      "verified": [
+        10765,
+        307,
+        343,
+        1792055640000,
+        1792055640000
+      ],
+      "monthlyGain": 735,
+      "gapToDemandUpper": 235,
+      "fixedWip": 0,
+      "cpOperations": 1610,
+      "ovenBatches": 423,
+      "maintenanceRecords": 11,
+      "borrowRecords": 119,
+      "rejectedByHardChecks": 0,
+      "inputSha256": "f6f989570c21cd4f0dbd9d44c1d9962f62f647577a09b3c110789db08198fbad",
+      "optionsSha256": "1f5e80fca2e5ed413a393534a2660d295dd24a58fd9e0895bd511409892bbda5",
+      "gzipScheduleSha256": "8df66075f2905d3e91c177b155f116f5ed680939c89c3d922dc9b5406ed8ee63"
+    },
+    {
+      "case": "five",
+      "label": "五波",
+      "seed": 73129,
+      "demand": 11000,
+      "scoringLots": 476,
+      "onTimeLots": 467,
+      "baseline": [
+        10163,
+        471,
+        549,
+        1791434520000,
+        1791434520000
+      ],
+      "verified": [
+        10795,
+        269,
+        295,
+        1791327060000,
+        1791327060000
+      ],
+      "monthlyGain": 632,
+      "gapToDemandUpper": 205,
+      "fixedWip": 0,
+      "cpOperations": 1610,
+      "ovenBatches": 417,
+      "maintenanceRecords": 11,
+      "borrowRecords": 119,
+      "rejectedByHardChecks": 0,
+      "inputSha256": "28a7b9fd3e5ff95a45a5ca8c896e989583d88c58bbb2c53198b5e9e95736f5a3",
+      "optionsSha256": "1f5e80fca2e5ed413a393534a2660d295dd24a58fd9e0895bd511409892bbda5",
+      "gzipScheduleSha256": "d18bdd9b6685dbb9369cd5c75dae1f91f4a515393263554ac1e8d676f1398a5a"
+    },
+    {
+      "case": "allcp",
+      "label": "全 CP 在制",
+      "seed": 73129,
+      "demand": 10381,
+      "scoringLots": 449,
+      "onTimeLots": 449,
+      "baseline": [
+        9823,
+        583,
+        661,
+        1791466800000,
+        1791466800000
+      ],
+      "verified": [
+        10381,
+        180,
+        180,
+        1790783700000,
+        1790783700000
+      ],
+      "monthlyGain": 558,
+      "gapToDemandUpper": 0,
+      "fixedWip": 27,
+      "cpOperations": 1520,
+      "ovenBatches": 444,
+      "maintenanceRecords": 11,
+      "borrowRecords": 119,
+      "rejectedByHardChecks": 0,
+      "inputSha256": "d2cf8e3f453f5286824dc05de26c09cef39a86b51f4eaaa4370121b3c607df04",
+      "optionsSha256": "1f5e80fca2e5ed413a393534a2660d295dd24a58fd9e0895bd511409892bbda5",
+      "gzipScheduleSha256": "5fc7474e9c6f2fa7f25ff2f82fd130e94e06a18c77037323d7b31a450e60ac44"
+    }
+  ]
+}
