@@ -254,6 +254,10 @@
       A.$('#run-chip').textContent = '试跑结果 · 固定方案仍有效';
       return;
     }
+    if (productionRun && ['stale', 'invalid'].indexOf(productionRun.planState.status) >= 0) {
+      A.$('#run-chip').textContent = '重新排产 · 固定方案不可用';
+      return;
+    }
     var d = new Date(A.state.result.runAt);
     A.$('#run-chip').textContent = '上次排产 ' + d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + ' · ' + Math.round(A.state.result.runMs) + ' ms';
   };

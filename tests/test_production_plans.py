@@ -1,4 +1,6 @@
 import copy
+import gzip
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,12 +68,14 @@ class FixedProductionPlanTests(unittest.TestCase):
             with self.assertRaises(PlanConflict):
                 server.Handler.update_fixed_plan(restarted, {'runId': trial['runRecord']['id'], 'expectedRunId': run_id})
             new, _ = server.Handler.update_fixed_plan(restarted, {'runId': trial['runRecord']['id'],
-                'expectedRunId': run_id, 'expectedFixedAt': fixed['fixedAt']})
+                'expectedRunId': run_id, 'expectedFixedAt': fixed['fixedAt'], 'expectedRevision': fixed['revision']})
             self.assertEqual(new['planState']['runId'], trial['runRecord']['id'])
             newest = new['planState']
             end, _ = server.Handler.update_fixed_plan(restarted, {'runId': None,
-                'expectedRunId': newest['runId'], 'expectedFixedAt': newest['fixedAt']})
-            self.assertEqual(end['planState'], {'status': 'none'})
+                'expectedRunId': newest['runId'], 'expectedFixedAt': newest['fixedAt'], 'expectedRevision': newest['revision']})
+            self.assertEqual(end['planState']['status'], 'none')
+            with self.assertRaises(PlanConflict):
+                server.Handler.update_fixed_plan(restarted, {'runId': run_id})
 
     def test_changed_inputs_options_and_engine_stop_reuse(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(server, 'production_mode', return_value=True), \
@@ -95,7 +99,10 @@ class FixedProductionPlanTests(unittest.TestCase):
             self.assertEqual(fixed_plan(path, identity(self.data, PRODUCTION_OPTIONS))[1]['reason'], 'options-changed')
             with patch('production_plans.engine_version', return_value='new-build'):
                 self.assertEqual(fixed_plan(path, identity(starting, PRODUCTION_OPTIONS))[1]['reason'], 'engine-changed')
-            (Path(temp) / 'fixed-plan.json.gz').write_bytes(b'incomplete')
+            path_to_plan = Path(temp) / 'fixed-plan.json.gz'
+            broken = json.loads(gzip.decompress(path_to_plan.read_bytes()))
+            broken.pop('fixedAt')
+            path_to_plan.write_bytes(gzip.compress(json.dumps(broken).encode()))
             self.assertEqual(fixed_plan(path, identity(starting, PRODUCTION_OPTIONS))[1]['status'], 'invalid')
 
     def test_legacy_scores_replay_only_if_every_preserved_field_matches(self):
@@ -117,6 +124,27 @@ class FixedProductionPlanTests(unittest.TestCase):
             with self.assertRaises(PlanConflict):
                 legacy_replay(path, old_bad['id'], self.data, PRODUCTION_OPTIONS, run)
             self.assertIsNone(fixed_plan(path, identity(self.data, PRODUCTION_OPTIONS))[0])
+
+    def test_legacy_127_cannot_be_replaced_by_identical_trace_with_zero_changeovers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = str(Path(temp) / 'config.json')
+            saved = run(self.data, PRODUCTION_OPTIONS)
+            self.assertEqual(saved['metrics']['changeovers'], 0)
+            wrong = copy.deepcopy(saved)
+            wrong['changeovers']['total'] = 127
+            wrong['metrics']['changeovers'] = 127
+            wrong['optimization']['selected']['changeovers'] = 127
+            row = record_run(path, {'input': self.data, 'result': wrong, 'options': PRODUCTION_OPTIONS})
+            self.assertEqual(history(path)[0]['scores']['monthlyChangeovers'], 127)
+            with self.assertRaisesRegex(PlanConflict, '月内换线（旧记录 127，重算 0）'):
+                legacy_replay(path, row['id'], self.data, PRODUCTION_OPTIONS, run)
+            wrong['metrics']['changeovers'] = 0
+            conflict = record_run(path, {'input': self.data, 'result': wrong, 'options': PRODUCTION_OPTIONS})
+            with patch('production_plans._scores') as score:
+                with self.assertRaisesRegex(PlanConflict, '互相矛盾.*月内换线'):
+                    legacy_replay(path, conflict['id'], self.data, PRODUCTION_OPTIONS, run)
+                score.assert_not_called()
+            self.assertEqual(len(history(path)), 2)
 
 
 if __name__ == '__main__':

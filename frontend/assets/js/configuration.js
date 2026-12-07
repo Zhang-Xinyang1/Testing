@@ -150,6 +150,16 @@
     A.state.data = body.data; A.state.config = body.config;
     if (pendingUpload && body.config.dataSource.path === pendingUpload.path) pendingUpload = null;
     A.updateSourceCard();
+    if (body.planState && result.productionRun) {
+      var receipt = result.productionRun;
+      var keepFixed = body.planState.status === 'active' && receipt.reusedFixed && receipt.report &&
+        receipt.report.id === body.planState.runId;
+      if (body.planState.status === 'active' ? !keepFixed : receipt.reusedFixed) {
+        await A.runSchedule();
+        return;
+      }
+      receipt.planState = body.planState;
+    }
     await A.runSchedule({input:preview.data, options:options, result:result});
   }
   function plan(eqp) {

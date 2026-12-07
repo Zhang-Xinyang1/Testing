@@ -123,7 +123,10 @@ class Handler(BaseHTTPRequestHandler):
                 if payload.get('planIssues'):
                     raise ValueError('；'.join(payload['planIssues'][:5]))
                 self.persist_config(cfg)
-            return self._json({'ok': True, 'data': payload, 'config': public_config(self.server.config_path)})
+                saved = {'ok': True, 'data': payload, 'config': public_config(self.server.config_path)}
+                if production_mode():
+                    _, saved['planState'] = fixed_plan(self.server.config_path, identity(payload, PRODUCTION_OPTIONS))
+            return self._json(saved)
         except PlanConflict as e:
             return self._json({'ok': False, 'error': str(e)}, 409)
         except Exception as e:
@@ -133,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = configured_payload(self.server.config_path, allow_partial=True)
             return None if data.get('importRequired') else validate_schedule(data, allow_partial=True)
-        except (ValueError, OSError):
+        except (ValueError, OSError, zipfile.BadZipFile):
             return None
 
     def update_fixed_plan(self, body):
@@ -151,7 +154,8 @@ class Handler(BaseHTTPRequestHandler):
         with CONFIG_LOCK:
             data = self.live_plan_input()
             signature = identity(data, PRODUCTION_OPTIONS) if data else None
-            status = change_fixed_plan(path, run_id, expected, signature, body.get('expectedFixedAt'))
+            status = change_fixed_plan(path, run_id, expected, signature, body.get('expectedFixedAt'),
+                                       body.get('expectedRevision'))
         return self._json({'ok': True, 'planState': status})
 
     def schedule(self, body):
@@ -189,6 +193,10 @@ class Handler(BaseHTTPRequestHandler):
         saved_identity = identity(saved, options) if saved else None
         item, status = fixed_plan(path, saved_identity)
         if item and not force and signature == saved_identity:
+            with CONFIG_LOCK:
+                current = self.live_plan_input()
+                if current is None or identity(current, options) != signature:
+                    raise PlanConflict('读取固定方案时排产输入或生产参数已变化，请重新排产')
             return self._json({'ok': True, 'result': compact_result(item['result']), 'runRecord': item['report'],
                                'planState': status, 'reusedFixed': True, 'effectiveInput': data if not supplied else None})
         result = run_schedule(data, options)

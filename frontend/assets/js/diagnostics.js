@@ -14,7 +14,8 @@
     if (result && result.productionRun) {
       var receipt = result.productionRun;
       planState = receipt.planState;
-      if (receipt.report) reports = [receipt.report].concat(reports.filter(function (row) {return row.id !== receipt.report.id;})).slice(0,20);
+      if (receipt.report) reports = [receipt.report].concat(reports.filter(function (row) {return row.id !== receipt.report.id;}))
+        .sort(function (a, b) {return b.id.localeCompare(a.id);}).slice(0,20);
       failure = receipt.archiveError || '';
       trigger = '手动重排';
       return;
@@ -61,7 +62,9 @@
     var state = planState, fixed = state.runId, disabled = busy ? ' disabled' : '';
     var reason = {'input-changed':'排产输入已变化', 'options-changed':'实际生效的生产参数已变化',
       'engine-changed':'排产程序版本已变化', 'input-unavailable':'当前配置没有可用数据', 'damaged-file':'固定方案文件校验失败'};
-    var label = state.status === 'active' ? '当前输入使用已固定的排程' : (state.status === 'none' ? '当前没有固定方案' :
+    var receipt = A.state.result && A.state.result.productionRun;
+    var displaying = receipt && receipt.reusedFixed && receipt.report && receipt.report.id === fixed;
+    var label = state.status === 'active' ? (displaying ? '正在查看固定排程' : '当前输入已有固定方案，可直接切回') : (state.status === 'none' ? '当前没有固定方案' :
       '固定方案暂不可用 · ' + (reason[state.reason] || '请刷新历史'));
     var html = '<div class="card production-config"><div class="card-head"><h3>固定排程方案</h3></div><div class="card-body"><p>' + esc(label) + '</p>';
     if (fixed) html += '<p>' + esc(fixed) + ' · ' + esc(scoresText(state.scores)) + '</p><details class="config-details">' +
@@ -98,6 +101,7 @@
       if (comparison) row += ' · 同口径较上次' + (comparison.outcome > 0 ? '更优' : comparison.outcome < 0 ? '较低' : '持平');
       if (production) {
         if (r.source !== 'production-server' && !r.failed) row += ' · 旧记录未重新核验';
+        if (r.legacyMetricConflicts && r.legacyMetricConflicts.length) row += ' · 历史指标有矛盾';
         if (r.id === planState.runId) row += ' · 已固定';
         else if (r.canFix || r.legacyReplayAvailable) row += ' <button class="btn ghost small" data-fix-run="' + esc(r.id) +
           '" data-fix-legacy="' + (r.legacyReplayAvailable ? '1' : '0') + '"' + (busy ? ' disabled' : '') + '>' +
@@ -123,7 +127,8 @@
       A.renderDiagnostics();
       try {
         var selection = {runId:runId || null, expectedRunId:planState.runId || null,
-          expectedFixedAt:planState.fixedAt || null, legacyReplay:!!(runId && e.target.dataset.fixLegacy === '1')};
+          expectedFixedAt:planState.fixedAt || null, expectedRevision:planState.revision || null,
+          legacyReplay:!!(runId && e.target.dataset.fixLegacy === '1')};
         var response = await fetch(endpoint('fixed-plan'), {method:'POST', headers:{'Content-Type':'application/json'},
           body:JSON.stringify(selection)}), body = await response.json();
         if (!response.ok) throw new Error(body.error || '固定操作失败');

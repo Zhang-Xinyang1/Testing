@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
-from diagnostics import VERSION, directory, history, inspect_run, load_run, valid_run_id
+from diagnostics import VERSION, _legacy_scores, digest, directory, history, inspect_run, load_run, valid_run_id
 from optimizer import _whole_schedule_changeovers
 from scheduler import input_fingerprint
 
@@ -104,9 +104,12 @@ def _fixed(config_path):
     return Path(config_path).parent / 'fixed-plan.json.gz'
 
 
-def _read(path):
+def _read_json(path):
     with gzip.open(path, 'rt', encoding='utf-8') as stream:
-        item = json.load(stream)
+        return json.load(stream)
+
+
+def _validated_archive(item):
     if (item.get('schema') != SCHEMA or not valid_run_id(item.get('id')) or
             item.get('report', {}).get('id') != item['id'] or fingerprint(item.get('report')) != item.get('reportHash') or
             fingerprint(item.get('result')) != item.get('resultHash') or
@@ -115,6 +118,10 @@ def _read(path):
             item.get('identityHash') != fingerprint(item.get('identity'))):
         raise ValueError('完整排程文件校验失败')
     return item
+
+
+def _read_archive(path):
+    return _validated_archive(_read_json(path))
 
 
 def record_production_run(config_path, data, options, result, trigger, *, legacy_id=None):
@@ -134,7 +141,8 @@ def record_production_run(config_path, data, options, result, trigger, *, legacy
     if legacy_id:
         report['legacyRunId'] = legacy_id
     with LOCK:
-        comparable = next((old for old in history(config_path) if old.get('canFix') and
+        comparable = next((old for old in history(config_path) if old.get('canFix') and isinstance(old.get('scores'), dict) and
+                           all(type(old['scores'].get(key)) in (int, float) for key in scores) and
                            all(old.get(key) == report[key] for key in ('inputHash', 'optionsHash', 'engineVersion'))), None)
         if comparable:
             previous = comparable['scores']
@@ -164,7 +172,18 @@ def _mismatch(item, current):
 def fixed_plan(config_path, current):
     """Read a fixed plan and its reuse status from the same atomic snapshot."""
     try:
-        item = _read(_fixed(config_path))
+        envelope = _read_json(_fixed(config_path))
+        checksum = envelope.pop('checksum')
+        revision = envelope['revision']
+        if (not isinstance(revision, str) or len(revision) != 32 or checksum != fingerprint(envelope)):
+            raise ValueError('固定方案状态校验失败')
+        item = envelope['archive']
+        if item is None:
+            return None, {'status': 'none', 'revision': revision}
+        item = _validated_archive(item)
+        fixed_at = envelope['fixedAt']
+        if not isinstance(fixed_at, str):
+            raise ValueError('固定方案缺少固定时点')
     except FileNotFoundError:
         return None, {'status': 'none'}
     except (OSError, ValueError, AttributeError, KeyError, TypeError, EOFError):
@@ -172,7 +191,7 @@ def fixed_plan(config_path, current):
     reason = _mismatch(item, current)
     report = item['report']
     status = {'status': 'stale' if reason else 'active', 'reason': reason,
-              'runId': item['id'], 'fixedAt': item['fixedAt'], 'engineVersion': item['identity']['engineVersion'],
+              'runId': item['id'], 'fixedAt': fixed_at, 'revision': revision, 'engineVersion': item['identity']['engineVersion'],
               'inputHash': item['identity']['inputHash'], 'scores': report['scores'],
               'parameters': item['parameters'], 'legacyRunId': report.get('legacyRunId')}
     return (None if reason else item), status
@@ -182,24 +201,25 @@ class PlanConflict(ValueError):
     pass
 
 
-def change_fixed_plan(config_path, run_id, expected, current, expected_time=None):
+def change_fixed_plan(config_path, run_id, expected, current, expected_time=None, expected_revision=None):
     with LOCK:
         _, status = fixed_plan(config_path, current)
-        if expected != status.get('runId') or expected_time != status.get('fixedAt'):
+        if (expected != status.get('runId') or expected_time != status.get('fixedAt') or
+                expected_revision != status.get('revision')):
             raise PlanConflict('固定方案已变化，请刷新排产历史再操作')
-        if run_id is None:
-            _fixed(config_path).unlink(missing_ok=True)
-        else:
+        item, fixed_at = None, None
+        if run_id is not None:
             try:
-                item = _read(_archive(config_path, run_id))
+                item = _read_archive(_archive(config_path, run_id))
             except FileNotFoundError as error:
                 raise ValueError('该记录缺少完整服务器排程') from error
             if item['id'] != run_id or not item['report'].get('canFix'):
                 raise ValueError('该记录不可固定')
             if _mismatch(item, current):
                 raise PlanConflict('该记录的排产输入、生产参数或版本与当前配置不同')
-            item['fixedAt'] = datetime.now(timezone(timedelta(hours=8))).isoformat()
-            _atomic_json(_fixed(config_path), item, compressed=True)
+            fixed_at = datetime.now(timezone(timedelta(hours=8))).isoformat()
+        envelope = {'archive': item, 'fixedAt': fixed_at, 'revision': uuid.uuid4().hex}
+        _atomic_json(_fixed(config_path), dict(envelope, checksum=fingerprint(envelope)), compressed=True)
         return fixed_plan(config_path, current)[1]
 
 
@@ -232,6 +252,10 @@ def legacy_replay(config_path, run_id, data, options, solve):
     if (record['report'].get('failed') or (old.get('optimization') or {}).get('version') != 14 or
             not isinstance(previous, dict) or not isinstance(snapshot.get('options'), dict)):
         raise ValueError('旧记录缺少可验证的排程轨迹或运行参数，请按生产参数重新排产')
+    if (record['report'].get('inputHash') != digest({'input': previous, 'options': snapshot['options']}) or
+            record['report'].get('outputHash') != digest({key: old.get(key) for key in
+                                                        ('cpTasks', 'batches', 'lots', 'borrows', 'pmRecords')})):
+        raise ValueError('旧记录内容与原保存校验值不一致，请重新排产')
     current = identity(data, options)
     if (identity(previous, snapshot['options'])['inputHash'] != current['inputHash'] or
             identity(previous, snapshot['options'])['optionsHash'] != current['optionsHash'] or
@@ -239,9 +263,19 @@ def legacy_replay(config_path, run_id, data, options, solve):
         raise PlanConflict('旧记录的输入或生效参数与当前配置不同，请重新排产')
     try:
         expected = fingerprint(_legacy_trace(old))
+        old_scores, conflicts = _legacy_scores(record['report'], snapshot, old)
     except (KeyError, AttributeError, TypeError) as error:
         raise ValueError('旧记录只有摘要或轨迹不完整，请重新排产后固定服务器结果') from error
+    names = {'plannedWafers': '计划量', 'completedWafers': '预计出片',
+             'monthlyChangeovers': '月内换线', 'wholeScheduleChangeovers': '全程换线'}
+    if conflicts:
+        raise PlanConflict('旧记录保存的指标互相矛盾或格式无效：' + '、'.join(names[key] for key in conflicts))
     candidate = solve(data, options)
+    recomputed = _scores(candidate)
+    differences = [f'{names[key]}（旧记录 {value:g}，重算 {recomputed[key]:g}）'
+                   for key, value in old_scores.items() if value is not None and value != recomputed[key]]
+    if differences:
+        raise PlanConflict('重算指标与所选旧记录不同：' + '、'.join(differences) + '。原记录未固定')
     if expected != fingerprint(_legacy_trace(candidate)):
         raise PlanConflict('重算与旧记录的轨迹或获选参数不同，旧结果无法核验。请重新排产后选择新的有效结果')
     return record_production_run(config_path, data, options, candidate, '旧记录逐工序核验重算', legacy_id=run_id)

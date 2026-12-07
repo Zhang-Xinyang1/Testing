@@ -380,12 +380,12 @@ def load_run(config_path, run_id):
     return item
 
 
-def _legacy_scores(report, snapshot, result):
+def legacy_metric_evidence(report, snapshot, result):
     result = result if isinstance(result, dict) else {}
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     selected = (result.get('optimization') or {}).get('selected') or {}
     if not isinstance(selected, dict):
-        return None
+        selected = {}
 
     def agreed(*values):
         known = {value for value in values if type(value) in (int, float) and math.isfinite(value) and value >= 0}
@@ -394,11 +394,26 @@ def _legacy_scores(report, snapshot, result):
     mps = (snapshot.get('input') or {}).get('mps') or []
     total = (sum(row['mps'] for row in mps)
              if mps and all(isinstance(row, dict) and agreed(row.get('mps')) is not None for row in mps) else None)
-    return {'plannedWafers': agreed(selected.get('totalMps'), total),
-            'completedWafers': agreed(report.get('completed'), selected.get('completedWafers')),
-            'monthlyChangeovers': agreed((result.get('changeovers') or {}).get('total'), selected.get('changeovers'),
-                                         (result.get('metrics') or {}).get('changeovers')),
-            'wholeScheduleChangeovers': agreed(selected.get('wholeScheduleChangeovers'))}
+    metrics, period = result.get('metrics') or {}, result.get('mpsPeriod') or {}
+    return {'plannedWafers': (selected.get('totalMps'), total, metrics.get('totalWafers'), period.get('planned')),
+            'completedWafers': (report.get('completed'), selected.get('completedWafers'),
+                                metrics.get('completedWafers'), period.get('predicted')),
+            'monthlyChangeovers': ((result.get('changeovers') or {}).get('total'), selected.get('changeovers'),
+                                  metrics.get('changeovers')),
+            'wholeScheduleChangeovers': (selected.get('wholeScheduleChangeovers'), metrics.get('wholeScheduleChangeovers'))}
+
+
+def _legacy_scores(report, snapshot, result):
+    values = legacy_metric_evidence(report, snapshot, result)
+    scores, inconsistent = {}, []
+    for field, choices in values.items():
+        present = [value for value in choices if value is not None]
+        verified = all(type(value) in (int, float) and math.isfinite(value) and value >= 0 for value in present)
+        if not verified or (present and any(value != present[0] for value in present)):
+            inconsistent.append(field)
+            present = []
+        scores[field] = present[0] if present else None
+    return scores, inconsistent
 
 
 def history(config_path):
@@ -421,13 +436,15 @@ def history(config_path):
             old = snapshot.get('result') if isinstance(snapshot, dict) else None
             opt = old.get('optimization') if isinstance(old, dict) else None
             try:
-                report['scores'] = _legacy_scores(report, snapshot, old)
+                report['scores'], report['legacyMetricConflicts'] = _legacy_scores(report, snapshot, old)
             except (AttributeError, TypeError, KeyError):
                 report['scores'] = None
             report['legacyReplayAvailable'] = (not report.get('failed') and isinstance(opt, dict) and opt.get('version') == 14
                 and isinstance(snapshot.get('input'), dict) and isinstance(snapshot.get('options'), dict)
                 and all(isinstance(old.get(key), list) for key in ('cpTasks', 'lots', 'batches', 'borrows', 'pmRecords'))
-                and all(key in opt for key in ('selectedTrial', 'selectedPlanStage', 'selectedPolicyParameters')))
+                and isinstance(old.get('options'), dict) and isinstance(old.get('changeovers'), dict)
+                and bool(old['changeovers'].get('inputSha256')) and all(key in opt for key in
+                    ('objective', 'selectedTrial', 'selectedPlanStage', 'selectedPolicy', 'selectedPolicyParameters', 'totalDecodes')))
         result.append(report)
         if len(result) == 20:
             break

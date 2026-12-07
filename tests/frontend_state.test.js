@@ -279,6 +279,32 @@ test('the production MPS view ranks total delivery before product balance', () =
   assert.match(view.innerHTML, /排名.*>9,985<.*>9,910</s);
 });
 
+test('production history identifies twice-recorded 127 and distinguishes a trial from the fixed result', async () => {
+  const env = environment(), app = env.app, view = {};
+  app.$ = selector => selector === '#view-diagnostics' ? view : null;
+  app.state.mode = 'server';
+  app.state.view = 'diagnostics';
+  app.state.config = {production: true};
+  const legacy = {id:'old-a', time:'2026-12-07T11:10:00+08:00', trigger:'手动重排', findings:[],
+    version:'diag-6-pdf-ga', feedback:'历史', legacyReplayAvailable:true,
+    scores:{completedWafers:100, plannedWafers:150, monthlyChangeovers:127, wholeScheduleChangeovers:155}};
+  const another = {...legacy, id:'old-b', scores:{...legacy.scores, completedWafers:103, wholeScheduleChangeovers:null}};
+  const report = {id:'saved-r', source:'production-server', ...{time:legacy.time, findings:[], trigger:'排产',
+    scores:{completedWafers:107, plannedWafers:150, monthlyChangeovers:120, wholeScheduleChangeovers:140}}};
+  const planState = {status:'active', runId:report.id, parameters:{controls:{seed:73129}}, scores:report.scores};
+  env.context.fetch = async () => ({ok:true, json:async () => ({runs:[legacy, another], planState})});
+  vm.runInContext(env.read('diagnostics.js'), env.context);
+  await app.refreshScheduleHistory();
+  assert.match(view.innerHTML, /预计 100 \/ 150 片 · 月内换线 127 次 · 全程换线 155 次/);
+  assert.match(view.innerHTML, /预计 103 \/ 150 片 · 月内换线 127 次 · 全程换线 未知/);
+  assert.match(view.innerHTML, /旧记录未重新核验/);
+  assert.match(view.innerHTML, /按生产参数重新试跑/);
+  assert.match(view.innerHTML, /当前输入已有固定方案，可直接切回/);
+  app.state.result = {productionRun:{reusedFixed:true, report}};
+  app.renderDiagnostics();
+  assert.match(view.innerHTML, /正在查看固定排程/);
+});
+
 test('the MPS view shows the extra CP trial and the changeovers of the returned plan', () => {
   const env = environment(), app = env.app, view = {};
   app.$ = selector => selector === '#view-mps' ? view : null;
