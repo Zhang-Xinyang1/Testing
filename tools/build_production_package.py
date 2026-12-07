@@ -59,6 +59,8 @@ def build(ref, destination):
         }
         release.writestr(ZipInfo('Testing/config/production-defaults.json', source.getinfo('config/config.json').date_time),
                          json.dumps(initial, ensure_ascii=False, indent=2) + '\n', compress_type=ZIP_DEFLATED)
+        release.writestr(ZipInfo('Testing/backend/production-build.json', source.getinfo('config/config.json').date_time),
+                         json.dumps({'commit': head}) + '\n', compress_type=ZIP_DEFLATED)
         index_html = None
         for member in source.infolist():
             if member.is_dir() or not allowed(member.filename):

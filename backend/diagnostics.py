@@ -363,17 +363,74 @@ def directory(config_path):
     return os.path.join(os.path.dirname(config_path), 'runs')
 
 
+def valid_run_id(value):
+    return isinstance(value, str) and re.fullmatch(r'[0-9]{8}T[0-9]{12}-[a-f0-9]{8}', value) is not None
+
+
+def load_run(config_path, run_id):
+    if not valid_run_id(run_id):
+        raise ValueError('排产记录编号无效')
+    try:
+        with open(os.path.join(directory(config_path), run_id + '.json'), encoding='utf-8') as f:
+            item = json.load(f)
+    except FileNotFoundError as error:
+        raise ValueError('找不到排产记录') from error
+    if not isinstance(item, dict) or not isinstance(item.get('report'), dict) or item['report'].get('id') != run_id:
+        raise ValueError('排产记录文件无效')
+    return item
+
+
+def _legacy_scores(report, snapshot, result):
+    result = result if isinstance(result, dict) else {}
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    selected = (result.get('optimization') or {}).get('selected') or {}
+    if not isinstance(selected, dict):
+        return None
+
+    def agreed(*values):
+        known = {value for value in values if type(value) in (int, float) and math.isfinite(value) and value >= 0}
+        return next(iter(known)) if len(known) == 1 else None
+
+    mps = (snapshot.get('input') or {}).get('mps') or []
+    total = (sum(row['mps'] for row in mps)
+             if mps and all(isinstance(row, dict) and agreed(row.get('mps')) is not None for row in mps) else None)
+    return {'plannedWafers': agreed(selected.get('totalMps'), total),
+            'completedWafers': agreed(report.get('completed'), selected.get('completedWafers')),
+            'monthlyChangeovers': agreed((result.get('changeovers') or {}).get('total'), selected.get('changeovers'),
+                                         (result.get('metrics') or {}).get('changeovers')),
+            'wholeScheduleChangeovers': agreed(selected.get('wholeScheduleChangeovers'))}
+
+
 def history(config_path):
     root = directory(config_path)
     if not os.path.isdir(root):
         return []
     result = []
     for name in sorted(os.listdir(root), reverse=True):
-        if re.fullmatch(r'[0-9]{8}T[0-9]{12}-[a-f0-9]{8}\.json', name):
-            with open(os.path.join(root, name), encoding='utf-8') as f:
-                result.append(json.load(f)['report'])
-            if len(result) == 20:
-                break
+        if not name.endswith('.json') or not valid_run_id(name[:-5]):
+            continue
+        try:
+            item = load_run(config_path, name[:-5])
+        except (OSError, ValueError):
+            continue
+        report = item['report']
+        if not isinstance(report.get('findings'), list) or not isinstance(report.get('time'), str):
+            continue
+        if report.get('source') != 'production-server':
+            snapshot = item.get('snapshot') or {}
+            old = snapshot.get('result') if isinstance(snapshot, dict) else None
+            opt = old.get('optimization') if isinstance(old, dict) else None
+            try:
+                report['scores'] = _legacy_scores(report, snapshot, old)
+            except (AttributeError, TypeError, KeyError):
+                report['scores'] = None
+            report['legacyReplayAvailable'] = (not report.get('failed') and isinstance(opt, dict) and opt.get('version') == 14
+                and isinstance(snapshot.get('input'), dict) and isinstance(snapshot.get('options'), dict)
+                and all(isinstance(old.get(key), list) for key in ('cpTasks', 'lots', 'batches', 'borrows', 'pmRecords'))
+                and all(key in opt for key in ('selectedTrial', 'selectedPlanStage', 'selectedPolicyParameters')))
+        result.append(report)
+        if len(result) == 20:
+            break
     return result
 
 
@@ -386,7 +443,7 @@ def record_run(config_path, body):
     findings, completed = inspect_run(body)
     with LOCK:
         previous = history(config_path)
-        last = next((r for r in previous if r.get('unit') == 'wafer'), None)
+        last = next((r for r in previous if r.get('unit') == 'wafer' and r.get('source') != 'production-server'), None)
         if completed is not None and last and last.get('completed') is not None and completed < last['completed']:
             findings.append({'code': 'P02', 'title': CATALOG['P02'][0], 'certainty': '待核查', 'action': CATALOG['P02'][2], 'count': 1, 'details': ['比上次减少 %d wafer' % (last['completed'] - completed)]})
         same = next((r for r in previous if r['inputHash'] == input_hash and r['version'] == VERSION and not r.get('failed')), None)

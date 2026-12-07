@@ -166,6 +166,7 @@
     history.replaceState(null, '', '#' + view);
     A.syncNav();
     A.renderView();
+    if (view === 'diagnostics' && A.refreshScheduleHistory) A.refreshScheduleHistory();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -201,8 +202,17 @@
     A.showLoading('正在排产', A.num(snapshot.input.lots.length) + ' lot');
       try {
         var t0 = performance.now();
-        var res = A.canReuseSchedule(cached, snapshot.input, snapshot.options) ? cached.result : await SCHED.run(snapshot.input, snapshot.options);
+        var res = A.canReuseSchedule(cached, snapshot.input, snapshot.options) ? cached.result : await SCHED.run(snapshot.input, snapshot.options, {
+          configured: !!(A.state.config && A.state.config.production),
+          forceRecompute: !!(cached && cached.forceRecompute),
+          trigger: A.diagnosticsTrigger && A.diagnosticsTrigger()
+        });
         if (sequence !== A.state.runSequence) return;
+        if (res.productionRun && res.productionRun.effectiveInput) {
+          A.state.data = res.productionRun.effectiveInput;
+          delete res.productionRun.effectiveInput;
+          A.updateSourceCard();
+        }
         A.state.result = res;
         if (A.recordDiagnostics) await A.recordDiagnostics(res, null, snapshot);
         if (sequence !== A.state.runSequence) return;
@@ -210,7 +220,7 @@
         A.hideLoading();
         A.updateRunChip();
         A.renderView();
-        A.toast('排产完成：' + A.num(res.metrics.completedWafers) + ' / ' + A.num(res.metrics.totalWafers) + ' wafer（' + A.num(res.metrics.completedLots) + ' lots）在月内完成 · ' + Math.round(performance.now() - t0) + ' ms');
+        A.toast((res.productionRun && res.productionRun.reusedFixed ? '已使用固定方案 · ' : '排产完成 · ') + A.num(res.metrics.completedWafers) + ' / ' + A.num(res.metrics.totalWafers) + ' wafer（' + A.num(res.metrics.completedLots) + ' lots）在月内完成 · ' + Math.round(performance.now() - t0) + ' ms');
       } catch (err) {
         if (sequence !== A.state.runSequence) return;
         console.error(err);
@@ -235,6 +245,15 @@
   };
   A.updateRunChip = function () {
     if (!A.state.result) return;
+    var productionRun = A.state.result.productionRun;
+    if (productionRun && productionRun.reusedFixed) {
+      A.$('#run-chip').textContent = '已使用固定方案';
+      return;
+    }
+    if (productionRun && productionRun.planState.status === 'active') {
+      A.$('#run-chip').textContent = '试跑结果 · 固定方案仍有效';
+      return;
+    }
     var d = new Date(A.state.result.runAt);
     A.$('#run-chip').textContent = '上次排产 ' + d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + ' · ' + Math.round(A.state.result.runMs) + ' ms';
   };

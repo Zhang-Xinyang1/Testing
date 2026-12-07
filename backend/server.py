@@ -11,6 +11,7 @@ from server_core import (ROOT, DEFAULT_CONFIG, load_config, public_config,
                          PRODUCTION_OPTIONS, production_mode, remote_source)
 from data_sources import oracle_settings
 from diagnostics import history, record_run
+from production_plans import PlanConflict, change_fixed_plan, fixed_plan, identity, legacy_replay, record_production_run
 from scheduler import compact_result, run_schedule
 
 sys.path.insert(0, ROOT)
@@ -53,7 +54,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/data':
                 return self._json(configured_payload(self.server.config_path, allow_partial=True))
             if path == '/api/runs':
-                return self._json({'runs': history(self.server.config_path)})
+                payload = {'runs': history(self.server.config_path)}
+                if production_mode():
+                    data = self.live_plan_input()
+                    _, payload['planState'] = fixed_plan(self.server.config_path,
+                                                         identity(data, PRODUCTION_OPTIONS) if data else None)
+                return self._json(payload)
             return self.serve_static(path)
         except Exception as e:
             traceback.print_exc()
@@ -62,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         endpoint = urlparse(self.path).path
         if endpoint not in ('/api/config', '/api/preview', '/api/uploads',
-                            '/api/oracle/config', '/api/runs', '/api/schedule'):
+                            '/api/oracle/config', '/api/runs', '/api/schedule', '/api/fixed-plan'):
             return self._json({'error': 'Unknown endpoint'}, 404)
         # Configuration writes are same-origin, even when deployed behind a proxy.
         from urllib.parse import urlsplit
@@ -83,6 +89,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({'ok': True, 'report': record_run(self.server.config_path, update)})
             if endpoint == '/api/schedule':
                 return self.schedule(update)
+            if endpoint == '/api/fixed-plan':
+                return self.update_fixed_plan(update)
             if endpoint == '/api/oracle/config':
                 if production_mode():
                     return self._json({'ok': False, 'error': '现场模式使用本机 Excel 数据源'}, 404)
@@ -116,17 +124,49 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('；'.join(payload['planIssues'][:5]))
                 self.persist_config(cfg)
             return self._json({'ok': True, 'data': payload, 'config': public_config(self.server.config_path)})
+        except PlanConflict as e:
+            return self._json({'ok': False, 'error': str(e)}, 409)
         except Exception as e:
             return self._json({'ok': False, 'error': str(e)}, 400)
+
+    def live_plan_input(self):
+        try:
+            data = configured_payload(self.server.config_path, allow_partial=True)
+            return None if data.get('importRequired') else validate_schedule(data, allow_partial=True)
+        except (ValueError, OSError):
+            return None
+
+    def update_fixed_plan(self, body):
+        if not production_mode():
+            return self._json({'ok': False, 'error': '请在生产模式管理固定方案'}, 404)
+        if not isinstance(body, dict) or 'runId' not in body or type(body.get('legacyReplay', False)) is not bool:
+            raise ValueError('请选择要固定的运行记录，或明确解除固定')
+        path, run_id, expected = self.server.config_path, body['runId'], body.get('expectedRunId')
+        if body.get('legacyReplay'):
+            current_data = self.live_plan_input()
+            if not current_data:
+                raise PlanConflict('当前配置没有可用排产输入')
+            recorded = legacy_replay(path, run_id, current_data, PRODUCTION_OPTIONS, run_schedule)
+            run_id = recorded['id']
+        with CONFIG_LOCK:
+            data = self.live_plan_input()
+            signature = identity(data, PRODUCTION_OPTIONS) if data else None
+            status = change_fixed_plan(path, run_id, expected, signature, body.get('expectedFixedAt'))
+        return self._json({'ok': True, 'planState': status})
 
     def schedule(self, body):
         """Run the Python scheduling engine for the current or supplied input."""
         if not isinstance(body, dict):
             raise ValueError('排产请求必须是 JSON 对象')
-        options = dict(PRODUCTION_OPTIONS) if production_mode() else body.get('options') or {}
+        production = production_mode()
+        options = dict(PRODUCTION_OPTIONS) if production else body.get('options') or {}
         if not isinstance(options, dict):
             raise ValueError('排产选项必须是 JSON 对象')
         data = body.get('data')
+        supplied = data is not None
+        force = body.get('forceRecompute', False)
+        if type(force) is not bool:
+            raise ValueError('forceRecompute 必须为布尔值')
         allow_partial = body.get('allowPartial', data is None)
         if type(allow_partial) is not bool:
             raise ValueError('allowPartial 必须为布尔值')
@@ -141,8 +181,31 @@ class Handler(BaseHTTPRequestHandler):
         if missing:
             raise ValueError('排产数据缺少字段：' + '、'.join(missing))
         data = validate_schedule(data, allow_partial=allow_partial)
-        return self._json({'ok': True,
-                           'result': compact_result(run_schedule(data, options))})
+        path = getattr(getattr(self, 'server', None), 'config_path', None)
+        if not production or path is None:
+            return self._json({'ok': True, 'result': compact_result(run_schedule(data, options))})
+        signature = identity(data, options)
+        saved = self.live_plan_input() if supplied else data
+        saved_identity = identity(saved, options) if saved else None
+        item, status = fixed_plan(path, saved_identity)
+        if item and not force and signature == saved_identity:
+            return self._json({'ok': True, 'result': compact_result(item['result']), 'runRecord': item['report'],
+                               'planState': status, 'reusedFixed': True, 'effectiveInput': data if not supplied else None})
+        result = run_schedule(data, options)
+        payload = {'ok': True, 'result': compact_result(result), 'reusedFixed': False}
+        try:
+            payload['runRecord'] = record_production_run(path, data, options, result, body.get('trigger') or
+                                                        ('按生产参数试跑' if force else '生产排产'))
+        except OSError:
+            payload['archiveError'] = '完整排程未保存，请检查本机存储后重新试跑'
+        current = self.live_plan_input()
+        current_identity = identity(current, options) if current else None
+        if not supplied:
+            if current_identity != signature:
+                raise PlanConflict('运行期间排产输入或生产参数已变化，请重新排产')
+            payload['effectiveInput'] = data
+        _, payload['planState'] = fixed_plan(path, current_identity)
+        return self._json(payload)
 
     def persist_config(self, cfg):
         fd, temp = tempfile.mkstemp(dir=os.path.dirname(self.server.config_path), suffix='.tmp')

@@ -57,5 +57,5 @@ def normalize_platforms(data):
     if 'platformType' in data:
         result['platformType'] = {resolve(key): resolve(value)
                                   for key, value in data['platformType'].items()}
-        result['platformType'].update({name: name for name in cp_types})
+        result['platformType'].update({name: name for name in sorted(cp_types)})
     return result

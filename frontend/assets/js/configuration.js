@@ -145,7 +145,7 @@
     var preview = await request('api/preview', update);
     if (preview.data.planIssues && preview.data.planIssues.length) throw new Error(preview.data.planIssues.slice(0,5).join('；'));
     var options = JSON.parse(JSON.stringify(A.state.options));
-    var result = await A.SCHED.run(preview.data, options);
+    var result = await A.SCHED.run(preview.data, options, {trigger:'保存配置试排'});
     var body = await request('api/config', update);
     A.state.data = body.data; A.state.config = body.config;
     if (pendingUpload && body.config.dataSource.path === pendingUpload.path) pendingUpload = null;
