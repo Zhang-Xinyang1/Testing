@@ -233,6 +233,43 @@ def _score(schedule):
     return (int(rank[0]), -rank[1], -rank[2], -rank[3], -rank[4])
 
 
+@dataclass
+class _Campaign:
+    data: dict
+    settings: dict
+    fingerprint: str
+    direction: tuple
+    allocations: dict
+    recipes: Counter
+    machines: list
+    end: float
+    waits: dict
+
+    def dispatch(self, trial):
+        policy = _policy(trial, self.allocations[trial.allocation], self.recipes, self.machines, self.end)
+        return policy, self.waits[trial.bake]
+
+
+def _prepare_campaign(data, options, bottleneck=None, bridge=None, relief=None):
+    data = normalize_platforms(data)
+    data['wip'] = resolve_wip(data)
+    fingerprint = input_fingerprint(data)
+    settings = dict(options or {}, optimizationObjective=OVERALL_MPS, explainChanges=True,
+                    _captureDecodedContext=False, _reassignCpAfterDecode=False, _reassignCpBlocksAfterDecode=False)
+    start = parse_date(data['meta']['start'])
+    end = start + data['meta']['days'] * DAY
+    machines, capacity = _resources(data, start, end)
+    work, arrivals = _raw_work(data, _recipe_groups(data, machines), start, end)
+    direction = _direction(work, capacity, (bottleneck, bridge, relief))
+    directed, balanced = _allocate(work, capacity, direction, start)
+    allocations = {'open': {}, 'directional': directed, 'capacity': balanced}
+    recipes = Counter()
+    for item in work:
+        recipes[item.recipe] += item.duration
+    waits = _bake_waits(arrivals, settings)
+    return _Campaign(data, settings, fingerprint, direction, allocations, recipes, machines, end, waits)
+
+
 def generate_campaign_hint(data, options=None, *, max_decodes=6, wall_seconds=None, profile=None,
                            bottleneck=None, bridge=None, relief=None, progress=None,
                            operation_bias=None, priority_after_decodes=0):
@@ -253,22 +290,9 @@ def generate_campaign_hint(data, options=None, *, max_decodes=6, wall_seconds=No
         raise ValueError('Unknown campaign profile: ' + profile)
     started = monotonic()
     started_cpu = process_time()
-    data = normalize_platforms(data)
-    data['wip'] = resolve_wip(data)
-    fingerprint = input_fingerprint(data)
-    settings = dict(options or {}, optimizationObjective=OVERALL_MPS, explainChanges=True,
-                    _captureDecodedContext=False, _reassignCpAfterDecode=False, _reassignCpBlocksAfterDecode=False)
-    start = parse_date(data['meta']['start'])
-    end = start + data['meta']['days'] * DAY
-    machines, capacity = _resources(data, start, end)
-    work, arrivals = _raw_work(data, _recipe_groups(data, machines), start, end)
-    direction = _direction(work, capacity, (bottleneck, bridge, relief))
-    directed, balanced = _allocate(work, capacity, direction, start)
-    allocations = {'open': {}, 'directional': directed, 'capacity': balanced}
-    recipes = Counter()
-    for item in work:
-        recipes[item.recipe] += item.duration
-    waits = _bake_waits(arrivals, settings)
+    campaign = _prepare_campaign(data, options, bottleneck, bridge, relief)
+    data, settings, fingerprint = campaign.data, campaign.settings, campaign.fingerprint
+    direction, waits = campaign.direction, campaign.waits
     prepared = monotonic()
     source_trials = [known[profile]] if profile else list(TRIALS)
     attempts, best, best_policy, best_window, best_index = [], None, None, None, None
@@ -280,8 +304,7 @@ def generate_campaign_hint(data, options=None, *, max_decodes=6, wall_seconds=No
                 break
         if index < len(source_trials):
             trial = source_trials[index]
-            policy = _policy(trial, allocations[trial.allocation], recipes, machines, end)
-            window = waits[trial.bake]
+            policy, window = campaign.dispatch(trial)
             label = trial.name
             allocation = trial.allocation
         elif profile is not None:
