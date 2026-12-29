@@ -1,10 +1,10 @@
 # XMC 测试排产
 
-读取历史 XLSX，配置机台、在制占用、PM 和借机，比较 Excel MPS 与算法月内完成量。原始 Excel 只读，配置独立保存；排产算法、测试与启动脚本均由 Python 运行，浏览器只负责展示和交互。
+网页使用 Testing 界面，Excel 导入、校验、排产与诊断使用 `xmc_cp/` 内的 XMC-CP 生产包。运行时读取 `config/xmc-cp/config.json`，默认使用随包的 v3 生产导入校准版模拟工作簿，计划月为 2026-09。该副本独立运行。
 
 ## 服务器一键部署
 
-上传整个 Testing 文件夹。Windows 可双击 `一键启动.py`（`.py` 已关联 Python 时）或执行 `py -3 一键启动.py`；macOS 双击 `一键启动.command`；Linux 在终端执行 `python3 一键启动.py`。脚本会先校验后端文件、前端入口与静态资源、Excel 数据和端口，再后台启动服务，并确认 `/api/health`、首页和 `/api/data` 均可用；桌面环境自动打开本机浏览器。启动后访问 `http://服务器IP:8080`。详细说明见 [部署说明](部署说明.md)。需预装 Python 3.9+。
+上传整个 Testing 文件夹。Windows 可双击 `一键启动.py`（`.py` 已关联 Python 时）或执行 `py -3 一键启动.py`；macOS 双击 `一键启动.command`；Linux 在终端执行 `python3 一键启动.py`。脚本会先校验后端文件、前端入口与静态资源、Excel 数据和端口，再后台启动服务，并确认 `/api/health`、首页和 `/api/data` 均可用；桌面环境自动打开本机浏览器。启动后访问 `http://服务器IP:8080`。详细说明见 [部署说明](部署说明.md)。Windows 后端使用随包的 Python，macOS 和 Linux 首次安装请按下方说明准备环境。
 
 | 操作 | Windows | Linux / macOS |
 |---|---|---|
@@ -17,7 +17,12 @@
 
 Windows 与带图形界面的 Linux/macOS 启动成功会自动打开本机浏览器；SSH/无界面服务器只打印访问地址。前端与 API 由同一个 Python 服务同源提供，排产通过 `POST /api/schedule` 在 Python 后端执行，无需 Node.js、npm 或前端构建。更新后端或配置后请执行重启；只更新前端静态资源时刷新页面即可。关闭启动窗口后服务继续运行，但普通后台模式不保证退出登录或重启后恢复。Linux systemd 开机自启为可选操作，Windows 暂未集成开机自启。
 
-运行依赖清单见 [requirements.txt](requirements.txt)：Python 3.9+，运行时没有第三方包；`python-pptx` 仅作为 PPT 生成工具的可选依赖。
+macOS 和 Linux 新环境可在 Testing 目录执行以下命令。启动器优先使用项目的 .venv，设置 PYTHON_BIN 可以指定其他解释器。
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
 
 ## 开发启动
 
@@ -26,47 +31,25 @@ python3 run.py
 # 打开 http://127.0.0.1:8080
 ```
 
-请使用后端地址，不是 IDE 的静态 Live Server。静态模式只展示内置数据，不能上传保存，也不执行排产；排产由 Python 后端通过 `/api/schedule` 完成。
+用浏览器打开服务地址。前端通过同源 API 读取当前工作簿、排程和诊断。
 
 ## 使用
 
-当前仅使用 `data/Testing调度算例_新版.xlsx`。新版按 2026-11-06 逐项确认、2026-11-09 修订 CP 工时口径的业务规则重建：72 个 PPN、11,000 wafer、三个 CP 机台组、31 个 CP Recipe、62 种针卡类型、119 条借机，7 台 OVEN × 4 腔。MPS 允许同一 PPN 多行（不同厂家或重复订单）；PPN 以第一个 `-` 前为准，`-` 后厂家后缀忽略，读取时按前缀汇总 wafer、合并 Platform，并用前缀匹配 flow.PROD。每 Lot 最多 25 片；没有实际 Lot 明细时默认满 25 片加尾批，当前共 476 Lot。实际 Lot 明细优先；同一 LotID 允许多行，按 LotID 第一个 `-` 前的前缀匹配 flow，`-` 后作为厂家标识不参与路线匹配，每行独立排产。BAKE 每批最多 4 Lot，无额外 wafer 总数限制；升温 2h、加工 24h、降温/换 Lot 2h，占腔 28h，Lot 在第 26h 放行。
+1. 首页显示 XMC-CP 已通过生产校验的排程。服务对照求解器版本和输入指纹复用结果，输入包括月份、Lot、工艺、设备、针卡、预约和约束。
+2. “重新排产”调用完整 CP-SAT，并将同一输入已有的排程作为求解提示。“排产设置”可修改本次网页会话的求解时限，默认 180 秒。
+3. “Excel 导入”上传只读副本。核对月份与字段映射后点击“保存并排产”。导入新工作簿时按表内机台和预约读取。缺少 OVEN 行时填写实际台数和每台可用腔数。
+4. “MPS 结果”显示月内达成、换线和末批完工。“排产甘特”可筛选机台组或 PPN，点击任务查看工序、换线准备和逐片续做分段。“排产诊断”显示 XMC-CP 校验记录。
 
-规则详见 [业务确认清单](docs/排程业务规则_确认清单.md)。CP 按 RUN 资格及 Platform/TYPE 匹配，路线限定已确认七种模式并保留原表顺序，针卡数量充足、换类型 5 分钟，约束表为禁加工；CP 工时按 `Time`（分钟/wafer）× Lot 实际 wafer 数计算。可跨组 Lot 先按各组剩余 CP 机时预分配，优先使用非瓶颈组。MPS、月内完成量与各 PPN 达成率均按 wafer 统计；优化目标是各 PPN 月末达成率均衡。
+FEASIBLE 表示得到可行排程，OPTIMAL 表示已证明最优。UNKNOWN 表示时限内尚未找到解，INFEASIBLE 表示已证实无解。网页的 Excel 入口用于月初待排计划，含在制进度或实际完工事件的滚动排产见 [JSON 排产接口](xmc_cp/JSON排产接口.md)。生产规则见 [XMC-CP 使用说明](xmc_cp/使用说明.txt)。
 
-**当前工作区没有真实 72 产品表，默认文件是新规则的合成验证算例。** CP 暂保留 27 台、三个组各 9 台，路线/工时/计划逐条内容为占位。合成 MPS 的 PPN 使用 `PPNxx-1` 形式，flow 的 `PROD` 使用 `PPNxx`，用于验证 `-` 后厂家后缀忽略逻辑。验证结果不能作为现场生产承诺。真实表替换后重新运行 `python3 tools/build_data.py` 并重启服务；需要重建合成算例时运行 `python3 tools/build_case.py`。
+## 项目资料
 
-规则 PPT 与重跑结果在 `output/`；旧算例与旧 PPT 已删除。
-
-1. 打开“数据配置 → 生产配置 → Excel 导入”，选择 `.xlsx` 上传只读副本；静态打开页面时该入口不可用，需通过后端地址访问。
-2. 按需调整 Sheet/字段映射、机台、PM、借机、在制占用。
-3. 点击保存并排产。采用新文件原有资源时用“恢复参考配置”，该操作会清空手工覆盖，含在制快照。
-4. 查看 MPS 和甘特图，或导出 CSV。甘特图左侧在资源名之后新增四列：换线（该机台/腔体相邻两单 Recipe 或针卡变化次数，两者同时变只计 1 次，含首单；图中以红色标记标出，短周期为竖线、全月为顶部刻度）、末单完成（最后一单完工时间）、利用率（从排产开始到该资源末单完成为窗口，窗口内非空闲且非宕机的占比）、宕机（故障停机小时数，取自 `scheduler` 输出的 `down` 区间；数据源当前没有停机字段，显示 0，PM 维护单独展示不计入）；悬停左侧可看窗口/工作/空闲/宕机明细。
-5. 排产诊断页查看问题编号、内网明细和运行对比；诊断不提供导出或外传。
-
-Oracle 配置入口和适配器已预留，但尚未连接数据库。密码只配置环境变量名称。
-
-## 技术文档
-
-- [Python 统一改造说明](docs/technical/Python统一改造说明.md)：算法迁移、接口、脚本和验证结果。
-- [前端技术文档](docs/technical/前端技术文档.md)：模块、交互、排产规则、图示及现场限制。
-- [后端技术文档](docs/technical/后端技术文档.md)：上传、排产接口、校验、Oracle 扩展、部署与安全。
-- [运行环境与依赖说明](docs/technical/环境依赖说明.md)：Python、可选第三方库、浏览器和测试工具版本。
-- [部署说明](部署说明.md)：跨平台一键启动、离线环境、维护与故障排查。
+- [部署说明](部署说明.md)。
 - [品牌素材来源](frontend/assets/brand/README.md)。
 
 ## 验证
 
 ```bash
 python3 deploy.py check
-python3 tools/check_fields.py
 python3 -m unittest discover -s tests -v
-python3 -m py_compile backend/server.py backend/server_core.py backend/data_sources.py backend/diagnostics.py backend/scheduler.py deployment/manage.py
-python3 tools/verify_metrics.py
 ```
-
-Windows 可使用 `py -3 -m unittest discover -s tests -v`。部署进程身份检查用例为 `tests/test_deployment.py`；Windows 实机双击及 Linux systemd 安装仍需在目标环境验收。
-
-排产规则回归为 `tests/test_scheduler.py`；全算例独立核验脚本为 `tools/verify_metrics.py`。迁移前后的详细对应关系见 [Python 统一改造说明](docs/technical/Python统一改造说明.md)。
-
-当前是启发式原型，并非最优解求解器。现场上线前需完成认证授权、滚动快照、真实路线、日历、并发与安全加固；详见技术文档。

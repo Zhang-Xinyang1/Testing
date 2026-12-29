@@ -21,13 +21,14 @@ STATE = ROOT / '.runtime'
 PIDFILE = STATE / 'process.json'
 LOG = STATE / 'server.log'
 SERVER = BACKEND / 'server.py'
-REQUIRED_BACKEND = ('server.py', 'server_core.py', 'data_sources.py', 'diagnostics.py',
-                    'scheduler.py')
+REQUIRED_BACKEND = ('server.py', 'cp_backend.py')
+REQUIRED_CP = ('backend/server_core.py', 'backend/exact_scheduler.py', 'backend/diagnostics.py',
+               'backend/scheduler.py', 'tools/build_data.py', 'tools/production_cp.py',
+               'tools/production_excel_run.py', 'config/production-defaults.json', 'config/route_patterns.json')
 REQUIRED_FRONTEND = (
     'index.html',
     'assets/styles.css',
     'assets/enterprise.css',
-    'assets/data.js',
     'assets/data-loader.js',
     'assets/schedule-client.js',
     'assets/js/core.js',
@@ -55,7 +56,7 @@ def fail(message):
 
 
 def settings():
-    config = Path(os.environ.get('CONFIG', str(ROOT / 'config/config.json'))).expanduser().resolve()
+    config = Path(os.environ.get('CONFIG', str(ROOT / 'config/xmc-cp/config.json'))).expanduser().resolve()
     try:
         with config.open(encoding='utf-8') as f:
             cfg = json.load(f)
@@ -85,8 +86,7 @@ def settings():
 def backend_problems(root=None):
     base = Path(root or ROOT)
     problems = ['backend/' + name for name in REQUIRED_BACKEND if not (base / 'backend' / name).is_file()]
-    if not (base / 'tools/build_data.py').is_file():
-        problems.append('tools/build_data.py')
+    problems.extend('xmc_cp/' + name for name in REQUIRED_CP if not (base / 'xmc_cp' / name).is_file())
     return problems
 
 
@@ -119,8 +119,8 @@ def data_problems(data):
 
 
 def check():
-    if sys.version_info < (3, 9):
-        fail('需要 Python 3.9+，请用批准的离线介质安装，或设置 PYTHON_BIN。')
+    if sys.version_info < (3, 10):
+        fail('XMC-CP 需要 Python 3.10+，请使用项目虚拟环境或设置 PYTHON_BIN。')
     if platform.system() not in ('Linux', 'Darwin', 'Windows'):
         fail('支持 Linux、macOS 和 Windows。')
     problems = backend_problems() + frontend_problems()
@@ -137,7 +137,10 @@ def check():
     except OSError as error:
         fail('运行目录不可写：%s（%s）' % (STATE, error))
     sys.path.insert(0, str(BACKEND))
-    from server_core import build_payload
+    try:
+        from cp_backend import build_payload
+    except ImportError as error:
+        fail('XMC-CP 加载失败，请检查 Python 环境和 requirements.txt。' + str(error))
     try:
         data = build_payload(str(config))
     except Exception as error:
@@ -328,7 +331,7 @@ def start():
     if platform.system() == 'Windows':
         process_options = {'creationflags': subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
     with LOG.open('ab') as output:
-        process = subprocess.Popen([sys.executable, '-u', str(SERVER), '--config', str(config),
+        process = subprocess.Popen([sys.executable, '-B', '-u', str(SERVER), '--config', str(config),
             '--host', host, '--port', str(port)], cwd=str(ROOT), stdin=subprocess.DEVNULL,
             stdout=output, stderr=subprocess.STDOUT, **process_options)
     record = {'pid': process.pid, 'config': str(config), 'host': host, 'port': port}

@@ -25,16 +25,17 @@
     if (base.charAt(base.length - 1) !== '/') base += '/';
     return base;
   }
-  async function run(data, options) {
+  async function run(data, options, refresh, trigger) {
     var response = await fetch(apiBase() + 'api/schedule', {
       method: 'POST',
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: data, options: options || {} })
+      body: JSON.stringify({ data: data, options: options || {}, refresh: !!refresh, trigger: trigger })
     });
     var body = await response.json().catch(function () { return {}; });
     if (!response.ok) throw new Error(body.error || ('排产接口 HTTP ' + response.status));
     if (!body.result) throw new Error('排产接口未返回结果');
+    if (body.diagnosticError) body.result.diagnosticError = body.diagnosticError;
     return body.result;
   }
 

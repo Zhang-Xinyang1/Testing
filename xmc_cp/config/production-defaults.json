@@ -1,0 +1,84 @@
+{
+  "dataSource": {
+    "type": "excel",
+    "path": "",
+    "month": "",
+    "headerRow": 1,
+    "sheetMap": {
+      "mps": "MPS",
+      "eqp": "EQP",
+      "cards": "针卡",
+      "flow": "测试flow&工时"
+    }
+  },
+  "fieldMap": {
+    "MPS": {
+      "platform": "Platform",
+      "ppn": "PPN",
+      "mps": "MPS"
+    },
+    "EQP": {
+      "type": "TYPE",
+      "id": "EQPID",
+      "currentCard": "Current ProbeCard",
+      "currentRecipe": "Current Recipe",
+      "status": "Status"
+    },
+    "针卡": {
+      "recipe": "Recipe",
+      "cards": [
+        "ProbeCard List",
+        "ProberCard List"
+      ],
+      "separator": ";"
+    },
+    "测试flow&工时": {
+      "prod": "PROD",
+      "step": "STEP",
+      "recipe": "RECIPE",
+      "time": "Time"
+    },
+    "借机计划": {
+      "date": "DATE",
+      "eqp": "EQPID",
+      "hours": "借机时数",
+      "id": ["预约编号", "ID"],
+      "start": [
+        "Start",
+        "指定开始"
+      ],
+      "plannedStart": ["计划开始", "Planned Start"],
+      "actualStart": ["实际开始", "Actual Start"],
+      "cancelled": ["人工取消", "Cancelled"],
+      "executed": [
+        "实际已执行",
+        "已执行",
+        "Executed"
+      ]
+    },
+    "PM计划": {
+      "id": ["维护编号", "PM ID", "ID"],
+      "eqp": "EQP ID",
+      "early": "Early Due",
+      "due": "Due Date",
+      "over": "Over Due",
+      "hours": "Estimated Hours",
+      "start": [
+        "Start",
+        "指定开始"
+      ],
+      "plannedStart": ["计划开始", "Planned Start"],
+      "actualStart": ["实际开始", "Actual Start"],
+      "executed": ["已执行", "Executed"],
+      "cancelled": ["人工取消", "Cancelled"]
+    },
+    "约束条件": {
+      "type": "TYPE",
+      "eqp": "EQPID",
+      "recipe": "Constraint Recipe"
+    }
+  },
+  "scheduling": {
+    "borrowTwoWaferGrace": true
+  }
+}

@@ -1,0 +1,60 @@
+﻿武汉新芯 CP 生产排产 · Windows 离线版
+适用 Windows 10/11 x64。包内附 Python 3.11.9、OR-Tools 9.12.4544。
+所有排程时间按北京时间，计划月份为输入的 YYYY-MM。
+
+一、第一次运行
+1. 将 ZIP 全部解压到电脑上有写权限的位置，例如 D:\XMC。运行时保留 runtime、backend、tools、config 的相对位置。
+2. 在解压目录的 PowerShell 运行 .\verify.cmd，看到“校验通过”再开始。
+3. 双击“导入Excel排产.cmd”，选择真实 .xlsx 文件，输入计划月份。也可把 Excel 拖到“导入Excel排产.cmd”上。
+4. 源 Excel 只读。每次正常排程另建“排产结果\月份-运行时间-编号”目录。
+
+二、替换真实 Excel
+真实表沿用 Testing v3 的工作表和首行列名时，直接选择新文件。用真实数据替换表内各项，检查日期对应计划月份。公式单元格应先在 Excel 重算并保存。
+
+  工作表         直接读取的主要字段
+  MPS            Platform、PPN、MPS。MPS 单位是 wafer 片数。
+  EQP            TYPE、EQPID、Current ProbeCard、Current Recipe、Status。
+                 可用机台填 RUN。烤箱 TYPE 填 OVEN，一行一台。
+  针卡           Recipe、ProbeCard List（亦支持 ProberCard List）。
+                 同一配方可用针卡用分号隔开，针卡编号用实际唯一标识。
+  测试flow&工时   PROD、STEP、RECIPE、TIME。同行顺序即实际工序顺序。
+                 CP 的 TIME 为分钟/片，整个 Lot 纯加工时间等于 TIME × 实际片数。
+                 BAKE 和 QTIME1 按 RECIPE 取时长。
+  Lot明细        LotID、PROD 或 PPN、Wafer Qty、Release Time。
+                 可填 Platform、Target Week、Weekly Due、Monthly Due、Priority、MES Lot Key。
+                 每 Lot 1–25 片。逐产品的 Lot 明细片数合计须等于 MPS。
+                 有真实放行时间就填写，例如 2026-09-01 08:30。留空默认计划月月初。
+  借机计划        DATE、EQPID、借机时数。可填预约编号、计划开始、实际开始、已执行、人工取消。
+                 仅给 DATE 时原计划为当天 08:00。
+  PM计划          EQPID 或探针台号、Early Due、Due Date、Over Due、Estimated Hours。
+                 用探针台号时，其编号须在 EQP 中唯一对应一台机。
+  约束条件        TYPE、EQPID、Constraint Recipe。放入实际禁加工记录。
+  周目标          Platform、PPN、Week、Week Start、Week End、Target Lots。
+                 使用给定日期统计周交付。Target Lots 为 Lot 参考值，周目标不作硬交期。
+  算例参数        类别、参数、对象、值、单位、依据。使用现场的映射数据。
+                 若 Platform 与 TYPE 的名称不同，沿用“映射 / Platform对应TYPE”各行。
+                 针卡专属机台组可沿用“资源 / 物理针卡对应TYPE”各行。
+
+有实际 Lot 明细时，直接保留原 LotID、片数和放行时间。如果整张 Lot 明细表缺失，程序按 MPS 生成最多 25 片的计划 Lot并提示。原 v3 模拟表的 Lot 明细与 MPS 不一致，直接读取时会报出对应产品和两边片数。正式 Excel 须用真实且可对账的明细。
+使用此 Excel 入口排全月未开工任务。月中有已完工、在制或宕机续做快照时，用 JSON排产接口.md 的 asOf 和 Lot 进度口径运行 run-cp.cmd。
+若 EQP 里有 OVEN 行，程序按表中设备取台数，每台 4 腔。缺少 OVEN 行时，入口提示输入真实炉台数与可用腔数。原表结构相同时，保持默认字段映射。
+
+三、排产规则
+正式入口采用完整 CP-SAT。逐产品月度 MPS 和全量月内完工是硬约束，每个 CP 机台组每周留 5 小时。依次最小化月内换线、全程换线、末批完工时间。前面的目标相同时，再尽量少拆。
+普通换线占机 2 小时，X1 与 X2 互切占机 4 小时。CP 在借机或 PM 前后可按整片在原机续做。同一 Lot 的一道 CP 使用同一台机和同一张针卡。
+借机可自原计划顺延最多 4 小时，借机开始须在 08:00–15:00。BAKE 第 26 小时放行，第 28 小时释放炉腔，每腔每批最多 4 Lot 且 50 片。
+
+四、怎么看结果
+1. 打开“排产摘要.txt”，先看状态、月内出片、换线次数、末批时间及硬约束检查。
+   OPTIMAL 表示当前目标顺序已证明最优。FEASIBLE 表示已有校验通过的方案。
+   INFEASIBLE 表示已证实当前输入无解。若产能核对发现超载，打开同时生成的产能核对报告。
+   UNKNOWN 表示搜索配额内还未找到可行结果，可增大 --search-budget。不要将 UNKNOWN 当成产能无解。
+2. “MPS按产品.csv”看每个 PPN 的月需求、月内完工片数和缺口。
+3. “排程明细.csv”按 LotID、机台或炉腔筛选，查看工序、配方、针卡、加工开始、结束及资源释放。
+4. “CP逐片明细.csv”按机台和开始时间排序，查看每片的计划加工时段。序号是 Lot 内计划序号。当加工段编号变化时，说明发生了借机或 PM 前后续做。排程明细的单道 CP 起止时间可能包含中间这段暂停。
+5. “周交付.csv”看每周 Lot 和 wafer 片数。“周预留机时.csv”看各机台组每周占用及剩余。“借机与PM.csv”看预约实排时间和借机顺延分钟。
+6. “完整排程.json.gz”保留完整结构化结果，供系统接口或同一输入的后续求解读取。日常查看可直接用 Excel 打开上述 CSV。
+
+五、命令行示例
+.\导入Excel排产.cmd "D:\生产数据\本月.xlsx" 2026-09 --search-budget 300
+可用 --output-dir "D:\排产结果" 指定输出目录。可用 --hint 指定同一输入之前的完整排程作为求解提示。

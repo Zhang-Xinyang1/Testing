@@ -2,8 +2,9 @@ __pycache__/
 *.pyc
 .DS_Store
 *.log
-config/uploads/
-config/runs/
 .runtime/
-.artifacts/
+.venv/
+config/xmc-cp/cp-results/
+config/xmc-cp/uploads/
+config/xmc-cp/runs/
 ~$*

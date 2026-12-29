@@ -16,11 +16,11 @@
     var d = A.state.data, meta = d.meta || {};
     var sheets = sheetList();
     if (!sheets.some(function (s) { return s.name === A.state.inputs.sheet; }) && sheets.length) A.state.inputs.sheet = sheets[0].name;
-    var html = '<div class="source-hero"><div><div class="source-title">' + esc((meta.source || '内置算例').split(/[\\/]/).pop()) + '</div>' +
+    var html = '<div class="source-hero"><div><div class="source-title">' + esc((meta.source || 'XMC-CP').split(/[\\/]/).pop()) + '</div>' +
       '<div class="source-sub">' + esc(meta.month || '') + ' · ' + num(d.lots.length) + ' lot · ' + sheets.length + ' 张表</div></div>' +
       '<div class="source-actions"><button class="btn small source-import" id="inputs-import" type="button">Excel 导入</button>' +
       '<span class="pill green">Excel 只读</span>' +
-      '<button class="btn ghost small" data-export="mps">导出 MPS</button><button class="btn ghost small" data-export="lots">导出排产</button></div></div>';
+      (A.state.result ? '<button class="btn ghost small" data-export="mps">导出 MPS</button><button class="btn ghost small" data-export="lots">导出排产</button>' : '') + '</div></div>';
 
     html += A.configurationHTML();
     html += '<details class="config-details"><summary>数据预览</summary>';
@@ -34,6 +34,10 @@
 
     html += '<details class="config-details"><summary>输入核验</summary><div class="check-list">' + validationHTML() + '</div></details>';
     $('#view-inputs').innerHTML = html;
+    if (d.eqp.some(function (machine) { return /OVEN/i.test(machine.type); })) {
+      $('#cfg-bake-machines').readOnly = true;
+      $('#cfg-bake-chambers').readOnly = true;
+    }
   }
 
   function mappedFields(sheetName, defaultFields, logicalFields) {
@@ -68,7 +72,7 @@
     if (name === '约束条件') return { fields: ['TYPE', 'EQPID', 'Constraint Recipe'], rows: (d.constraints || []).map(function (x) { return [x.type, x.eqp, x.recipe]; }) };
     if (name === '算例参数') return { fields: ['类别', '参数', '对象', '值', '单位', '依据'], rows: (d.rules || []).map(function (x) { return [x.category, x.parameter, x.object, x.value, x.unit, x.basis]; }) };
     if (name === 'Lot明细') return { fields: d.lotFields || [], rows: d.lots };
-    if (name === '周目标') return { fields: ['Platform', 'PPN', 'Week', 'Week Start', 'Week End', 'Target Lots'], rows: d.weekly.map(function (x) { return [x.platform, x.ppn, x.week, x.start, x.end, x.target]; }) };
+    if (name === '周目标') return { fields: ['Platform', 'PPN', 'Week', 'Week Start', 'Week End', 'Target Lots'], rows: d.weekly.map(function (x) { return [x.platform, x.ppn, x.week, x.start, x.end, x.targetLots]; }) };
     return { fields: [], rows: [] };
   }
 
@@ -85,7 +89,7 @@
     var fm = (A.state.data.fieldMap || {})[name] || {};
     var fmKeys = Object.keys(fm).filter(function (k) { return k !== 'separator'; });
     var html = '<div class="preview-head"><div><h3>' + esc(name) + '</h3><p>参考表记录 ' + num(meta.rows) + ' 行 · 预览字段 ' + sd.fields.length + ' 个</p></div>' +
-      '<span class="pill blue">' + (A.state.mode === 'server' ? '服务端读取' : '内置数据') + '</span></div>';
+      '<span class="pill blue">XMC-CP</span></div>';
     html += '<details class="preview-mapping"><summary>字段映射</summary><div class="field-pills">' + sd.fields.map(function (f) { return '<span class="field-pill">' + esc(f) + '</span>'; }).join('') + '</div>';
     if (fmKeys.length) {
       html += '<div class="field-map">' +
@@ -114,19 +118,22 @@ function validationHTML() {
     var mpsSum = (d.mps || []).reduce(function (a, x) { return a + x.mps; }, 0);
     var waferSum=d.lots.reduce(function(s,l){return s+l[3];},0);
     checks.push([mpsSum === waferSum && d.lots.every(function(l){return Number.isInteger(l[3])&&l[3]>=1&&l[3]<=25;}), 'MPS 与 Lot wafer 合计一致：' + num(mpsSum) + ' / ' + num(waferSum) + ' wafer，拆为 ' + num(d.lots.length) + ' Lot（每 Lot 最多25片）']);
-    checks.push([Object.keys(d.flows).length === (d.mps || []).length, '工艺覆盖：' + Object.keys(d.flows).length + ' 个 PROD / ' + (d.mps || []).length + ' 个 PPN']);
+    var covered = d.mps.filter(function (row) { return d.flows[row.ppn]; }).length;
+    checks.push([covered === d.mps.length, '工艺覆盖 ' + covered + ' / ' + d.mps.length + ' 个计划产品']);
     var flowRows = Object.keys(d.flows).reduce(function (a, p) { return a + d.flows[p].length; }, 0);
-    checks.push([flowRows > 0, '工艺记录：' + flowRows + ' 行，展开 ' + num(r.metrics.cpOps) + ' 道 CP 工序']);
+    checks.push([flowRows > 0, '工艺记录：' + flowRows + ' 行' + (r ? '，展开 ' + num(r.metrics.cpOps) + ' 道 CP 工序' : '')]);
     var noCards = (d.recipes || []).filter(function (x) { return !x.cards.length; }).length;
     checks.push([noCards === 0, 'Recipe 与针卡：' + (d.recipes || []).length + ' 个 Recipe，' + noCards + ' 个无候选针卡']);
     var cards = {};
     (d.recipes || []).forEach(function (x) { x.cards.forEach(function (c) { cards[c] = 1; }); });
-    checks.push([true, '针卡类型：' + Object.keys(cards).length + ' 种，实物数量充足，可跨机并行']);
-    checks.push([r.metrics.pmInWindow === r.metrics.pmCount, 'PM 窗口：' + r.metrics.pmInWindow + ' / ' + r.metrics.pmCount + ' 次在允许窗口内']);
-    var maxBatchLots = Math.max.apply(null, r.batches.map(function (b) { return b.lots.length; }).concat([0]));
-    checks.push([maxBatchLots <= 4, 'BAKE 组批：最大 ' + maxBatchLots + ' lots（每腔上限 4 Lot，无 wafer 限制）']);
-    checks.push([r.metrics.borrowCancelRate <= 0.1, '借机取消率：' + A.pct(r.metrics.borrowCancelRate, 1) + '（阈值 10%）']);
-    checks.push([r.metrics.completedWafers >= mpsSum, '算法完成 / Excel MPS：' + num(r.metrics.completedWafers) + ' / ' + num(mpsSum) + ' wafer；在制另列 ' + num(r.metrics.wipLots || 0) + ' lots']);
+    checks.push([true, '物理针卡 ' + Object.keys(cards).length + ' 张，每张同时只能由一台设备使用']);
+    if (r) {
+      checks.push([r.metrics.pmInWindow === r.metrics.pmCount, 'PM 窗口内完成 ' + r.metrics.pmInWindow + ' / ' + r.metrics.pmCount + ' 次']);
+      var ok = r.batches.every(function (batch) { return batch.lots.length <= 4 && batch.wafers <= d.bakeBatchWaferLimit; });
+      checks.push([ok, 'BAKE 每腔每批最多 4 Lot、' + d.bakeBatchWaferLimit + ' 片']);
+      checks.push([r.metrics.borrowMaxDelay <= 4 * A.HOUR, '借机最大顺延 ' + num(r.metrics.borrowMaxDelay / 60000) + ' 分钟']);
+      checks.push([r.metrics.completedWafers >= mpsSum, '月内完成 / Excel MPS ' + num(r.metrics.completedWafers) + ' / ' + num(mpsSum) + ' wafer']);
+    }
     return checks.map(function (c) {
       return '<div class="check-item"><span class="check-icon ' + (c[0] ? '' : 'warn') + '">' + (c[0] ? '✓' : '!') + '</span><span>' + esc(c[1]) + '</span></div>';
     }).join('');

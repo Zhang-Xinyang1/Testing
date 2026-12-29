@@ -46,11 +46,13 @@ class DeploymentContractTests(unittest.TestCase):
                 path = root / 'backend' / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b'x')
-            self.assertEqual(manager.backend_problems(root), ['tools/build_data.py'])
-            tools = root / 'tools' / 'build_data.py'
-            tools.parent.mkdir(parents=True, exist_ok=True)
-            tools.write_bytes(b'x')
+            for name in manager.REQUIRED_CP:
+                path = root / 'xmc_cp' / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'x')
             self.assertEqual(manager.backend_problems(root), [])
+            (root / 'xmc_cp/tools/build_data.py').unlink()
+            self.assertEqual(manager.backend_problems(root), ['xmc_cp/tools/build_data.py'])
 
 
 class HealthReportTests(unittest.TestCase):

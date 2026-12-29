@@ -8,6 +8,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 
+def runtime_python():
+    if os.environ.get('PYTHON_BIN'):
+        return os.environ['PYTHON_BIN']
+    bundled = ROOT / ('xmc_cp/runtime/python.exe' if os.name == 'nt' else '.venv/bin/python')
+    return str(bundled) if bundled.is_file() else sys.executable
+
+
 def pause():
     if sys.stdin.isatty() and os.environ.get('XMC_NO_PAUSE') != '1':
         try:

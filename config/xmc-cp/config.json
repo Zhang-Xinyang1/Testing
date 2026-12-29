@@ -1,0 +1,10 @@
+{
+  "dataSource": {
+    "path": "xmc_cp/Testing调度算例_模拟数据_v3_生产导入校准版.xlsx",
+    "month": "2026-09"
+  },
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8080
+  }
+}

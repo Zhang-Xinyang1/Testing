@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from launcher import runtime_python
 
 ROOT = Path(__file__).resolve().parent
 ACTIONS = ('start', 'stop', 'restart', 'status', 'check', 'logs', 'install-service')
@@ -22,9 +23,9 @@ def main():
         return 2
     environment = os.environ.copy()
     environment.setdefault('PYTHONUTF8', '1')
-    python_bin = os.environ.get('PYTHON_BIN') or sys.executable
+    python_bin = runtime_python()
     return subprocess.call(
-        [python_bin, str(ROOT / 'deployment/manage.py'), action],
+        [python_bin, '-B', str(ROOT / 'deployment/manage.py'), action],
         cwd=str(ROOT), env=environment)
 
 

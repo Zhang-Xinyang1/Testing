@@ -1,30 +1,29 @@
 #!/usr/bin/env python3
-"""HTTP server for the Testing scheduling demo (zero dependencies)."""
+"""Serve the Testing interface and the XMC-CP production API."""
 import argparse, json, os, sys, traceback, tempfile, threading, uuid, zipfile
 from io import BytesIO
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, unquote
 
-from server_core import (ROOT, DEFAULT_CONFIG, load_config, public_config,
-                         build_payload, read_workbook, validate_schedule)
-from data_sources import oracle_settings
-from diagnostics import history, record_run
-from scheduler import compact_result, run_schedule
+# Embedded Python on Windows uses its own isolated module search path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cp_backend as cp
+from cp_backend import (DEFAULT_CONFIG, ROOT, build_payload, history, load_config,
+                        oracle_settings, public_config, read_workbook, record_run)
 
-sys.path.insert(0, ROOT)
 STATIC_ROOT = os.path.join(ROOT, 'frontend')
 CONFIG_LOCK = threading.Lock()
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = 'TestingSchedulerDemo/0.2'
+    server_version = 'XMC-CP/1.0'
 
     def log_message(self, fmt, *args):
         sys.stderr.write('[%s] %s\n' % (datetime.now().strftime('%H:%M:%S'), fmt % args))
 
     def _json(self, obj, status=200):
-        body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+        body = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode('utf-8')
         self.send_response(status)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
@@ -44,7 +43,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             if path == '/api/health':
-                return self._json({'ok': True, 'time': datetime.now().isoformat()})
+                return self._json({'ok': True, 'time': datetime.now().isoformat(), 'algorithm': cp.ALGORITHM})
             if path == '/api/config':
                 return self._json(public_config(self.server.config_path))
             if path == '/api/data':
@@ -96,12 +95,13 @@ class Handler(BaseHTTPRequestHandler):
                 if payload.get('planIssues'):
                     raise ValueError('；'.join(payload['planIssues'][:5]))
                 self.persist_config(cfg)
-            return self._json({'ok': True, 'data': payload, 'config': public_config(self.server.config_path)})
+                saved = public_config(self.server.config_path)
+            return self._json({'ok': True, 'data': payload, 'config': saved})
         except Exception as e:
             return self._json({'ok': False, 'error': str(e)}, 400)
 
     def schedule(self, body):
-        """Run the Python scheduling engine for the current or supplied input."""
+        """Record diagnostics before reducing the full production schedule for the UI."""
         if not isinstance(body, dict):
             raise ValueError('排产请求必须是 JSON 对象')
         options = body.get('options') or {}
@@ -116,9 +116,25 @@ class Handler(BaseHTTPRequestHandler):
                    if key not in data]
         if missing:
             raise ValueError('排产数据缺少字段：' + '、'.join(missing))
-        validate_schedule(data)
-        return self._json({'ok': True,
-                           'result': compact_result(run_schedule(data, options))})
+        path = self.server.config_path
+        record, cached = cp.schedule(path, data, options, refresh=body.get('refresh') is True)
+        result = record['schedule']
+        error = None if result else record['status'] + ' · ' + cp.status_message(record)
+        response = {'ok': result is not None, 'status': record['status'], 'algorithm': cp.ALGORITHM}
+        if result:
+            response['result'] = cp.browser_result(record, cached)
+        else:
+            response['error'] = error
+        try:
+            if not cached or not history(path):
+                snapshot = dict(result['data'] if result else data)
+                snapshot['meta'] = {k: v for k, v in snapshot['meta'].items() if k not in ('loadedAt', 'configPath')}
+                record_run(path, dict(input=snapshot, result=result, error=error, options=options,
+                                      trigger=body.get('trigger', 'XMC-CP 排产')))
+        except Exception as exc:
+            traceback.print_exc()
+            response['diagnosticError'] = str(exc)
+        return self._json(response, 200 if result else 422)
 
     def persist_config(self, cfg):
         fd, temp = tempfile.mkstemp(dir=os.path.dirname(self.server.config_path), suffix='.tmp')
@@ -203,12 +219,12 @@ def main():
     args = ap.parse_args()
     cfg = load_config(args.config)
     host = args.host or cfg.get('server', {}).get('host', '0.0.0.0')
-    port = args.port or cfg.get('server', {}).get('port', 8080)
+    port = args.port if args.port is not None else cfg.get('server', {}).get('port', 8080)
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.config_path = os.path.abspath(args.config)
-    print('Testing scheduling demo')
+    print('XMC-CP · Testing')
     print('  config: %s' % httpd.config_path)
-    print('  open:   http://127.0.0.1:%d' % port)
+    print('  open:   http://127.0.0.1:%d' % httpd.server_port, flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

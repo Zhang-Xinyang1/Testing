@@ -4,7 +4,7 @@ cd "$(dirname "$0")" || exit 1
 
 PYTHON="${PYTHON_BIN:-}"
 if [ -z "$PYTHON" ]; then
-  for candidate in python3 /usr/local/bin/python3 /opt/homebrew/bin/python3 /usr/bin/python3; do
+  for candidate in .venv/bin/python python3 /usr/local/bin/python3 /opt/homebrew/bin/python3 /usr/bin/python3; do
     if command -v "$candidate" >/dev/null 2>&1; then
       PYTHON="$(command -v "$candidate")"
       break
@@ -13,7 +13,7 @@ if [ -z "$PYTHON" ]; then
 fi
 
 if [ -z "$PYTHON" ]; then
-  echo "未找到 Python 3.9+。请安装 Python 3 后重试，或设置 PYTHON_BIN 指向解释器。"
+  echo "请按部署说明创建 .venv，或将 PYTHON_BIN 指向已安装 OR-Tools 的 Python 环境。"
   read -r -p "按回车关闭窗口..." _
   exit 1
 fi

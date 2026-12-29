@@ -1,4 +1,4 @@
-/* Runtime data loader: server API first, embedded demo data as fallback. */
+/* Load the active XMC-CP source and field mappings from the service. */
 (function () {
   'use strict';
 
@@ -20,22 +20,12 @@
   }
 
   async function load() {
-    if (location.protocol === 'http:' || location.protocol === 'https:') {
-      try {
-        var base = apiBase();
-        var data = await fetchJson(base + 'api/data');
-        if (!data || !data.mps || !data.lots) throw new Error('API returned empty data');
-        var config = await fetchJson(base + 'api/config');
-        return { data: data, config: config, mode: 'server', error: null };
-      } catch (e) {
-        if (e.status === 404 && window.DEMO_DATA) {
-          return { data: window.DEMO_DATA, config: null, mode: 'embedded', error: e.message };
-        }
-        throw e;
-      }
-    }
-    if (window.DEMO_DATA) return { data: window.DEMO_DATA, config: null, mode: 'embedded', error: null };
-    throw new Error('No data source: start server.py or include assets/data.js');
+    if (location.protocol === 'file:') throw new Error('请启动 Testing 服务后访问 http://127.0.0.1:8080');
+    var base = apiBase();
+    var config = await fetchJson(base + 'api/config');
+    var data = await fetchJson(base + 'api/data');
+    if (!config.production || !data.meta || !data.lots) throw new Error('请连接 XMC-CP 排产服务');
+    return { data: data, config: config, mode: 'server' };
   }
 
   window.DataLoader = { load: load };

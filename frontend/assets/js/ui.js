@@ -37,7 +37,11 @@
         '<div class="detail-stat"><span>完工</span><b>' + fmtDateTime(lot.complete) + '</b></div></div></div>';
     html += '<div class="timeline"><div class="timeline-title">实际工序顺序</div>';
     (lot.routeTasks||[]).forEach(function(t){
-      html += '<div class="timeline-item"><div class="timeline-dot">'+esc(t.step)+'</div><div class="timeline-main"><b>'+esc(t.recipe)+'</b><span>'+esc(t.machine||t.chamber||'不占资源等待')+(t.card?' · 针卡类型 '+esc(t.card):'')+(t.setup?' · 换卡 5 min':'')+'</span><div class="timeline-time">'+fmtDateTime(t.start)+' → '+fmtDateTime(t.end)+(t.resourceEnd?' · 腔体释放 '+fmtDateTime(t.resourceEnd):'')+'</div></div></div>';
+      html += '<div class="timeline-item"><div class="timeline-dot">'+esc(t.step)+'</div><div class="timeline-main"><b>'+esc(t.recipe)+'</b><span>'+esc(t.machine||t.chamber||'不占资源等待')+(t.card?' · 针卡类型 '+esc(t.card):'')+(t.setup ? ' · 换线 ' + Math.round(t.setup / 60000) + ' min' : '')+'</span><div class="timeline-time">'+fmtDateTime(t.start)+' → '+fmtDateTime(t.end)+(t.resourceEnd?' · 腔体释放 '+fmtDateTime(t.resourceEnd):'')+'</div></div></div>';
+      (t.processingSegments || []).forEach(function (segment, index) {
+        html += '<div class="timeline-time">第 ' + (index + 1) + ' 段 · ' + segment.wafers + ' 片 · ' +
+          fmtDateTime(segment.start) + ' → ' + fmtDateTime(segment.end) + '</div>';
+      });
     });
     html += '</div>';
     openDrawer('LOT DETAIL', lot.id, html);
@@ -79,14 +83,14 @@
     openDrawer('BAKE BATCH', b.id, html);
   }
 
-  function optionHTML(key, value, title, desc) {
-    var active = A.state.draft && A.state.draft[key] === value ? ' active' : '';
-    return '<button class="option' + active + '" data-key="' + key + '" data-value="' + value + '"><b>' + title + '</b><span>' + desc + '</span></button>';
-  }
-
   function openSettings() {
-    A.state.draft = JSON.parse(JSON.stringify(A.state.options));
-    var html = '<p>目标：各 PPN 月末 MPS 达成率均衡。换卡固定 5 分钟。</p><p>BAKE 每腔最多 4 Lot，升温 2h、Recipe 加工 24h、降温/换 Lot 2h，共占腔 28h，Lot 在第 26h 放行。算法自动比较立即开批与等待 4h、8h 的方案。</p><p>借机固定机台，指定日期内开始，允许跨日。</p>';
+    if (!A.state.config) return;
+    var html = '<label class="config-field">XMC-CP 求解时限（秒）' +
+      '<input id="solve-seconds" class="input" type="number" min="1" step="1" required value="' + esc(A.state.options.timeLimitSeconds) + '"></label>' +
+      '<p>CP-SAT 要求每个产品达到月度 MPS，所有批次和资源占用在月内结束。依次优化月内换线、全程换线、末批完工时间和续做次数。</p>' +
+      '<p>普通换线 2 小时，X1 与 X2 互切 4 小时。物理针卡独占。每个机台组每周预留 5 小时。</p>' +
+      '<p>BAKE 每批最多 4 Lot、50 片，第 26 小时放行，第 28 小时释放炉腔。</p>' +
+      '<p>借机在 08:00–15:00 开始，最多顺延 4 小时。借机和 PM 前后可按整片在原机续做。</p>';
     $('#modal-body').innerHTML = html;
     $('#modal').classList.add('open');
     $('#modal').setAttribute('aria-hidden', 'false');
@@ -96,9 +100,11 @@
     $('#modal').setAttribute('aria-hidden', 'true');
   }
   function applySettings() {
-    A.state.options = {strategy:'attainment',borrowMode:'reserve',bakeWindowHours:null,setupMinutes:5};
+    var field = $('#solve-seconds');
+    if (!field.reportValidity()) return;
+    A.state.options.timeLimitSeconds = field.valueAsNumber;
     closeModal();
-    A.runSchedule();
+    A.runSchedule(true);
   }
 
   function onGlobalClick(e) {
@@ -107,7 +113,7 @@
       if (hit && hit.type === 'cp') openLotDrawer(hit.data.lotKey || hit.data.lotId);
       else if (hit && hit.type === 'bake') openBatchDrawer(hit.data.id);
       else if (hit && hit.type === 'pm') A.toast('PM 维护：' + hit.res.id + ' · ' + fmtDateTime(hit.data[0]) + ' → ' + fmtDateTime(hit.data[1]));
-      else if (hit && hit.type === 'borrow') A.toast('借机 ' + hit.data.id + ' · ' + hit.data.eqp + ' · 按指定时间执行');
+      else if (hit && hit.type === 'borrow') A.toast('借机 ' + hit.data.id + ' · ' + hit.data.eqp + ' · 顺延 ' + Math.round((hit.data.delay || 0) / 60000) + ' 分钟');
       else if (hit && hit.type === 'wip') A.toast('在制 Lot ' + hit.data.lotId + ' · 预计释放 ' + fmtDateTime(A.SCHED.parseDate(hit.data.end)));
       return;
     }
@@ -143,12 +149,6 @@
     if (sheet) { A.state.inputs.sheet = sheet.getAttribute('data-inputs-sheet'); A.state.inputs.q = ''; A.renderInputs(); return; }
     var exp = e.target.closest('[data-export]');
     if (exp) { exportCsv(exp.getAttribute('data-export')); return; }
-    var opt = e.target.closest('.option');
-    if (opt) {
-      var key = opt.getAttribute('data-key'), val = opt.getAttribute('data-value');
-      A.state.draft[key] = val;
-      A.$$('.option[data-key="' + key + '"]').forEach(function (o) { o.classList.toggle('active', o === opt); });
-    }
   }
 
   function onGlobalChange(e) {
@@ -170,6 +170,7 @@
 
   function csvCell(v) {
     var s = String(v == null ? '' : v);
+    if (typeof v === 'string' && /^\s*[=+@-]/.test(s)) s = "'" + s;
     return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
 

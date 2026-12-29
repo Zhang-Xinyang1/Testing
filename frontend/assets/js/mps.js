@@ -7,14 +7,15 @@
   function mpsRows() {
     var d = A.state.data, r = A.state.result;
     var byProd = {};
+    var plan = new Map(r.rollingPlan.mps.map(function (p) { return [p.ppn, p]; }));
     var lotProducts = {}, wipByProd = {};
     d.lots.forEach(function (l) { lotProducts[l[0]] = l[1]; });
     (d.wip || []).forEach(function (w) { var p = lotProducts[w.lotId]; wipByProd[p] = (wipByProd[p] || 0) + 1; });
     r.lots.forEach(function (l) { (byProd[l.prod] = byProd[l.prod] || []).push(l); });
     return (d.mps || []).map(function (m) {
       var arr = byProd[m.ppn] || [];
-      var done = arr.filter(function (l) { return l.complete != null && l.complete <= r.monthEnd; });
-      var completedWafers=done.reduce(function(s,l){return s+l.wafer;},0);
+      var done = arr.filter(function (l) { return l.complete != null && l.complete < r.monthEnd; });
+      var completedWafers = plan.get(m.ppn).completed;
       var completes = arr.map(function (l) { return l.complete; }).filter(function (v) { return Number.isFinite(v); });
       var first = completes.length ? Math.min.apply(null, completes) : NaN;
       var last = completes.length ? Math.max.apply(null, completes) : NaN;
@@ -38,19 +39,19 @@
       '<div class="hero-main"><div class="hero-title">MPS 对比</div>' +
         '<div class="hero-sub">Excel MPS 与算法月内完成量，单位 wafer。</div>' +
         '<div class="hero-tags"><span class="hero-tag">' + esc(d.meta.month || '') + '</span>' +
-          '<span class="hero-tag">' + esc(A.strategyName(r.options.strategy)) + '</span></div></div>' +
+          '<span class="hero-tag">XMC-CP</span></div></div>' +
       '<div class="hero-side"><div class="donut-wrap"><div class="donut" style="--deg:' + (target ? Math.min(1, completed / target) * 360 : 0).toFixed(1) + 'deg">' +
         '<div class="donut-center"><div><b>' + (target ? pct(completed / target, 1) : '—') + '</b><span>MPS 达成率</span></div></div></div></div></div></div>';
 
     html += '<div class="kpi-grid mps-kpis">' +
       mpsKpi('blue', 'Excel MPS', num(target), 'wafer') +
       mpsKpi('teal', '算法完成', num(completed), 'wafer') +
-      mpsKpi(gap < 0 ? 'red' : 'green', '差额', (gap >= 0 ? '+' : '') + num(gap), 'wafer') +
-      mpsKpi('amber', '在制另列', num(r.metrics.wipLots || 0), 'lot') + '</div>';
+      mpsKpi(gap < 0 ? 'red' : 'green', '差额', (gap > 0 ? '+' : '') + num(gap), 'wafer') +
+      mpsKpi('amber', '月内换线', num(r.score.monthlyChangeovers), '次') + '</div>';
     if (d.meta.lotSizing === 'default-25-tail') html += '<div class="note-card">未提供实际 Lot 明细，当前按每产品 25 片满批加余数尾批生成 '+num(d.lots.length)+' 个 Lot。每 Lot 最多25片；真实拆分可不同。</div>';
-    html += '<div class="note-card">MPS 的 PPN 以第一个 - 前为准，- 后厂家后缀忽略；同一 PPN 多行按 PPN 汇总 wafer，Platform 合并去重。</div>';
-    if (r.metrics.unscheduledLots) html += '<div class="note-card">' + num(r.metrics.unscheduledLots) + ' lot 缺少可用资源，请检查机台和针卡。</div>';
-    html += '<div class="note-card">优化目标：产品 MPS 达成率均衡。最低产品达成率 '+pct(r.metrics.minProductRate,1)+'，产品达成率平均 '+pct(r.metrics.meanProductRate,1)+'。全厂总量达成率与产品均衡指标分别展示。</div>';
+    html += '<div class="note-card">' + esc(r.engine) + ' · ' + (r.optimal ? '已证明最优' : '可行方案') +
+      ' · 末批完工 ' + A.fmtDateTime(r.score.lastLotEndMs) + ' · 生产硬约束违规 ' + r.productionAudit.hardViolations.length +
+      ' 项 · 续做 ' + num(r.score.splitCpOperations || 0) + ' 道 CP 工序</div>';
     html += '<div class="dash-grid">' +
       '<div class="card"><div class="card-head"><div><h3>平台完成量</h3></div><span class="pill ' + (gap < 0 ? 'red' : 'green') + '">' + (gap < 0 ? '存在缺口' : 'MPS 达成') + '</span></div>' +
         '<div class="card-body">' + platformMpsChart(rows) + '</div></div>' +
@@ -59,10 +60,8 @@
     '</div>';
 
     html += mpsTableCard(rows);
-    var weeklyNote = r.weeklyHasTargets
-      ? '周目标按累计量比较。'
-      : '未提供周目标，周图只展示每周完成量，不做目标对比。';
-    html += '<details class="config-details"><summary>统计口径</summary><p class="note-card">差额 = 算法完成 − Excel MPS。在制单列，不计入算法完成量。完成时间包含 QTIME；' + weeklyNote + '缺口表示当前方案未达成。</p></details>';
+    var weeklyNote = r.weeklyHasTargets ? '周目标按累计片数比较。' : '每周完成量按 wafer 统计，周目标中的 Target Lots 仅作批数参考。';
+    html += '<details class="config-details"><summary>统计口径</summary><p class="note-card">差额为月内完工片数减去 Excel MPS。完工时间包含 QTIME。' + weeklyNote + '</p></details>';
     $('#view-mps').innerHTML = html;
   }
 
@@ -78,7 +77,7 @@
         '<span class="label">筛选</span>' +
         '<input class="input search" id="mps-q" placeholder="搜索 PPN，如 PPN01" value="' + esc(A.state.mps.q) + '">' +
         '<select class="select" id="mps-platform"><option value="all">全部 Platform</option>' +
-          Array.from(new Set(A.state.data.mps.map(function (m) { return m.platform; }))).map(function (p) { return '<option value="' + p + '"' + (A.state.mps.platform === p ? ' selected' : '') + '>' + p + '</option>'; }).join('') +
+          Array.from(new Set(A.state.data.mps.map(function (m) { return m.platform; }))).map(function (p) { return '<option value="' + esc(p) + '"' + (A.state.mps.platform === p ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('') +
         '</select>' +
         '<span class="filter-count" id="mps-count">' + filteredMpsRows(rows).length + ' / ' + rows.length + ' 个 PPN</span>' +
       '</div>' +
@@ -148,7 +147,7 @@
         var hh = ih * v.v / max;
         svg += '<rect x="' + (cx + v.o) + '" y="' + (pt + ih - hh) + '" width="' + bw + '" height="' + hh + '" rx="2.5" fill="' + v.c + '"/>';
       });
-      svg += '<text x="' + cx + '" y="' + (h - 16) + '" text-anchor="middle" font-size="9" font-weight="700" fill="#2c3d58">' + g.p + '</text>';
+      svg += '<text x="' + cx + '" y="' + (h - 16) + '" text-anchor="middle" font-size="9" font-weight="700" fill="#2c3d58">' + esc(g.p) + '</text>';
       svg += '<text x="' + cx + '" y="' + (h - 4) + '" text-anchor="middle" font-size="7.5" fill="#94a1b4">' + num(g.done) + ' / ' + num(g.target) + '</text>';
     });
     svg += '</svg>';
@@ -185,7 +184,7 @@
         svg += '<rect x="' + (cx - bw / 2) + '" y="' + yTop + '" width="' + bw + '" height="' + hh + '" rx="3" fill="#108c72"/>';
         svg += '<text x="' + cx + '" y="' + (yTop - 5) + '" text-anchor="middle" font-size="8" fill="#108c72" font-weight="700">' + x.plannedWeek + '</text>';
       }
-      svg += '<text x="' + cx + '" y="' + (h - 9) + '" text-anchor="middle" font-size="8.5" fill="#6b7a91" font-weight="600">' + x.week + '</text>';
+      svg += '<text x="' + cx + '" y="' + (h - 9) + '" text-anchor="middle" font-size="8.5" fill="#6b7a91" font-weight="600">' + esc(x.week) + '</text>';
       svg += '<text x="' + cx + '" y="' + (h - 1) + '" text-anchor="middle" font-size="7.5" fill="#a6b2c4">' + fmtDate(x.end - 1) + '</text>';
     });
     svg += '</svg>';
